@@ -188,3 +188,26 @@ caches, logs, captures and retained runs; keep compact evidence, bound concurren
 verify cleanup and space afterward, and report intentional retention with its
 purpose and expiry.
 <!-- resource-lifecycle:end -->
+
+### Local verification scratch
+
+Use the disposable workspace for new ad hoc, non-interactive Linux verification,
+including commands that write local captures or build copies.
+
+```sh
+python3 tools/verification_workspace.py -- python3 /absolute/path/to/check.py
+```
+
+The command starts in a private directory on disk-backed `/var/tmp`, with
+`TMPDIR` and `ISLE_VERIFICATION_WORKSPACE` set to that directory and
+`ISLE_REPO_ROOT` set to the checkout. Keep generated
+checkouts, captures, profiles and logs there. Reuse existing compatible build
+trees by absolute path. Keep child processes in the command's process group.
+Keep mounts outside the disposable workspace.
+Before the command exits, copy only selected evidence to a designated private
+location and record its purpose, byte budget and expiry. Preserve required
+negative evidence and follow its existing handling restrictions.
+
+Do not create new `~/35mmisle-*` run directories or copy entire scratch trees
+for handoff. For workflows that intentionally outlive a command, designate an
+owner, a disk-backed location and a bounded capture budget before launch.

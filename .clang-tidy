@@ -1,0 +1,2 @@
+Checks: '-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-sizeof-expression'
+HeaderFilterRegex: '(^|/)(src|include/35mmisle|tests)/.*\.(h|hpp)$'

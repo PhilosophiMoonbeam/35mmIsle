@@ -1,2 +1,11 @@
 todo:
   enabled: false
+
+bash:
+  gitGuard: true
+
+lsp:
+  lazy: true
+  diagnosticsOnWrite: true
+  diagnosticsOnEdit: false
+  formatOnWrite: false

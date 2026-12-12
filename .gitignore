@@ -18,6 +18,10 @@
 /CMakeUserPresets.json
 /_CPack_Packages/
 
+# Locally selected compilation database and clangd index.
+/compile_commands.json
+/.cache/clangd/
+
 # Private ROMs are inputs only, never repository fixtures.
 /private/
 /roms/

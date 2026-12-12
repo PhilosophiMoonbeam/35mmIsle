@@ -1,0 +1,111 @@
+name: Editor tooling
+
+on:
+  push:
+    paths:
+      - '.github/workflows/editor-tooling.yml'
+      - '.omp/config.yml'
+      - '.omp/lsp.json'
+      - '.clangd'
+      - '.clang-format'
+      - '.clang-format-ignore'
+      - '.clang-tidy'
+      - '.ruff.toml'
+      - '.gitignore'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'cmake/**'
+      - 'src/native.c'
+      - 'src/rng.c'
+      - 'src/game_input.cpp'
+      - 'src/snap_station.*'
+      - 'include/35mmisle/native.h'
+      - 'include/35mmisle/rng.h'
+      - 'include/35mmisle/game_input.hpp'
+      - 'tests/native_tests.c'
+      - 'tests/game_input_tests.cpp'
+      - 'tools/**/*.py'
+      - 'tests/**/*.py'
+      - 'docs/testing.md'
+      - 'docs/BUILDING.md'
+  pull_request:
+    paths:
+      - '.github/workflows/editor-tooling.yml'
+      - '.omp/config.yml'
+      - '.omp/lsp.json'
+      - '.clangd'
+      - '.clang-format'
+      - '.clang-format-ignore'
+      - '.clang-tidy'
+      - '.ruff.toml'
+      - '.gitignore'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'cmake/**'
+      - 'src/native.c'
+      - 'src/rng.c'
+      - 'src/game_input.cpp'
+      - 'src/snap_station.*'
+      - 'include/35mmisle/native.h'
+      - 'include/35mmisle/rng.h'
+      - 'include/35mmisle/game_input.hpp'
+      - 'tests/native_tests.c'
+      - 'tests/game_input_tests.cpp'
+      - 'tools/**/*.py'
+      - 'tests/**/*.py'
+      - 'docs/testing.md'
+      - 'docs/BUILDING.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Install editor tools and Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clangd-18 ninja-build
+          venv="$RUNNER_TEMP/editor-tooling-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install 'clang-format==21.1.8' 'ruff==0.17.3'
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+      - name: Configure Linux Debug and check C and C++ with clangd
+        run: |
+          build_dir="$RUNNER_TEMP/editor-tooling-build"
+          cmake --preset linux-debug -B "$build_dir"
+          test -s "$build_dir/compile_commands.json"
+          for source in src/native.c src/game_input.cpp; do
+            # clangd parses the whole TU; replay editor actions only on the include line.
+            clangd-18 --enable-config --clang-tidy --header-insertion=never \
+              --compile-commands-dir="$build_dir" --check="$source" --check-lines=1
+          done
+      - name: Check formatter indentation and include order
+        run: |
+          clang-format --dry-run --Werror --assume-filename=src/editor-format-smoke.cpp <<'CPP'
+          #include "z.h"
+          #include "a.h"
+
+          int main() {
+              return 0;
+          }
+          CPP
+      - name: Check Python tools and tests
+        run: ruff check --no-cache tools tests
+      - name: Build and run the targeted native tests
+        run: |
+          build_dir="$RUNNER_TEMP/editor-tooling-build"
+          cmake --build "$build_dir" --parallel 2 --target native-tests game-input-tests
+          ctest --test-dir "$build_dir" --output-on-failure --no-tests=error -R '^(native-tests|game-input-tests)$'

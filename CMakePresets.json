@@ -21,6 +21,9 @@
       "hidden": true,
       "inherits": "tooling-base",
       "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",

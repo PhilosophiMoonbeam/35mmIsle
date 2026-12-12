@@ -2,7 +2,7 @@
 
 Build requirements, private engine preparation, host probes and Windows dependencies. Run all commands from the repository root.
 
-[Project README](../README.md) · [Admission index](development/ADMISSION.md) · [Running the application](RUNNING.md)
+[Project README](../README.md) · [Admission index](development/ADMISSION.md) · [Running the application](RUNNING.md) · [Testing and developer checks](testing.md)
 
 - [Original runtime and tools](#building-the-original-runtime-and-tools)
 - [VPK0 decoding contract](#vpk0-decoding-contract)

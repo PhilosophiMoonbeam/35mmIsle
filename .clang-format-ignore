@@ -1,0 +1,13 @@
+# Local outputs and private inputs. Recursive patterns require clang-format 21.
+build/**
+build-*/**
+cmake-build-*/**
+install/**
+install-*/**
+_CPack_Packages/**
+_deps/**
+generated/**
+assets/generated/**
+private/**
+roms/**
+captures/**

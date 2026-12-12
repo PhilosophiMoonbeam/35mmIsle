@@ -1,0 +1,33 @@
+{
+  "servers": {
+    "clangd": {
+      "rootMarkers": ["CMakeLists.txt"],
+      "args": ["--background-index", "--clang-tidy", "--header-insertion=never"]
+    },
+    "pyright": {
+      "rootMarkers": [".ruff.toml"],
+      "settings": {
+        "python": {
+          "analysis": {
+            "autoSearchPaths": true,
+            "useLibraryCodeForTypes": true,
+            "diagnosticMode": "openFilesOnly",
+            "typeCheckingMode": "basic"
+          }
+        }
+      }
+    },
+    "neocmakelsp": {
+      "command": "neocmakelsp",
+      "args": ["stdio"],
+      "fileTypes": ["CMakeLists.txt", ".cmake"],
+      "languageId": "cmake",
+      "rootMarkers": ["CMakeLists.txt"],
+      "initOptions": {
+        "format": { "enable": false },
+        "lint": { "enable": false },
+        "scan_cmake_in_package": false
+      }
+    }
+  }
+}

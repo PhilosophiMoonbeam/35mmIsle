@@ -1,0 +1,23 @@
+target-version = "py39"
+force-exclude = true
+extend-exclude = [
+    "build",
+    "build-*",
+    "cmake-build-*",
+    "install",
+    "install-*",
+    "_CPack_Packages",
+    "_deps",
+    "generated",
+    "assets/generated",
+    "private",
+    "roms",
+    "captures",
+]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[lint.per-file-ignores]
+# Line 13 injects literal CONFIG keys via globals().update(CONFIG).
+"tools/prepare_cave_actor.py" = ["F821"]

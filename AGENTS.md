@@ -8,7 +8,7 @@ To ensure focused attention in your work we always prefer effective Progressive 
 
 - **Git & remote pushes:** Regularly push to the remote (`git push`, `bd dolt push`).
 - **Subagents:** Handle bounded changes directly. Delegate to subagents only when parallel work or isolated investigation genuinely helps, with clear file/task ownership; subagents should not spawn subagents.
-- **Checks & deployment:** Run focused checks proportional to the change. Prefer Bun where applicable and Biome for linting and formatting. Follow [testing policy](docs/testing.md): Fast Path by default, Slow Path for release, the test-audit authoring gate, and no sprint-, round-, or assessment-named tests or stacked fixture wrappers.
+- **Checks & deployment:** Run focused checks proportional to the change. Prefer applicable Language Server, Linting and Formatting as '.omp/' settings. Follow [testing policy](docs/testing.md): Fast Path by default, Slow Path for release, the test-audit authoring gate, and no sprint-, round-, or assessment-named tests or stacked fixture wrappers.
 
 <!-- beads-integration:start -->
 ## Planning Work - Beads bootstrap

@@ -20,7 +20,7 @@ ctest --preset linux-debug -R '^(native-tests|game-input-tests)$' --output-on-fa
 
 ## OMP diagnostics
 
-Launch `omp` from the repository root so it finds the repo-local configuration. Put `clangd` (18+), `pyright-langserver` and `ruff` on the launch environment's `PATH` as needed; `neocmakelsp` is optional. Use platform packages or upstream binaries for LLVM tools, a local Pyright installation for `pyright-langserver`, and a virtual environment or an isolated tool install for Ruff. Activate the environment or add its bin directory to the launch shell's `PATH` before starting OMP. No global OMP setting changes are needed.
+Launch `omp` from the repository root to load [project settings](../.omp/config.yml) and [language servers](../.omp/lsp.json). Keep 35mmIsle overrides there, not in universal OMP settings. Put `clangd` (18+) on the launch environment's `PATH`; `neocmakelsp` is optional. For work on the project's Python build, packaging, or verification code, add `pyright-langserver` and `ruff` from a local installation or isolated environment to the launch `PATH`.
 
 `linux-debug` and `linux-release` generate a real `compile_commands.json` in their respective Ninja build directories at configure time. After `cmake --preset linux-debug` succeeds, activate its database from the root:
 
@@ -47,7 +47,7 @@ lsp diagnostics --file tools/verification_workspace.py
 lsp diagnostics --file CMakeLists.txt  # with neocmakelsp installed
 ```
 
-Pyright provides Python diagnostics; use Ruff separately for lint and formatting. If a server is missing, check the launch environment and reload. `lsp diagnostics --file '*'` is not a substitute for file-specific CMake diagnostics; verify CMake changes with a focused configure even if the optional server is unavailable.
+Python discovery covers `tools/` and `tests/`. Pyright resolves shared build helpers from `tools/` and reports diagnostics for open files; run Ruff separately for lint and formatting. If a server is missing, check the launch environment and reload. `lsp diagnostics --file '*'` is not a substitute for file-specific CMake diagnostics; verify CMake changes with a focused configure even if the optional server is unavailable.
 
 ## Scoped formatting and linting
 

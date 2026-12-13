@@ -9,7 +9,9 @@
       "settings": {
         "python": {
           "analysis": {
-            "autoSearchPaths": true,
+            "include": ["tools", "tests"],
+            "autoSearchPaths": false,
+            "extraPaths": ["tools"],
             "useLibraryCodeForTypes": true,
             "diagnosticMode": "openFilesOnly",
             "typeCheckingMode": "basic"

@@ -1,0 +1,12 @@
+{
+  "adapters": {
+    "gdb": {
+      "command": "gdb",
+      "args": ["-q", "-nx", "-iex", "set debuginfod enabled off", "-i", "dap"],
+      "launchDefaults": {
+        "stopOnEntry": false,
+        "stopAtBeginningOfMainSubprogram": true
+      }
+    }
+  }
+}

@@ -2,19 +2,15 @@
   "servers": {
     "clangd": {
       "rootMarkers": ["CMakeLists.txt"],
-      "args": ["--background-index", "--clang-tidy", "--header-insertion=never"]
+      "args": ["--background-index", "--clang-tidy"]
     },
     "pyright": {
-      "rootMarkers": [".ruff.toml"],
+      "rootMarkers": ["pyrightconfig.json"],
       "settings": {
         "python": {
           "analysis": {
-            "include": ["tools", "tests"],
             "autoSearchPaths": false,
-            "extraPaths": ["tools"],
-            "useLibraryCodeForTypes": true,
-            "diagnosticMode": "openFilesOnly",
-            "typeCheckingMode": "basic"
+            "diagnosticMode": "openFilesOnly"
           }
         }
       }

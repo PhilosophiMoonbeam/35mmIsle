@@ -5,6 +5,7 @@ Build requirements, private engine preparation, host probes and Windows dependen
 [Project README](../README.md) · [Admission index](development/ADMISSION.md) · [Running the application](RUNNING.md) · [Testing and developer checks](testing.md)
 
 - [Original runtime and tools](#building-the-original-runtime-and-tools)
+- [Debugging a native test with OMP](#debugging-a-native-test-with-omp)
 - [VPK0 decoding contract](#vpk0-decoding-contract)
 - [Exact private C engine](#exact-private-c-engine)
 - [Opt-in libultraship host probe](#opt-in-real-libultraship-host-probe-nonplayable)
@@ -36,6 +37,42 @@ Reconfigure after source changes before producing a reportable build: the
 configured revision is build provenance, not runtime Git inspection or a claim
 that an executable is a qualified release. Diagnostics reuse pinned LUS/ImGui;
 no extra library, private SDK state or diagnostic gameplay controller is added.
+
+### Debugging a native test with OMP
+
+On Linux, use GDB 14 or newer built with Python DAP support and ensure the
+DAP-enabled `gdb` is on the PATH when launching OMP. The editor preset builds
+with debug symbols. From the repository root, configure and build the test
+before launching OMP:
+
+```sh
+cmake --preset linux-editor
+cmake --build --preset linux-editor --target native-tests --parallel 2
+```
+
+Launch OMP from the repository root, then use its Bash tool. Build first; this
+preflight prevents launching a missing or non-executable test artifact:
+
+```sh
+test -f build/linux-editor/native-tests && test -x build/linux-editor/native-tests && debug launch --adapter gdb --program build/linux-editor/native-tests
+```
+
+Only proceed after the program actually stops:
+
+```sh
+debug stack_trace
+debug set_breakpoint --function test_arithmetic
+debug continue
+debug stack_trace
+debug terminate
+```
+
+The launch stops at `main`; no startup init commands or debuginfod are used.
+The second stack trace shows the stop at `test_arithmetic`. See
+[the DAP configuration](../.omp/dap.json) and
+[OMP diagnostics](testing.md#omp-diagnostics). This public native test needs
+no ROM, assets, game or GUI. Respect the host's ptrace policy; do not bypass it.
+The stack and breakpoint demonstration is not Windows runtime validation.
 
 ### VPK0 decoding contract
 

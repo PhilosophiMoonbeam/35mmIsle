@@ -39,6 +39,11 @@
       }
     },
     {
+      "name": "linux-editor",
+      "displayName": "Linux Ninja Debug editor tooling",
+      "inherits": "linux-debug"
+    },
+    {
       "name": "linux-release",
       "displayName": "Linux Ninja Release ROM tooling",
       "inherits": "linux-base",
@@ -67,6 +72,22 @@
       "inherits": "windows-base",
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug"
+      }
+    },
+    {
+      "name": "windows-editor",
+      "displayName": "Windows Ninja MSVC x64 Debug editor tooling",
+      "description": "Run from an x64 Visual Studio Developer shell.",
+      "inherits": "tooling-base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
       }
     },
     {
@@ -113,6 +134,10 @@
       "configurePreset": "linux-debug"
     },
     {
+      "name": "linux-editor",
+      "configurePreset": "linux-editor"
+    },
+    {
       "name": "linux-release",
       "configurePreset": "linux-release"
     },
@@ -120,6 +145,10 @@
       "name": "windows-debug",
       "configurePreset": "windows-debug",
       "configuration": "Debug"
+    },
+    {
+      "name": "windows-editor",
+      "configurePreset": "windows-editor"
     },
     {
       "name": "windows-release",
@@ -149,6 +178,11 @@
       "configurePreset": "linux-debug"
     },
     {
+      "name": "linux-editor",
+      "inherits": "synthetic-base",
+      "configurePreset": "linux-editor"
+    },
+    {
       "name": "linux-release",
       "inherits": "synthetic-base",
       "configurePreset": "linux-release"
@@ -158,6 +192,11 @@
       "inherits": "synthetic-base",
       "configurePreset": "windows-debug",
       "configuration": "Debug"
+    },
+    {
+      "name": "windows-editor",
+      "inherits": "synthetic-base",
+      "configurePreset": "windows-editor"
     },
     {
       "name": "windows-release",

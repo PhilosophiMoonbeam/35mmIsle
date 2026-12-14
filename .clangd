@@ -1,4 +1,7 @@
 # Keep clangd's default ancestor search for the selected compilation database.
+Completion:
+  HeaderInsertion: Never
+---
 # Skip background indexing and clang-tidy outside first-party directories.
 If:
   PathExclude: '(src|include|tests|tools)/.*'

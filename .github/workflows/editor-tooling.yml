@@ -2,15 +2,15 @@ name: Editor tooling
 
 on:
   push:
-    paths:
+    paths: &editor_paths
       - '.github/workflows/editor-tooling.yml'
-      - '.omp/config.yml'
-      - '.omp/lsp.json'
+      - '.omp/**'
       - '.clangd'
       - '.clang-format'
       - '.clang-format-ignore'
       - '.clang-tidy'
       - '.ruff.toml'
+      - 'pyrightconfig.json'
       - '.gitignore'
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
@@ -29,32 +29,7 @@ on:
       - 'docs/testing.md'
       - 'docs/BUILDING.md'
   pull_request:
-    paths:
-      - '.github/workflows/editor-tooling.yml'
-      - '.omp/config.yml'
-      - '.omp/lsp.json'
-      - '.clangd'
-      - '.clang-format'
-      - '.clang-format-ignore'
-      - '.clang-tidy'
-      - '.ruff.toml'
-      - '.gitignore'
-      - 'CMakeLists.txt'
-      - 'CMakePresets.json'
-      - 'cmake/**'
-      - 'src/native.c'
-      - 'src/rng.c'
-      - 'src/game_input.cpp'
-      - 'src/snap_station.*'
-      - 'include/35mmisle/native.h'
-      - 'include/35mmisle/rng.h'
-      - 'include/35mmisle/game_input.hpp'
-      - 'tests/native_tests.c'
-      - 'tests/game_input_tests.cpp'
-      - 'tools/**/*.py'
-      - 'tests/**/*.py'
-      - 'docs/testing.md'
-      - 'docs/BUILDING.md'
+    paths: *editor_paths
   workflow_dispatch:
 
 permissions:
@@ -77,21 +52,72 @@ jobs:
       - name: Install editor tools and Ninja
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clangd-18 ninja-build
+          sudo apt-get install --yes --no-install-recommends clangd-18 gdb ninja-build
           venv="$RUNNER_TEMP/editor-tooling-venv"
           python3 -m venv "$venv"
           "$venv/bin/python" -m pip install 'clang-format==21.1.8' 'ruff==0.17.3'
           printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
-      - name: Configure Linux Debug and check C and C++ with clangd
+      - name: Configure Linux Editor and check C and C++ with clangd
         run: |
           build_dir="$RUNNER_TEMP/editor-tooling-build"
-          cmake --preset linux-debug -B "$build_dir"
+          cmake --preset linux-editor -B "$build_dir"
           test -s "$build_dir/compile_commands.json"
+          ln -sT -- "$build_dir/compile_commands.json" compile_commands.json
+          log="$build_dir/clangd-check.log"
           for source in src/native.c src/game_input.cpp; do
             # clangd parses the whole TU; replay editor actions only on the include line.
-            clangd-18 --enable-config --clang-tidy --header-insertion=never \
-              --compile-commands-dir="$build_dir" --check="$source" --check-lines=1
+            XDG_CONFIG_HOME="$RUNNER_TEMP/editor-tooling-clangd-config" \
+              clangd-18 --enable-config --clang-tidy --check="$source" --check-lines=1 2>&1 | tee "$log"
+            grep -Fq -- "Loaded compilation database from $(pwd -P)/compile_commands.json" "$log"
+            grep -Fq -- 'Compile command from CDB is:' "$log"
           done
+      - name: Parse editor JSON and initialize GDB over DAP
+        run: |
+          python3 - <<'PY'
+          import io
+          import json
+          import subprocess
+          from pathlib import Path
+
+          for config in (".omp/lsp.json", "pyrightconfig.json"):
+              json.loads(Path(config).read_bytes())
+          adapter = json.loads(Path(".omp/dap.json").read_bytes())["adapters"]["gdb"]
+
+          payload = json.dumps({
+              "seq": 1,
+              "type": "request",
+              "command": "initialize",
+              "arguments": {"adapterID": "gdb", "pathFormat": "path"},
+          }).encode("utf-8")
+          request = f"Content-Length: {len(payload)}\r\n\r\n".encode("ascii") + payload
+          # GDB flushes queued replies and exits on EOF; run kills and reaps on timeout.
+          result = subprocess.run(
+              [adapter["command"], *adapter["args"]],
+              input=request, stdout=subprocess.PIPE, timeout=10, check=True,
+          )
+
+          response = None
+          initialized = False
+          stream = io.BytesIO(result.stdout)
+          while header := stream.readline():
+              name, _, value = header.partition(b":")
+              if name.lower() != b"content-length" or stream.readline() != b"\r\n":
+                  raise SystemExit(f"Invalid GDB DAP frame: {header!r}")
+              length = int(value)
+              body = stream.read(length)
+              if len(body) != length:
+                  raise SystemExit("Truncated GDB DAP frame")
+              message = json.loads(body)
+              if message["type"] == "response" and message.get("request_seq") == 1:
+                  response = message
+              elif message["type"] == "event" and message.get("event") == "initialized":
+                  initialized = True
+
+          if not response or response.get("command") != "initialize" or response.get("success") is not True:
+              raise SystemExit(f"GDB DAP initialize failed: {response!r}")
+          if not initialized:
+              raise SystemExit("GDB DAP did not send the initialized event")
+          PY
       - name: Check formatter indentation and include order
         run: |
           clang-format --dry-run --Werror --assume-filename=src/editor-format-smoke.cpp <<'CPP'
@@ -103,9 +129,53 @@ jobs:
           }
           CPP
       - name: Check Python tools and tests
-        run: ruff check --no-cache tools tests
+        run: ruff check --no-cache --no-fix tools tests
       - name: Build and run the targeted native tests
         run: |
           build_dir="$RUNNER_TEMP/editor-tooling-build"
           cmake --build "$build_dir" --parallel 2 --target native-tests game-input-tests
           ctest --test-dir "$build_dir" --output-on-failure --no-tests=error -R '^(native-tests|game-input-tests)$'
+
+  windows-configure:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Configure Windows Editor and inspect MSVC compile commands
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) {
+            throw 'Visual Studio 2022 with x64 MSVC tools was not found'
+          }
+          Import-Module (Join-Path $vsPath 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          $buildDir = Join-Path $env:RUNNER_TEMP 'editor-tooling-build'
+          cmake --preset windows-editor -B $buildDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $commands = Get-Content -Raw (Join-Path $buildDir 'compile_commands.json') | ConvertFrom-Json
+          $standards = @{
+            'src/native.c' = 'c11'
+            'src/game_input.cpp' = 'c++20'
+          }
+          $compiler = '^(?:"(?:[^"]*[/\\])?cl\.exe"|(?:\S*[/\\])?cl\.exe)\s'
+          foreach ($relativeSource in $standards.Keys) {
+            $source = [IO.Path]::GetFullPath($relativeSource, $env:GITHUB_WORKSPACE)
+            $standard = '\s[-/]std:{0}(?:\s|$)' -f [regex]::Escape($standards[$relativeSource])
+            $match = $commands | Where-Object {
+              [IO.Path]::GetFullPath($_.file, $_.directory) -eq $source -and
+                $_.command -match $compiler -and $_.command -match $standard
+            } | Select-Object -First 1
+            if (-not $match) {
+              throw "Missing MSVC $($standards[$relativeSource]) compile command for $source"
+            }
+          }

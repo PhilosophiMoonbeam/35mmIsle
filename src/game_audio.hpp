@@ -66,12 +66,14 @@ struct Output {
 };
 // Checked actual executor preparation over this service's stable allocation.
 // initialize installs admitted main/BSS/boot and creates the real RSP borrower;
-// ready checks that borrower, not a manually asserted flag. retire must destroy
-// the borrower before returning. Callbacks never throw; owner outlives Session.
+// ready checks that borrower, not a manually asserted flag. reset clears its
+// transient state after a quiescent graph reset, without replacing it or its RAM.
+// retire destroys the borrower. Callbacks never throw; owner outlives Session.
 struct Executor {
     void* owner = nullptr;
     bool (*initialize)(void*, std::span<std::uint32_t>) noexcept = nullptr;
     bool (*ready)(void*, std::span<std::uint32_t>) noexcept = nullptr;
+    void (*reset)(void*) noexcept = nullptr;
     void (*retire)(void*) noexcept = nullptr;
 };
 struct Parameters {

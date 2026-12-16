@@ -72,6 +72,9 @@ struct Driver::Impl {
         const auto& self = *static_cast<Impl*>(owner);
         return self.machine && self.borrowed_audio_ram.data() == words.data() && self.borrowed_audio_ram.size() == words.size();
     }
+    static void reset_executor(void* owner) noexcept {
+        static_cast<Impl*>(owner)->machine->reset();
+    }
     static void retire_executor(void* owner) noexcept {
         auto& self = *static_cast<Impl*>(owner);
         self.machine.reset(); self.borrowed_audio_ram = {};
@@ -91,7 +94,7 @@ struct Driver::Impl {
                         "GAME default eight-section effects derivation failed");
         initializing_snapshot = &snapshot;
         auto made = Session::create(std::move(hydrated.resources), effects, output,
-                                    {this, initialize_executor, executor_ready, retire_executor});
+                                    {this, initialize_executor, executor_ready, reset_executor, retire_executor});
         initializing_snapshot = nullptr;
         if (!made) {
             const auto kind = made.error == audio::Error::allocation_failure ? DriverError::allocation :

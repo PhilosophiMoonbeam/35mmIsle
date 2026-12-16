@@ -1,5 +1,6 @@
 #include "game_audio.hpp"
 #include "actual_audio_driver.hpp"
+#include "audio_effects_internal.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -349,6 +350,558 @@ int all_songs(const isle::rom::Snapshot& snapshot, const g::Resources& resources
         << " capture=checked_owned parity=not_claimed\n";
     return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
+
+constexpr unsigned native_vi_bound = 240, contrast_vi_bound = 16, hold_vis = 3;
+constexpr std::uint64_t native_vi_ns = 16666667;
+constexpr std::uint32_t stall_prefix = 7;
+
+struct NativeCapture {
+    isle::private_audio::Capture owned;
+    std::span<const std::int16_t> pcm;
+    std::uint32_t offset = 0, limit = 0;
+    unsigned offers = 0;
+
+    static g::Output::Acceptance submit(void* p, std::span<const std::int16_t> block) noexcept {
+        auto& c = *static_cast<NativeCapture*>(p);
+        ++c.offers;
+        const auto suffix = c.pcm.subspan(c.offset * 2u);
+        if (c.owned.state != g::Output::State::ready || block.empty() ||
+            !std::equal(block.begin(), block.end(), suffix.begin(), suffix.end())) return {};
+        const auto frames = std::min(c.limit, static_cast<std::uint32_t>(block.size() / 2u));
+        if (frames == 0) return {g::Output::Submit::would_block, 0};
+        const auto accepted = isle::private_audio::Capture::submit(&c.owned, block.first(frames * 2u));
+        if (accepted.result != g::Output::Submit::accepted) return accepted;
+        c.offset += accepted.accepted_frames;
+        return {frames * 2u == block.size() ? g::Output::Submit::accepted : g::Output::Submit::would_block,
+                accepted.accepted_frames};
+    }
+    g::Output output() noexcept {
+        using Capture = isle::private_audio::Capture;
+        return {this, [](void* p) noexcept { return Capture::inspect(&static_cast<NativeCapture*>(p)->owned); },
+            submit, [](void* p) noexcept { return Capture::finish(&static_cast<NativeCapture*>(p)->owned); },
+            [](void* p) noexcept { return Capture::poll(&static_cast<NativeCapture*>(p)->owned); }};
+    }
+};
+
+class NativeStallRun {
+public:
+    NativeStallRun(const char* label, const isle::rom::Snapshot& snapshot, const g::Resources& resources,
+                   a::effects::Config effects)
+        : label_(label), execution_{snapshot, nullptr, {}},
+          made_(g::Session::create(resources, effects, capture_.output(), execution_.executor())) {
+        require(bool(made_), "Native stall Session/executor initialization failed");
+        ram_ = service().rdram_words().data();
+        machine_ = execution_.machine.get();
+        check_owner();
+        require(service().voices_retired(), "Native stall case did not begin with fresh clients");
+    }
+
+    g::Session& session() { return *made_.session; }
+    a::AudioService& service() { return session().service(); }
+
+    void title() {
+        require(session().bgm_volume(0, 0x7f00), "Native title volume request failed");
+        require(session().play_song(0, 0x19), "Native title cue request failed");
+        event("title") << " cue=0x19 volume=0x7f00\n";
+    }
+    void lower_volume(const char* boundary) {
+        require(session().bgm_volume(0, 0x1000), "Native contrast volume request failed");
+        event(boundary) << " volume=0x1000 serial=" << task_.token.serial << '\n';
+    }
+    void notify() {
+        require(vi < native_vi_bound, "Native stall case exceeded 240 fixed VIs");
+        const auto ns = vi * native_vi_ns;
+        const auto epoch = session().source_frame_epoch();
+        require(session().retrace(++vi, ns), "Native fixed-ordinal notification failed");
+        require(session().source_frame_epoch() == epoch, "Native notification advanced the build epoch");
+        sampled_ = session().native_ai_frames();
+        // Local VI1 services the already-published pre-clock bootstrap. Other
+        // notifications can coalesce: only the latest one consumed by a build
+        // can contribute its sample to the following build.
+        if (vi == 1) { lagged_ = sampled_; lag_vi_ = vi; }
+        event("vi") << " ns=" << ns << " sampled_head=" << sampled_
+            << " lease=" << service().has_lease() << " accepted=" << session().accepted_frames() << '\n';
+    }
+    bool build() {
+        const auto epoch = session().source_frame_epoch();
+        const auto head = session().native_ai_frames();
+        const bool ready = session().initialization_ready();
+        const bool retired = service().voices_retired();
+        const bool pending_fx = !ready && retired && has_fx_state();
+        const auto resets = execution_.resets;
+        a::TaskView next;
+        const auto error = session().build(next);
+        if (error != a::Error::none && next.token.serial) session().complete(next.token, false);
+        require(error, "Native service build failed");
+        check_owner();
+        const bool reset = !ready && session().initialization_ready();
+        require(execution_.resets == resets + (reset && next.token.serial != 0),
+                "Native live RSP reset did not coincide exactly once with fresh graph publication");
+        if (!next.token.serial) {
+            require(!reset && session().source_frame_epoch() == epoch &&
+                    service().has_lease() == (task_.token.serial != 0), "Native no-work build changed readiness, epoch or lease");
+            return false;
+        }
+        // Recreation seeds the first fresh build with the current AI head.
+        // Normal builds use the sample carried from the previous serviced VI,
+        // *not* the VI sample or the post-submit head seen at this build.
+        const auto eligible = reset ? head : lagged_;
+        const auto expected = quota(eligible);
+        require(!task_.token.serial && (built_ == 0 || vi > last_build_vi_) &&
+                next.token.owner != 0 && (built_ == 0 || next.token.owner == task_owner) &&
+                next.token.serial == built_ + 1 && next.service_id == epoch + 1 &&
+                next.service_id == session().source_frame_epoch() && next.frame_count == expected &&
+                next.synthesis_rate == g::source_rate && service().has_lease(),
+                "Native build violated VI, owner, serial or independently reconstructed quota");
+        require(next.command_address == a::AudioService::command_address && next.command_bytes != 0 &&
+                next.command_bytes % 8 == 0 &&
+                next.command_bytes <= a::AudioService::command_limit - next.command_address &&
+                next.pcm_address == a::AudioService::pcm_address, "Native task extent was not admitted");
+        if (reset) {
+            require(retired && !has_fx_state(),
+                    "Native reset acknowledged before old physical owners retired or left FX inputs in RAM");
+            require(session().native_ai_frames() == head, "Native reset dropped already credited AI frames");
+            for (unsigned player = 0; player != 2; ++player) {
+                std::uint32_t tempo = 1;
+                require(!session().bgm_playing(player) &&
+                        session().get_bgm_tempo(player, tempo) == a::Error::none && tempo == 0,
+                        "Native reset retained a bound cue instead of registering fresh clients");
+            }
+            event("reset-fx") << " old_state_nonzero=" << pending_fx << " fresh_state_nonzero=0\n";
+            event("reset-rsp") << " same_machine=1 same_ram=1\n";
+        }
+        event(reset ? "reset-build" : "build") << " owner=" << next.token.owner << " serial=" << next.token.serial
+            << " service=" << next.service_id << " head=" << head << " vi_sample=" << sampled_
+            << " quota_head=" << eligible << " quota_sample_vi=" << (reset ? vi : lag_vi_)
+            << " quota_basis=" << (reset ? "reset-current-head" : "previous-serviced-vi")
+            << " frames=" << next.frame_count << " acmd_bytes=" << next.command_bytes
+            << " old_clients_retired=" << retired << '\n';
+        lag_witness_ |= !reset && expected != quota(sampled_);
+        lagged_ = sampled_;
+        lag_vi_ = last_build_vi_ = vi;
+        task_ = next;
+        task_owner = next.token.owner;
+        ++built_;
+        built_frames_ += next.frame_count;
+        return true;
+    }
+    void idle() { require(!build(), "Native retry built a new task without releasing the existing owner"); }
+
+    const a::TaskView& task() const { return task_; }
+    std::span<const std::uint32_t> acmd() {
+        return service().rdram_words().subspan(task_.command_address / 4u, task_.command_bytes / 4u);
+    }
+    bool mixes_voice(bool initializing = false) {
+        const auto commands = acmd();
+        for (std::size_t word = 0; word < commands.size(); word += 2) {
+            const auto op = commands[word];
+            // A_ENVMIXER feeds dry/AUX before the shared effect network.
+            if ((op >> 24) == 3 && (!initializing || (op & 0x00010000u) != 0)) return true;
+        }
+        return false;
+    }
+    void execute() {
+        require(task_.token.serial == terminals_ + 1 && capture_.pcm.empty() && service().has_lease(),
+                "Native execute did not own exactly the next active task");
+        const auto epoch = session().source_frame_epoch();
+        const auto actual = isle::private_audio::execute(session(), execution_, task_);
+        require(bool(actual) && actual.sp_status == 0x203 && actual.packets == 0 && actual.packet_words == 0 &&
+                actual.full_syncs == 0 && actual.dma_reads != 0 && actual.dma_writes != 0 &&
+                session().source_frame_epoch() == epoch && service().has_lease(),
+                "Native task lacked its actual SP203/no-DPC/DMA terminal or PCM lease");
+        const auto samples = std::span(pcm_).first(task_.frame_count * 2u);
+        require(service().copy_pcm(pcm_view(), samples), "Native terminal PCM could not be read from its owned RDRAM");
+        capture_.pcm = samples;
+        capture_start_ = capture_.owned.used;
+        ++terminals_;
+        event("terminal") << " owner=" << task_.token.owner << " serial=" << task_.token.serial
+            << " rsp_error=" << static_cast<int>(actual.error) << " sp=0x" << std::hex << actual.sp_status
+            << std::dec << " dpc_packets=" << actual.packets << " dpc_words=" << actual.packet_words
+            << " full_syncs=" << actual.full_syncs << " dma_reads=" << actual.dma_reads
+            << " dma_writes=" << actual.dma_writes << " imem_writes=" << actual.imem_writes
+            << " pcm_bytes=" << samples.size_bytes() << '\n';
+    }
+    std::span<const std::int16_t> pcm() const { return capture_.pcm; }
+    bool signal() const {
+        return std::any_of(pcm().begin(), pcm().end(), [](auto sample) { return sample != 0; });
+    }
+    bool leased() const { return task_.token.serial != 0; }
+
+    std::uint32_t submit(std::uint32_t limit = a::AudioService::max_frames, bool expect_offer = false) {
+        const auto epoch = session().source_frame_epoch();
+        const auto accepted = session().accepted_frames();
+        const auto head = session().native_ai_frames();
+        const auto offset = capture_.offset;
+        const auto offers = capture_.offers;
+        capture_.limit = limit;
+        require(session().submit(), "Native checked capture rejected offered PCM or suffix");
+        check_owner();
+        const auto n = capture_.offset - offset;
+        const bool offered = capture_.offers != offers;
+        require(capture_.offers == offers + offered && (!expect_offer || offered) &&
+                (!offered || !pcm().empty()) && n <= limit &&
+                session().accepted_frames() == accepted + n && capture_.owned.used == (accepted + n) * 2u &&
+                session().source_frame_epoch() == epoch, "Native retry altered acceptance, epoch or terminal ordering");
+        const bool released = !pcm().empty() && capture_.offset == task_.frame_count;
+        require(service().has_lease() == (leased() && !released) &&
+                (released || session().native_ai_frames() == head), "Native prefix/retry changed AI credit or lease ownership");
+        if (offered) event(released ? "release" : "retain") << " serial=" << task_.token.serial
+            << " offset=" << offset << " offered=" << task_.frame_count - offset << " accepted=" << n
+            << " total=" << session().accepted_frames() << " remaining=" << task_.frame_count - capture_.offset
+            << " credited_frames=" << (released ? task_.frame_count : 0)
+            << " head=" << session().native_ai_frames() << '\n';
+        if (released) {
+            const auto written = std::span(capture_.owned.samples).subspan(capture_start_, pcm().size());
+            require(std::equal(written.begin(), written.end(), pcm().begin()),
+                    "Native capture duplicated, dropped or changed terminal PCM bytes");
+            signal_releases += signal();
+            require(service().copy_pcm(pcm_view(), pcm_) == a::Error::stale_task,
+                    "Native fully accepted PCM token survived release");
+            ++released_;
+            task_ = {};
+            capture_.pcm = {};
+            capture_.offset = 0;
+        }
+        return n;
+    }
+    void no_write() {
+        const auto offers = capture_.offers;
+        require(submit() == 0 && capture_.offers == offers, "Native output wrote before a matching terminal or fresh VI");
+    }
+    void quiet_bootstrap() {
+        require(build() && task_.frame_count == 640, "Native pre-clock bootstrap was not 640 frames");
+        execute();
+        require(!signal(), "Native pre-clock bootstrap published nonzero PCM");
+        no_write();
+        notify();
+        no_write();
+        idle();
+        require(leased() && session().accepted_frames() == 0 && session().native_ai_frames() == 0,
+                "Native bootstrap invented acceptance or AI credit before local VI2");
+        notify();
+        require(submit() == 640 && session().native_ai_frames() == 640 && !leased(),
+                "Native bootstrap did not first transfer and credit its full quota at local VI2");
+    }
+    void stall_reset_and_drain(const isle::rom::Snapshot& snapshot, const g::Resources& resources,
+                               a::effects::Config effects) {
+        // Do not select a task from the completed control window. Let the
+        // ordinary PCM fence clear and take the next real admitted task.
+        while (!build()) { notify(); submit(); }
+        execute();
+        const auto frames = task_.frame_count;
+        const auto epoch = session().source_frame_epoch();
+        const auto accepted = session().accepted_frames();
+        require(frames > stall_prefix, "Native stall task did not have a suffix");
+        no_write();
+        do { notify(); } while (submit(stall_prefix) == 0);
+        require(capture_.offset == stall_prefix && leased(), "Native stall did not retain exactly a seven-frame prefix");
+        std::uint32_t old_tempo = 0;
+        require(session().get_bgm_tempo(0, old_tempo) == a::Error::none && old_tempo != 0,
+                "Native stall did not retain a bound title client");
+        require(session().restart(), "Native restart request with a live suffix failed");
+        event("restart") << " serial=" << task_.token.serial << " retained=" << frames - stall_prefix << '\n';
+        for (unsigned i = 0; i <= hold_vis; ++i) {
+            if (i != 0) notify();
+            // Even a second service attempt at the same ordinal cannot
+            // alter the coalesced VI, the bytes or the pending reset.
+            for (unsigned retry = 0; retry < 2; ++retry) {
+                require(submit(0, true) == 0, "Native blocked retry accepted output");
+                idle();
+                std::uint32_t tempo = 0;
+                require(leased() && capture_.offset == stall_prefix && !session().initialization_ready() &&
+                        session().source_frame_epoch() == epoch && capture_.owned.finishes == 0 &&
+                        session().get_bgm_tempo(0, tempo) == a::Error::none && tempo == old_tempo &&
+                        session().accepted_frames() == accepted + stall_prefix,
+                        "Native reset or accounting crossed the retained PCM fence");
+            }
+        }
+        require(session().native_ai_frames() == 0, "Native AI did not consume the old buffers over the held VIs");
+        require(submit() == frames - stall_prefix && !leased() && session().accepted_frames() == accepted + frames &&
+                session().native_ai_frames() == frames && !session().initialization_ready() &&
+                !service().voices_retired(), "Native suffix did not release/credit exactly once, before real client retirement");
+        no_write();
+        const auto before_retirement = built_;
+        bool old_voice_mixed = false;
+        while (!session().initialization_ready()) {
+            if (build()) {
+                if (session().initialization_ready()) break;
+                old_voice_mixed |= mixes_voice();
+                execute();
+            }
+            notify();
+            submit();
+        }
+        require(built_ > before_retirement + 1 && released_ == built_ - 1 && old_voice_mixed,
+                "Native reset omitted actual old-voice retirement tasks or preceded their PCM releases");
+        require(leased() && !mixes_voice() && capture_.owned.finishes == 0,
+                "Native reset did not publish an unbound task before final stop");
+        const auto last_old_pcm = std::span(capture_.owned.samples).subspan(
+            capture_start_, capture_.owned.used - capture_start_);
+        compare_reset_reference(snapshot, resources, effects, last_old_pcm);
+        no_write();
+        do { notify(); submit(); } while (leased());
+        title();
+        bool fresh_voice_started = false, audible_title = false;
+        while (!audible_title || leased()) {
+            if (build()) {
+                fresh_voice_started |= mixes_voice(true);
+                const bool mixes_title = mixes_voice();
+                execute();
+                audible_title = fresh_voice_started && mixes_title && signal();
+            }
+            notify();
+            submit();
+        }
+        std::uint32_t tempo = 0;
+        require(session().bgm_playing(0) && session().get_bgm_tempo(0, tempo) == a::Error::none && tempo != 0,
+                "Native fresh title produced no bound cue");
+        event("fresh-title") << " physical_start=1 accepted_voice_pcm=1\n";
+        require(lag_witness_, "Native case did not witness quota differing from the current VI sample");
+        drain();
+    }
+
+    void drain() {
+        require(session().stop(), "Native final stop request failed");
+        event("stop") << " accepted=" << session().accepted_frames() << '\n';
+        while (session().state() == g::Session::State::stopping) {
+            if (build()) execute();
+            if (session().state() == g::Session::State::stopping) { notify(); submit(); }
+        }
+        require(session().state() == g::Session::State::draining && service().voices_retired() &&
+                !session().bgm_playing(0) && !session().bgm_playing(1) && !leased() &&
+                built_ == terminals_ && terminals_ == released_ && session().accepted_frames() == built_frames_ &&
+                capture_.owned.used == built_frames_ * 2u && capture_.owned.finishes == 1,
+                "Native final finish lacked client/task/PCM retirement or frame balance");
+        event("finish") << " tasks=" << built_ << " terminals=" << terminals_ << " releases=" << released_
+            << " accepted_frames=" << built_frames_ << '\n';
+        require(session().poll_drain(), "Native initial checked drain poll failed");
+        require(session().state() == g::Session::State::draining, "Native drain skipped the pending consumer acknowledgment");
+        event("poll") << " drained=0\n";
+        require(session().poll_drain(), "Native final checked drain poll failed");
+        require(session().state() == g::Session::State::drained && capture_.owned.state == g::Output::State::drained &&
+                capture_.owned.finishes == 1 && capture_.owned.polls == 2, "Native checked drain did not acknowledge completion once");
+        event("poll") << " drained=1\n";
+        check_owner();
+        event("session-retire") << " ram_stable=1 borrower_live=1\n";
+        made_.session.reset();
+        require(!execution_.machine && execution_.borrowed == nullptr, "Native Session retirement did not release its actual RSP borrower");
+        std::cout << "native_stall case=" << label_ << " event=borrower-retired vi=" << vi << '\n';
+    }
+
+    unsigned vi = 0, signal_releases = 0;
+    std::uint64_t task_owner = 0;
+
+private:
+    void compare_reset_reference(const isle::rom::Snapshot& snapshot, const g::Resources& resources,
+                                 a::effects::Config effects, std::span<const std::int16_t> last_old_pcm) {
+        // One word per stereo frame in the borrowed word-swapped RAM. Only
+        // the executing task's output extent is poisoned, never an input
+        // range or a PCM lease already available for acceptance.
+        constexpr std::int16_t sentinel_left = 0x5a5a, sentinel_right = -0x5a5b;
+        const auto poison_pcm = [](a::AudioService& service, const a::TaskView& task) {
+            constexpr auto sentinel = (std::uint32_t{sentinel_left} << 16) | static_cast<std::uint16_t>(sentinel_right);
+            std::ranges::fill(service.rdram_words().subspan(task.pcm_address / 4u, task.frame_count), sentinel);
+        };
+        isle::private_audio::Capture capture;
+        isle::private_audio::Execution execution{snapshot, nullptr, {}};
+        auto clean = g::Session::create(resources, effects, capture.output(), execution.executor());
+        require(bool(clean), "Native cold reference could not create a fresh GAME graph and RSP");
+        auto& reference = clean.session->service();
+        // Match the actual reset quota without guessing a second AI schedule.
+        a::TaskView built;
+        require(reference.build({1, 0, task_.frame_count}, built), "Native cold reference build failed");
+        require(built.frame_count == task_.frame_count && built.synthesis_rate == task_.synthesis_rate &&
+                built.command_address == task_.command_address && built.pcm_address == task_.pcm_address,
+                "Native cold reference did not match the first reset task geometry");
+        const auto actual_commands = acmd();
+        const auto reference_commands = reference.rdram_words().subspan(built.command_address / 4u,
+                                                                        built.command_bytes / 4u);
+        const auto mismatch = std::ranges::mismatch(actual_commands, reference_commands);
+        if (mismatch.in1 != actual_commands.end() || mismatch.in2 != reference_commands.end()) {
+            event("reset-acmd-difference") << " frames=" << built.frame_count << " actual_bytes=" << actual_commands.size_bytes()
+                << " reference_bytes=" << reference_commands.size_bytes()
+                << " first_word=" << mismatch.in1 - actual_commands.begin() << '\n';
+            throw std::runtime_error("Native reset Acmd differed from the exact unbound reference");
+        }
+
+        poison_pcm(reference, built);
+        const isle::rsp::Task rsp_task{2, 0, 0x107000, 0x100, 0x3d980, 0x1000, 0x44ba0, 0x800,
+            0, 0, 0, 0, built.command_address, built.command_bytes, 0, 0};
+        const auto terminal = execution.machine->execute(rsp_task, snapshot.canonical().subspan(0xb70, 0x100), {10000000, 0});
+        const bool success = bool(terminal) && terminal.sp_status == 0x203 && terminal.packets == 0 &&
+            terminal.packet_words == 0 && terminal.full_syncs == 0 && terminal.dma_reads != 0 && terminal.dma_writes != 0;
+        a::PcmView reference_view;
+        const auto completed = reference.complete(built.token, success, reference_view);
+        require(success && completed == a::Error::none, "Native cold reference did not reach its checked RSP terminal");
+        std::array<std::int16_t, a::AudioService::max_frames * 2> pristine;
+        const auto reference_pcm = std::span(pristine).first(built.frame_count * 2u);
+        require(reference.copy_pcm(reference_view, reference_pcm), "Native cold reference terminal PCM could not be read");
+        require(reference.release(reference_view.token), "Native cold reference PCM release failed");
+        poison_pcm(service(), task_);
+        execute();
+        check_owner();
+        const auto actual_pcm = pcm();
+        const auto nonzero = [](auto block) { return std::ranges::count_if(block, [](auto sample) { return sample != 0; }); };
+        const auto poisoned = [](auto block) {
+            return std::ranges::count_if(block, [](auto sample) { return sample == sentinel_left || sample == sentinel_right; });
+        };
+        const auto actual_poisoned = poisoned(actual_pcm);
+        const auto reference_poisoned = poisoned(reference_pcm);
+        event("reset-pcm") << " actual_nonzero=" << nonzero(actual_pcm)
+            << " reference_nonzero=" << nonzero(reference_pcm) << " ai_head=" << session().native_ai_frames()
+            << " actual_sentinel=" << actual_poisoned << " reference_sentinel=" << reference_poisoned << '\n';
+        require(actual_poisoned == 0 && reference_poisoned == 0,
+                "Native reset RSP did not overwrite its entire PCM destination");
+        std::size_t differing = 0, matching_old = 0, first = actual_pcm.size(), last = 0;
+        for (std::size_t i = 0; i < actual_pcm.size(); ++i) {
+            if (actual_pcm[i] == reference_pcm[i]) continue;
+            first = std::min(first, i);
+            last = i;
+            ++differing;
+            matching_old += i < last_old_pcm.size() && actual_pcm[i] == last_old_pcm[i];
+        }
+        if (differing != 0) {
+            event("reset-pcm-difference") << " samples=" << differing << " first_frame=" << first / 2u
+                << " last_frame=" << last / 2u << " matching_old_offset=" << matching_old << '\n';
+            std::cout << "actual_native_stall_reset=failed reason=reset-terminal-pcm\n";
+            throw std::runtime_error("Native reset terminal PCM differed from the exact unbound reference");
+        }
+    }
+
+    bool has_fx_state() {
+        namespace d = a::detail;
+        const auto ram = service().rdram_words();
+        const auto nonzero = [&](std::uint32_t address, std::uint32_t bytes) {
+            return std::ranges::any_of(ram.subspan(address / 4u, bytes / 4u), [](auto word) { return word != 0; });
+        };
+        if (nonzero(d::effects_ring_address, d::effects_ring_bytes) ||
+            nonzero(d::effects_staging_address, d::effects_staging_bytes)) return true;
+        for (std::size_t section = 0; section < a::effects::max_sections; ++section)
+            if (nonzero(d::effects_history_address(section), d::effects_mutable_section_bytes)) return true;
+        return false;
+    }
+    // 60 Hz source quota: align the nominal and requested length down to
+    // 16 frames, with an 80-frame cushion and a one-quantum nominal floor.
+    static std::uint32_t quota(std::uint32_t ai_head) {
+        constexpr int nominal = (static_cast<int>(g::source_rate) / 60 + 16) & ~15;
+        return static_cast<std::uint32_t>(std::max(nominal - 16, nominal + 80 + 16 - static_cast<int>(ai_head))) & ~15u;
+    }
+    a::PcmView pcm_view() const {
+        return {task_.token, task_.pcm_address, task_.frame_count, task_.synthesis_rate};
+    }
+    void check_owner() {
+        require(machine_ && execution_.machine.get() == machine_ && execution_.borrowed == ram_ &&
+                service().rdram_words().data() == ram_, "Native task/reset recycled the actual RSP borrower or its RAM");
+    }
+    std::ostream& event(const char* name) {
+        return std::cout << "native_stall case=" << label_ << " event=" << name << " vi=" << vi
+            << " epoch=" << session().source_frame_epoch();
+    }
+
+    const char* label_;
+    NativeCapture capture_;
+    isle::private_audio::Execution execution_;
+    g::CreateResult made_;
+    const std::uint32_t* ram_ = nullptr;
+    const isle::rsp::Machine* machine_ = nullptr;
+    a::TaskView task_;
+    std::array<std::int16_t, a::AudioService::max_frames * 2> pcm_{};
+    std::size_t capture_start_ = 0;
+    std::uint64_t built_ = 0, terminals_ = 0, released_ = 0, built_frames_ = 0;
+    unsigned last_build_vi_ = 0, lag_vi_ = 0;
+    std::uint32_t sampled_ = 0, lagged_ = 0;
+    bool lag_witness_ = false;
+};
+
+int native_stall_reset(const isle::rom::Snapshot& snapshot, const g::Resources& resources) {
+    std::array<a::effects::Section, 8> sections;
+    a::effects::Config effects;
+    require(g::native_startup_effects(resources, sections, effects), "native GAME default effects configuration failed");
+    std::cout << "native_stall leg=direct-session rom_sha1=" << isle::rom::digest_hex(snapshot.identity())
+        << " vi_ns=" << native_vi_ns << " vi_bound_per_case=" << native_vi_bound
+        << " contrast_vi_bound=" << contrast_vi_bound << " held_vis=" << hold_vis
+        << " gameplay_updates=not_driven capture=checked_owned\n";
+    NativeStallRun unchanged("unchanged", snapshot, resources, effects);
+    NativeStallRun active("active-lease", snapshot, resources, effects);
+    NativeStallRun after("after-terminal", snapshot, resources, effects);
+    const std::array runs{&unchanged, &active, &after};
+    for (auto* run : runs) {
+        run->title();
+        run->quiet_bootstrap();
+    }
+    require(unchanged.task_owner != active.task_owner && active.task_owner != after.task_owner &&
+            unchanged.task_owner != after.task_owner, "Native contrast cases shared a task owner");
+
+    const auto next_vi = [&] { for (auto* run : runs) { run->notify(); run->submit(); } };
+    const auto build = [&] {
+        const bool built = unchanged.build();
+        require(active.build() == built && after.build() == built, "Native contrast cases disagreed on task admission");
+        if (built) {
+            const auto& baseline = unchanged.task();
+            for (auto* run : {&active, &after}) {
+                const auto& task = run->task();
+                require(task.service_id == baseline.service_id && task.token.serial == baseline.token.serial &&
+                        task.frame_count == baseline.frame_count, "Native control placement changed task time or quota");
+            }
+        }
+        return built;
+    };
+    const auto execute = [&] { for (auto* run : runs) run->execute(); };
+    const auto exact = [](auto first, auto second) {
+        return std::equal(first.begin(), first.end(), second.begin(), second.end());
+    };
+    for (;;) {
+        if (build()) {
+            // Select the next genuine task after two audible releases, not
+            // a fabricated active lease or a task chosen for its result.
+            if (unchanged.signal_releases >= 2 && unchanged.session().bgm_playing(0)) break;
+            require(exact(unchanged.acmd(), active.acmd()) && exact(unchanged.acmd(), after.acmd()),
+                    "Native contrast cases published different Acmd before the volume request");
+            execute();
+            require(exact(unchanged.pcm(), active.pcm()) && exact(unchanged.pcm(), after.pcm()),
+                    "Native contrast cases produced different terminal PCM before the volume request");
+        }
+        require(unchanged.vi < native_vi_bound / 2, "Native title never became active for the bounded contrast");
+        next_vi();
+    }
+    const auto controlled_vi = unchanged.vi;
+    active.lower_volume("control-on-executing");
+    require(exact(unchanged.acmd(), active.acmd()) && exact(unchanged.acmd(), after.acmd()),
+            "Native control changed the already-published Acmd");
+    for (auto* run : runs) {
+        // Cross the actual ordinal acceptance gate while the RSP lease is
+        // still executing logically. The Machine call remains synchronous.
+        run->notify();
+        run->no_write();
+        run->idle();
+    }
+    execute();
+    after.lower_volume("control-after-terminal");
+    require(exact(unchanged.acmd(), active.acmd()) && exact(unchanged.acmd(), after.acmd()) &&
+            unchanged.signal() && exact(unchanged.pcm(), active.pcm()) && exact(unchanged.pcm(), after.pcm()),
+            "Native staged control modified the active task's commands or actual audible PCM");
+    for (auto* run : runs) run->submit();
+
+    unsigned first_acmd_change = 0, first_pcm_change = 0;
+    for (;;) {
+        if (build()) {
+            require(exact(active.acmd(), after.acmd()), "Native control placement changed subsequent Acmd bytes");
+            if (!first_acmd_change && !exact(unchanged.acmd(), active.acmd())) first_acmd_change = unchanged.vi;
+            execute();
+            require(exact(active.pcm(), after.pcm()), "Native control placement changed subsequent terminal PCM bytes");
+            if (!first_pcm_change && !exact(unchanged.pcm(), active.pcm())) first_pcm_change = unchanged.vi;
+        }
+        if (unchanged.vi - controlled_vi == contrast_vi_bound) break;
+        next_vi();
+    }
+    require(first_acmd_change && first_pcm_change, "Native reduced title volume did not change Acmd and actual PCM within 16 VIs");
+    std::cout << "native_stall event=contrast controlled_vi=" << controlled_vi << " acmd_change_vi=" << first_acmd_change
+        << " pcm_change_vi=" << first_pcm_change << " active_task_exact=acmd+pcm later_control_exact=acmd+pcm\n";
+    for (auto* run : runs) run->stall_reset_and_drain(snapshot, resources, effects);
+    std::cout << "actual_native_stall_reset=passed cases=3 prefix_frames=" << stall_prefix
+        << " held_vis=" << hold_vis << " capture=checked_owned original_or_device_parity=not_claimed\n";
+    return EXIT_SUCCESS;
+}
 }
 #ifdef _WIN32
 int wmain(int argc, wchar_t* argv[]) {
@@ -356,11 +909,14 @@ int wmain(int argc, wchar_t* argv[]) {
 int main(int argc, char* argv[]) {
 #endif
     try {
-        require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM {PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs}");
+        require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM "
+            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset}");
         const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
         auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
-        if (std::filesystem::path(argv[2]) == "--all-songs") return all_songs(snapshot, hydrated.resources);
-        const auto numeric = poles(std::filesystem::path(argv[2]));
+        const auto mode = std::filesystem::path(argv[2]);
+        if (mode == "--all-songs") return all_songs(snapshot, hydrated.resources);
+        if (mode == "--native-stall-reset") return native_stall_reset(snapshot, hydrated.resources);
+        const auto numeric = poles(mode);
         std::array<a::effects::Section, 8> sections;
         a::effects::Config effects;
         require(g::native_startup_effects(hydrated.resources, sections, effects), "native GAME default effects configuration failed");

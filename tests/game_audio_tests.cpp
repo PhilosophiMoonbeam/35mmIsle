@@ -74,7 +74,10 @@ struct Consumer {
     // CPU-contract-only executor fixture: no RSP readiness or PCM claim.
     const std::uint32_t* borrowed = nullptr;
     bool fail_initialize = false;
-    unsigned retirements = 0;
+    unsigned resets = 0, retirements = 0;
+    g::Session* observed_session = nullptr;
+    std::uint64_t reset_epoch = 0, accepted_at_reset = 0;
+    bool reset_quiescent = false;
     static bool initialize(void* p, std::span<std::uint32_t> words) noexcept {
         auto& c = *static_cast<Consumer*>(p); c.borrowed = words.data();
         return !c.fail_initialize && words.size_bytes() == a::AudioService::rdram_bytes;
@@ -82,10 +85,21 @@ struct Consumer {
     static bool ready(void* p, std::span<std::uint32_t> words) noexcept {
         const auto& c = *static_cast<Consumer*>(p); return c.borrowed == words.data() && !c.fail_initialize;
     }
+    static void reset(void* p) noexcept {
+        auto& c = *static_cast<Consumer*>(p);
+        ++c.resets;
+        if (auto* session = c.observed_session) {
+            auto& service = session->service();
+            c.reset_epoch = session->source_frame_epoch();
+            c.accepted_at_reset = c.accepted;
+            c.reset_quiescent = !service.has_lease() && service.voices_retired() &&
+                service.rdram_words().data() == c.borrowed && session->accepted_frames() == c.accepted;
+        }
+    }
     static void retire(void* p) noexcept {
         auto& c = *static_cast<Consumer*>(p); c.borrowed = nullptr; ++c.retirements;
     }
-    g::Executor executor() noexcept { return {this, initialize, ready, retire}; }
+    g::Executor executor() noexcept { return {this, initialize, ready, reset, retire}; }
     static g::Output::Info inspect(void* p) noexcept {
         const auto& c = *static_cast<Consumer*>(p); return {c.state, c.rate};
     }
@@ -356,6 +370,13 @@ void unbound_priority_preserves_steal_order() {
 
 void readiness_and_failure() {
     Consumer sink;
+    auto missing_reset = sink.executor();
+    missing_reset.reset = nullptr;
+    const std::array sections{a::effects::Section{0, 160, 1000, -1000, 2000}};
+    const auto invalid = g::Session::create(resources(), {a::effects::Routing::network, 512, sections},
+                                            sink.output(), missing_reset);
+    check(invalid.error == a::Error::invalid_parameter && !invalid.session && sink.borrowed == nullptr,
+          "missing required reset cannot start the executor borrower");
     sink.rate = 32000;
     check(!make(sink), "wrong checked source format cannot announce initialization ready");
     sink.rate = g::source_rate; sink.state = g::Output::State::failed;
@@ -383,6 +404,7 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
     auto made = make(sink);
     if (!made) { check(false, "stall owner initializes"); return; }
     auto& s = *made.session;
+    sink.observed_session = &s;
     auto& service = s.service();
     const auto* stable = service.rdram_words().data();
     std::uint64_t tick = 0;
@@ -451,7 +473,7 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
           "next admitted build applies the staged control; reset revokes readiness");
     check(retrace() == a::Error::none && s.native_ai_frames() == 319 &&
           s.submit() == a::Error::none && sink.submissions == 3 &&
-          s.abandon_pcm() == a::Error::task_busy && service.has_lease() && idle(4),
+          s.abandon_pcm() == a::Error::task_busy && service.has_lease() && idle(4) && sink.resets == 0,
           "reset cannot retire an executing task, even after another retrace opens its PCM gate");
     s.high_quality(false);
     cpu_complete(s, live, true);
@@ -466,14 +488,14 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
     sink.limit = 0;
     check(retrace() == a::Error::none && s.submit() == a::Error::none && idle(4) &&
           s.native_ai_frames() == 0 && sink.offered_frames == 521 && s.accepted_frames() == 1927 &&
-          service.has_lease() && !s.initialization_ready() && sink.finishes == 0 &&
+          service.has_lease() && !s.initialization_ready() && sink.finishes == 0 && sink.resets == 0 &&
           service.rdram_words().data() == stable && sink.borrowed == stable && sink.retirements == 0,
           "withheld suffix holds task RAM and blocks reset across source ticks without crediting partial PCM to AI");
 
     sink.limit = 1024;
     check(s.submit() == a::Error::none && sink.offered_frames == 521 &&
           sink.accepted == 2448 && s.accepted_frames() == 2448 && !service.has_lease() &&
-          s.native_ai_frames() == 528 && s.source_frame_epoch() == 4 && !s.initialization_ready(),
+          s.native_ai_frames() == 528 && s.source_frame_epoch() == 4 && !s.initialization_ready() && sink.resets == 0,
           "exact suffix acceptance releases the lease and credits one full AI buffer before reset");
     const auto submissions = sink.submissions;
     check(s.submit() == a::Error::none && sink.submissions == submissions,
@@ -504,6 +526,9 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
                   s.complete(live.token, true) == a::Error::stale_task && service.has_lease() &&
                   service.rdram_words().data() == stable && sink.borrowed == stable && sink.retirements == 0,
                   "only a retired old graph permits a fresh client epoch without freeing borrowed RAM");
+            check(sink.resets == 1 && sink.reset_quiescent && sink.accepted_at_reset == accepted &&
+                  sink.reset_epoch == task.service_id - 1,
+                  "executor resets exactly once after all old PCM releases and before publishing the first fresh task");
         }
         cpu_complete(s, task);
         check(retrace() == a::Error::none, "next source notification opens the retirement task's PCM gate");
@@ -527,14 +552,14 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
                   s.state() == g::Session::State::failed && sink.finishes == 0 && sink.retirements == 0,
                   "explicit abort discards only unaccepted PCM, never pretending to finish or drain the endpoint");
             made.session.reset();
-            check(sink.retirements == 1 && sink.borrowed == nullptr,
-                  "the Session owner retires its executor once, after explicit PCM retirement");
+            check(sink.retirements == 1 && sink.borrowed == nullptr && sink.resets == 1,
+                  "the Session owner retires its executor after explicit PCM retirement without another reset");
             return;
         }
         accepted += task.frame_count;
         check(s.submit() == a::Error::none && !service.has_lease() && s.accepted_frames() == accepted &&
-              sink.accepted == accepted && s.source_frame_epoch() == epoch && sink.finishes == 0,
-              "retirement task transfers exactly its quota before another build, without issuing drain");
+              sink.accepted == accepted && s.source_frame_epoch() == epoch && sink.finishes == 0 && sink.resets == 0,
+              "retirement task transfers exactly its quota before another build, without issuing drain or resetting the executor");
     }
     check(false, "reset completes within sixteen independent retirement retraces");
 }

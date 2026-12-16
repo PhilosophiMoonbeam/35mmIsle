@@ -134,7 +134,7 @@ Session::~Session() {
 }
 CreateResult Session::create(Resources resources, a::effects::Config effects, Output output, Executor executor) noexcept {
     if (!output.owner || !output.inspect || !output.submit || !output.finish || !output.poll ||
-        !executor.owner || !executor.initialize || !executor.ready || !executor.retire)
+        !executor.owner || !executor.initialize || !executor.ready || !executor.reset || !executor.retire)
         return {a::Error::invalid_parameter, nullptr};
     const auto info = output.inspect(output.owner);
     if (info.state != Output::State::ready || info.rate != source_rate)
@@ -502,6 +502,9 @@ a::Error Session::build(a::TaskView& task) noexcept {
         if (restarting_) {
             const auto reset = reconfigure_ ? service_->reset(restart_effects_) : service_->reset();
             if (reset != a::Error::none) return fail(reset);
+            // The fresh graph must not inherit coprocessor scratch from the old
+            // clients. The previous PCM has retired; keep the same RAM and JIT.
+            executor_.reset(executor_.owner);
             if (reconfigure_) custom_effects_ = pending_custom_effects_;
             sounds_ = {}; songs_ = {}; lagged_ai_ = native_ai_frames();
             reconfigure_ = false;

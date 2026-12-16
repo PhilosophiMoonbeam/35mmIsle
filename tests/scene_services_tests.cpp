@@ -42,6 +42,7 @@ struct AudioOwner {
     static bool ready(void* p, std::span<std::uint32_t> words) noexcept {
         return static_cast<AudioOwner*>(p)->words == words.data();
     }
+    static void reset(void*) noexcept {} // There is no coprocessor in this CPU-only fixture.
     static void retire(void* p) noexcept {
         auto& self = *static_cast<AudioOwner*>(p); self.words = nullptr; ++self.retired;
     }
@@ -68,7 +69,7 @@ struct AudioOwner {
         resources.coefficients = f::coefficients(); resources.priorities = {100};
         const std::array sections{a::effects::Section{0,160,1000,-1000,2000}};
         return g::Session::create(std::move(resources),{a::effects::Routing::network,512,sections},
-            {this,inspect,submit,finish,poll},{this,initialize,ready,retire});
+            {this,inspect,submit,finish,poll},{this,initialize,ready,reset,retire});
     }
 };
 struct Profile {

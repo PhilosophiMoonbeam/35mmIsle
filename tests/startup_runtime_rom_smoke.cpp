@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -56,50 +57,141 @@ void complete_read(in::Service& input, in::EventResult event, const SoftwareCont
     const auto completed = input.complete_read(event.read,controller.sample());
     require(completed.error == in::Error::none,"actual owned software acquisition completion rejected");
 }
-enum class Scenario { roundtrip, full_title, reset_live_offsets, name_oak, audio_owner };
+enum class Scenario { roundtrip, full_title, reset_live_offsets, name_oak, audio_owner, audio_owner_stall_reset };
+using Time = std::chrono::steady_clock;
+
+struct PcmStall {
+    static constexpr std::size_t prefix = 7;
+    static constexpr std::uint64_t hold_vis = 3;
+    std::array<std::int16_t, (isle::audio::AudioService::max_frames-prefix)*2> suffix;
+    const std::int16_t* suffix_address = nullptr;
+    std::size_t suffix_samples = 0;
+    std::uint64_t prefix_vi = 0, release_vi = 0, prefix_offset = 0, withheld_offers = 0;
+};
 
 struct AudioObservation {
     ga::Output endpoint;
-    std::uint64_t frames = 0, non_silent_frames = 0;
-    bool silent_bootstrap = false;
+    ga::Session* session = nullptr;
+    std::uint64_t frames = 0, non_silent_frames = 0, vi = 0, offers = 0, last_offer_epoch = 0;
+    std::uint64_t releases = 0, endpoint_blocks = 0, old_voice_checks = 0, old_voice_epoch = 0;
+    unsigned finishes = 0, polls = 0;
+    bool silent_bootstrap = false, old_voices_retired = false;
+    ga::Output::Acceptance last_submit, last_endpoint_submit;
+    ga::Output::State last_poll = ga::Output::State::ready;
+    std::optional<PcmStall> stall;
+    const char* protocol_error = nullptr;
+
+    explicit AudioObservation(ga::Output output) noexcept : endpoint(output) {}
+
+    ga::Output::Acceptance forward(std::span<const std::int16_t> samples) noexcept {
+        const auto accepted = last_endpoint_submit = endpoint.submit(endpoint.owner,samples);
+        if (accepted.result == ga::Output::Submit::would_block) ++endpoint_blocks;
+        if (!accepted.accepted_frames || accepted.accepted_frames > samples.size()/2) return accepted;
+        std::uint32_t non_silent = 0;
+        for (std::size_t n = 0; n < accepted.accepted_frames; ++n)
+            if (samples[2*n] != 0 || samples[2*n+1] != 0) ++non_silent;
+        if (!frames) silent_bootstrap = accepted.accepted_frames == 640 && !non_silent;
+        frames += accepted.accepted_frames;
+        non_silent_frames += non_silent;
+        return accepted;
+    }
+    ga::Output::Acceptance offer(std::span<const std::int16_t> samples) noexcept {
+        if (!stall) return forward(samples);
+        auto& hold = *stall;
+        const auto fail = [this](const char* reason) noexcept -> ga::Output::Acceptance {
+            protocol_error = reason;
+            return {};
+        };
+        if (hold.release_vi) {
+            if (vi == hold.release_vi) return fail("PCM offered again before a fresh VI after suffix release");
+            return forward(samples);
+        }
+        if (!hold.prefix_vi) {
+            if (std::none_of(samples.begin(),samples.end(),[](auto x) { return x != 0; }))
+                return forward(samples); // Select an actual nonzero Title mix lease, not silence.
+            if (samples.size() <= 2*hold.prefix || samples.size()-2*hold.prefix > hold.suffix.size())
+                return fail("selected cooked PCM cannot be split into seven frames and a bounded suffix");
+            const auto offset = frames;
+            const auto accepted = forward(samples.first(2*hold.prefix));
+            if (accepted.result != ga::Output::Submit::accepted) return accepted;
+            if (accepted.accepted_frames != hold.prefix) return fail("checked SDL did not accept exactly seven frames");
+            const auto suffix = samples.subspan(2*hold.prefix);
+            std::copy(suffix.begin(),suffix.end(),hold.suffix.begin());
+            hold.suffix_address = suffix.data();
+            hold.suffix_samples = suffix.size();
+            hold.prefix_offset = offset;
+            hold.prefix_vi = vi;
+            return {ga::Output::Submit::would_block,accepted.accepted_frames};
+        }
+        if (samples.data() != hold.suffix_address || samples.size() != hold.suffix_samples ||
+            !std::equal(samples.begin(),samples.end(),hold.suffix.begin()))
+            return fail("retry did not offer the exact cooked PCM suffix at frame offset seven");
+        if (vi-hold.prefix_vi <= hold.hold_vis) {
+            ++hold.withheld_offers;
+            return {ga::Output::Submit::would_block,0};
+        }
+        const auto accepted = forward(samples);
+        if (accepted.result == ga::Output::Submit::accepted) {
+            if (accepted.accepted_frames != samples.size()/2)
+                return fail("checked SDL did not accept the complete retained suffix");
+            hold.release_vi = vi;
+            hold.suffix_address = nullptr;
+        }
+        return accepted;
+    }
+
+    ga::Output::Info inspect() noexcept {
+        // Session::build inspects after the old PCM release, before deciding
+        // whether to build another old task or acknowledge the graph reset.
+        // Sampling here avoids reading "not retired" solely because PCM is leased.
+        if (stall && stall->release_vi && !session->initialization_ready() && !session->service().has_lease()) {
+            ++old_voice_checks;
+            old_voice_epoch = session->source_frame_epoch();
+            old_voices_retired = session->service().voices_retired();
+        }
+        return endpoint.inspect(endpoint.owner);
+    }
 
     ga::Output output() noexcept {
         return {this,+[](void* raw) noexcept {
-            const auto& e = static_cast<AudioObservation*>(raw)->endpoint;
-            return e.inspect(e.owner);
+            return static_cast<AudioObservation*>(raw)->inspect();
         },+[](void* raw,std::span<const std::int16_t> samples) noexcept {
             auto& self = *static_cast<AudioObservation*>(raw);
-            const auto accepted = self.endpoint.submit(self.endpoint.owner,samples);
-            if (!accepted.accepted_frames || accepted.accepted_frames > samples.size()/2) return accepted;
-            std::uint32_t non_silent = 0;
-            for (std::size_t n = 0; n < accepted.accepted_frames; ++n)
-                if (samples[2*n] != 0 || samples[2*n+1] != 0) ++non_silent;
-            if (!self.frames) self.silent_bootstrap = accepted.accepted_frames == 640 && !non_silent;
-            self.frames += accepted.accepted_frames;
-            self.non_silent_frames += non_silent;
+            ++self.offers;
+            if (self.session) self.last_offer_epoch = self.session->source_frame_epoch();
+            const auto accepted = self.last_submit = self.offer(samples);
+            // Driver pump checks that Session released every fully accepted lease.
+            if (accepted.result == ga::Output::Submit::accepted && accepted.accepted_frames == samples.size()/2)
+                ++self.releases;
             return accepted;
         },+[](void* raw) noexcept {
-            const auto& e = static_cast<AudioObservation*>(raw)->endpoint;
-            return e.finish(e.owner);
+            auto& self = *static_cast<AudioObservation*>(raw);
+            ++self.finishes;
+            return self.endpoint.finish(self.endpoint.owner);
         },+[](void* raw) noexcept {
-            const auto& e = static_cast<AudioObservation*>(raw)->endpoint;
-            return e.poll(e.owner);
+            auto& self = *static_cast<AudioObservation*>(raw);
+            ++self.polls;
+            return self.last_poll = self.endpoint.poll(self.endpoint.owner);
         }};
     }
 };
 
-int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
+std::unique_ptr<g::Host> open_dummy_audio_host(const isle::rom::Snapshot& snapshot,
+                                               const std::filesystem::path& host_data) {
     g::Config configuration;
     configuration.data_directory = host_data;
     configuration.input = g::InputMode::diagnostic_disabled;
     auto platform = g::Host::create(snapshot,std::move(configuration));
     require(bool(platform),platform.message.data());
-    auto& host = *platform.host;
-    const auto& info = host.audio_info();
+    const auto& info = platform.host->audio_info();
     require(info.physical_device == 0 && std::string_view(info.driver.data()) == "dummy",
             "actual SDL dummy endpoint did not use the default device policy");
-    const auto endpoint = host.audio_output();
-    using Time = std::chrono::steady_clock;
+    return std::move(platform.host);
+}
+
+int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
+    auto host = open_dummy_audio_host(snapshot,host_data);
+    const auto endpoint = host->audio_output();
     std::packaged_task<std::pair<std::uint64_t,std::uint64_t>()> exercise([&snapshot,endpoint] {
         AudioObservation observed{endpoint};
         auto made = ga::Driver::create(snapshot,observed.output());
@@ -158,7 +250,7 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
     }
     game.join();
     const auto [accepted_frames,cue_frames] = result.get();
-    const auto closed = host.shutdown();
+    const auto closed = host->shutdown();
     require(!closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::stream_drained,
             "main did not release the actual endpoint after GAME drain and join");
     std::cout << "native_audio_owner=passed cue=title_song_0x19 accepted_dummy_PCM_frames=" << accepted_frames
@@ -167,6 +259,481 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
                  " GAME_RSP=retired SDL=stream_drained_after_join physical_playback=not_claimed\n";
     return 0;
 }
+void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::filesystem::path& profile,
+                                ga::Output endpoint, Time::time_point deadline) {
+    AudioObservation observed{endpoint};
+    auto made = ga::Driver::create(snapshot,observed.output());
+    require(bool(made),made.message.data());
+    auto& audio = *made.driver;
+    auto& session = audio.session();
+    observed.session = &session;
+    auto& service = session.service();
+    const auto* const ram = service.rdram_words().data();
+    const auto catalog = isle::menu::hydrate(snapshot);
+    require(bool(catalog),"complete private startup resource hydration rejected");
+
+    std::uint64_t elapsed_vis = 0, skipped_vis = 0;
+    std::uint64_t retirement_builds = 0, retirement_releases = 0, retirement_pcm_frames = 0;
+    // Public VI-head observations, not direct reads of Session's private lag
+    // register. Reset can resample the head independently of the previous build.
+    std::uint32_t sampled_ai = 0, last_build_sample = 0, previous_build_sample = 0;
+    const auto trace = [&](const char* event, std::uint64_t ns, std::uint64_t updates) {
+        std::cout << "native_audio_stall event=" << event << " vi=" << observed.vi << " ns=" << ns
+                  << " updates=" << updates << " service_epoch=" << session.source_frame_epoch()
+                  << " ai_head=" << session.native_ai_frames() << " vi_sample=" << sampled_ai
+                  << " build_vi_sample=" << last_build_sample << " prior_build_vi_sample=" << previous_build_sample
+                  << " lease=" << service.has_lease()
+                  << " accepted=" << observed.frames << " nonzero_accepted=" << observed.non_silent_frames
+                  << " offers=" << observed.offers << " last_offer_epoch=" << observed.last_offer_epoch
+                  << " elapsed_vis=" << elapsed_vis << " skipped_vis=" << skipped_vis
+                  << " old_tasks=" << retirement_builds << " old_pcm_releases=" << retirement_releases
+                  << " old_pcm_frames=" << retirement_pcm_frames
+                  << " old_voice_unleased_checks=" << observed.old_voice_checks
+                  << " old_voices_retired=" << observed.old_voices_retired
+                  << " ready=" << session.initialization_ready()
+                  << " finishes=" << observed.finishes << " polls=" << observed.polls;
+        if (observed.stall) {
+            const auto& hold = *observed.stall;
+            std::cout << " block_stream_offset=" << hold.prefix_offset
+                      << " suffix_frames=" << hold.suffix_samples/2 << " withheld_offers=" << hold.withheld_offers;
+        }
+        std::cout << '\n';
+    };
+    std::uint64_t ns = 0, paused_updates = 0, reset_vi = 0, tasks = 0;
+    std::uint64_t fence_vi = 0, fence_elapsed = 0, fence_tasks = 0, fence_releases = 0, fence_frames = 0;
+    std::uint64_t fence_offers = 0, fence_endpoint_blocks = 0, last_progress_vi = 0;
+    bool stalled = false;
+    const auto timeout = [&](const char* phase, const char* bound) {
+        const auto submit_name = [](ga::Output::Submit result) {
+            switch (result) {
+            case ga::Output::Submit::accepted: return "accepted";
+            case ga::Output::Submit::would_block: return "would_block";
+            case ga::Output::Submit::failed: return "failed";
+            }
+            return "unknown";
+        };
+        const auto state_name = [](ga::Output::State state) {
+            switch (state) {
+            case ga::Output::State::ready: return "ready";
+            case ga::Output::State::draining: return "draining";
+            case ga::Output::State::drained: return "drained";
+            case ga::Output::State::failed: return "failed";
+            }
+            return "unknown";
+        };
+        const auto& hold = observed.stall;
+        std::cerr << "native_audio_stall event=timeout phase=\"" << phase << "\" bound=" << bound
+                  << " ns=" << ns << " elapsed_vis=" << elapsed_vis << " skipped_vis=" << skipped_vis
+                  << " notified_vis=" << observed.vi << " service_epoch=" << session.source_frame_epoch()
+                  << " ready=" << session.initialization_ready() << " lease=" << service.has_lease()
+                  << " ai_head=" << session.native_ai_frames() << " sound_frontier=" << service.synth().control_frontier().value
+                  << " output=" << state_name(endpoint.inspect(endpoint.owner).state)
+                  << " finishes=" << observed.finishes << " polls=" << observed.polls;
+        if (hold) {
+            std::cerr << " updates=" << paused_updates << " fence_elapsed_vis=" << elapsed_vis-fence_elapsed
+                      << " fence_notified_vis=" << observed.vi-fence_vi << " last_progress_vi=" << last_progress_vi
+                      << " prefix_vi=" << hold->prefix_vi << " suffix_release_vi=" << hold->release_vi
+                      << " withheld_offers=" << hold->withheld_offers;
+        }
+        std::cerr << " new_tasks=" << tasks-fence_tasks << " pcm_releases=" << observed.releases-fence_releases
+                  << " pcm_frames=" << observed.frames-fence_frames << " pcm_offers=" << observed.offers-fence_offers
+                  << " last_offer_epoch=" << observed.last_offer_epoch
+                  << " last_submit=" << (observed.offers ? submit_name(observed.last_submit.result) : "none")
+                  << " last_submit_frames=" << observed.last_submit.accepted_frames
+                  << " sdl_blocks=" << observed.endpoint_blocks-fence_endpoint_blocks
+                  << " last_sdl_submit=" << (observed.frames || observed.endpoint_blocks
+                        ? submit_name(observed.last_endpoint_submit.result) : "none")
+                  << " last_sdl_frames=" << observed.last_endpoint_submit.accepted_frames
+                  << " old_tasks=" << retirement_builds << " old_pcm_releases=" << retirement_releases
+                  << " old_pcm_frames=" << retirement_pcm_frames
+                  << " old_voices=" << (observed.old_voice_checks
+                        ? (observed.old_voices_retired ? "retired" : "live") : "unobserved")
+                  << " old_voice_unleased_checks=" << observed.old_voice_checks
+                  << " old_voice_checked_epoch=" << observed.old_voice_epoch;
+        // Stop clears the facade requests immediately; nonzero tempo reports a
+        // retained CSP binding, not necessarily an active note. Only the
+        // unleased voice observation above can distinguish physical retirement.
+        for (unsigned p = 0; p < 2; ++p) {
+            std::uint32_t tempo = 0;
+            const auto query = session.get_bgm_tempo(p,tempo);
+            std::cerr << " bgm" << p << "_requested=" << session.bgm_playing(p)
+                      << " bgm" << p << "_tempo=" << tempo << " bgm" << p << "_query=" << static_cast<int>(query);
+        }
+        unsigned sound_requests = 0;
+        for (unsigned slot = 0; slot < ga::sound_slots; ++slot)
+            if (session.playing_sound(slot) >= 0) ++sound_requests;
+        std::cerr << " sfx_requests=" << sound_requests << '\n';
+        throw std::runtime_error(phase);
+    };
+    const auto pump = [&](bool fresh_vi) {
+        const auto before_epoch = session.source_frame_epoch();
+        const auto before_head = session.native_ai_frames();
+        const auto before_ready = session.initialization_ready();
+        const auto before_lease = service.has_lease();
+        auto* hold = observed.stall ? &*observed.stall : nullptr;
+        const auto before_prefix = hold ? hold->prefix_vi : 0;
+        const auto before_release = hold ? hold->release_vi : 0;
+        const auto before_retries = hold ? hold->withheld_offers : 0;
+        const auto before_frames = observed.frames;
+        const auto before_releases = observed.releases;
+        if (stalled && fresh_vi && !before_release) trace("notify",ns,paused_updates);
+        const bool ok = audio.pump();
+        require(!observed.protocol_error,observed.protocol_error);
+        require(ok,audio.message());
+        require(observed.frames == session.accepted_frames(),"Driver/SDL accepted-frame ledgers disagreed");
+        if (observed.vi < 2)
+            require(!observed.frames && !session.native_ai_frames(),"bootstrap invented PCM/AI credit before two real VIs");
+        const auto epoch = session.source_frame_epoch();
+        if (epoch != before_epoch) {
+            ++tasks; // A successful Driver pump executed and completed the published task.
+            if (stalled && before_prefix && !session.initialization_ready()) ++retirement_builds;
+            previous_build_sample = last_build_sample;
+            last_build_sample = sampled_ai;
+        }
+        if (!hold || !hold->prefix_vi) return;
+        if (stalled && before_release && !before_ready) {
+            retirement_releases += observed.releases-before_releases;
+            retirement_pcm_frames += observed.frames-before_frames;
+        }
+
+        require(service.rdram_words().data() == ram,"reset recycled the actual borrowed audio RAM");
+        if (!hold->release_vi) {
+            require(before_lease && service.has_lease() && epoch == before_epoch &&
+                    observed.frames == hold->prefix_offset+hold->prefix && session.native_ai_frames() == before_head &&
+                    observed.finishes == 0,"partial PCM credited AI, dropped its lease, built or finished");
+            if (!before_prefix) {
+                require(before_ready && hold->withheld_offers > before_retries,
+                        "prefix lacked a ready Session or same-pump suffix retry");
+                trace("prefix",ns,paused_updates);
+                require(session.restart() == isle::audio::Error::none && !session.initialization_ready() &&
+                        service.has_lease() && session.source_frame_epoch() == epoch,
+                        "asynchronous restart did not stay busy behind the retained suffix");
+                trace("restart_requested",ns,paused_updates);
+            } else {
+                require(!session.initialization_ready(),"restart became ready with retained PCM");
+                if (fresh_vi && observed.vi-hold->prefix_vi <= hold->hold_vis) {
+                    require(hold->withheld_offers-before_retries >= 2,
+                            "both Driver submit attempts did not retry the exact suffix on a held VI");
+                    trace("suffix_withheld",ns,paused_updates);
+                }
+            }
+        } else if (!before_release) {
+            require(observed.vi-hold->prefix_vi > hold->hold_vis &&
+                    observed.frames == hold->prefix_offset+hold->prefix+hold->suffix_samples/2 &&
+                    !session.initialization_ready() && epoch != before_epoch && service.has_lease(),
+                    "exact suffix release did not hand off once to an actual client retirement build");
+            trace("suffix_accepted",ns,paused_updates);
+        }
+        if (!before_ready && session.initialization_ready()) {
+            require(stalled && hold->release_vi && retirement_builds && retirement_releases == retirement_builds &&
+                    observed.old_voice_checks && observed.old_voices_retired && epoch != before_epoch && service.has_lease() &&
+                    observed.last_offer_epoch != epoch && !observed.finishes,
+                    "restart did not reach a new ready build after actual old voices and PCM retired");
+            for (unsigned p = 0; p < 2; ++p) {
+                std::uint32_t tempo = 0;
+                require(!session.bgm_playing(p) && session.get_bgm_tempo(p,tempo) == isle::audio::Error::none && !tempo,
+                        "freshly registered CSP retained an old sequence binding");
+            }
+            reset_vi = observed.vi;
+            trace("reset_ready",ns,paused_updates);
+        } else if (stalled && epoch != before_epoch && before_release &&
+                   (retirement_builds <= 4 || retirement_builds % 16 == 0)) {
+            trace("build",ns,paused_updates);
+        }
+    };
+
+    h::RetraceClock retraces(2250000,37609);
+    Time::time_point epoch;
+    constexpr auto phase_vis = 120u;
+    const auto advance = [&](std::optional<std::uint64_t> limit, const char* phase, auto on_vi) {
+        const auto now = Time::now();
+        ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now-epoch).count());
+        const auto ticks = retraces.advance(ns);
+        elapsed_vis += ticks;
+        // A catch-up batch at one clock sample cannot witness independent
+        // held-suffix VIs or advance the old synth graph by that many blocks.
+        const auto notifications = stalled && ticks ? 1u : ticks;
+        skipped_vis += ticks-notifications;
+        if (now >= deadline) timeout(phase,"wall_deadline");
+        if (limit && elapsed_vis > *limit) timeout(phase,"elapsed_vi_budget");
+        for (std::uint64_t n = 0; n < notifications; ++n) {
+            require(audio.notify_retrace(++observed.vi,ns),audio.message());
+            sampled_ai = session.native_ai_frames();
+            on_vi();
+            pump(true);
+        }
+        if (!notifications) pump(false);
+        return ticks;
+    };
+    const auto idle = [] {};
+    const auto raw_time = [&] { return static_cast<std::uint32_t>(h::RetraceClock::guest_ticks(ns)); };
+    pump(false);
+    require(session.source_frame_epoch() == 1 && service.has_lease() && !observed.offers,
+            "actual bootstrap did not retain completed PCM before the clock started");
+    {
+        SoftwareController controller;
+        in::Service input;
+        require(input.start(controller.sample()) == in::Error::none,"owned software input initialization failed");
+        isle::game::State state(profile);
+        isle::scene::Storage storage;
+        h::GtlClock clock({1,phase_vis,2,true,0});
+        auto application = isle::application::Manager::create(snapshot,state,input,session,clock,*catalog.catalog);
+        require(bool(application),application.message.data());
+        auto& manager = *application.manager;
+        require(manager.resume() == ISLE_GAME_OK,manager.message());
+        const auto* boot = manager.pending_entry();
+        require(boot && boot->operation == ISLE_APPLICATION_ENTRY_BOOT,"actual Manager did not request Boot first");
+        auto entry = manager.borrow_entry(boot->serial);
+        require(bool(entry),"could not borrow the actual Boot entry");
+
+        std::unique_ptr<s::Runtime> runtime;
+        auto renderer = isle::scene::graphics::Frame::create(*catalog.catalog,snapshot,{true,{12000000,4*1024*1024}});
+        require(bool(renderer),renderer.message.data());
+        auto& graphics = *renderer.frame;
+        auto started = s::Runtime::create_boot(*catalog.catalog,input,session,state,storage,raw_time());
+        require(bool(started),started.message.data());
+        runtime = std::move(started.runtime);
+        const auto read_input = [&] { complete_read(input,input.retrace(),controller); };
+        const auto update = [&] {
+            const auto publication = input.update();
+            require(publication.error == in::Error::none && publication.accepted &&
+                    publication.acknowledged == publication.accepted,"Source update lacked an actual input publication");
+            const auto step = runtime->tick(raw_time());
+            require(step != s::Step::failed,runtime->message());
+            checked(clock.finish_update());
+            return step;
+        };
+        const auto stop_clock = [&] {
+            clock.request_stop();
+            require(clock.poll().kind == h::ActionKind::stopped,"Source retained a live GTL context at retirement");
+        };
+        // Cold Vulkan/Source admission is outside the live VI schedule.
+        epoch = Time::now();
+        for (;;) {
+            offer_ticks(clock,advance(phase_vis,"Boot exceeded 120 actual VIs",read_input));
+            const auto action = clock.poll();
+            if (action.kind == h::ActionKind::update && update() == s::Step::boot_complete) break;
+            require(action.kind == h::ActionKind::wait || action.kind == h::ActionKind::update,
+                    "unexpected GTL action before Boot retirement");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(runtime->updates() > 0 && runtime->save_initialization() && *runtime->save_initialization(),
+                "Boot returned without actual updates and profile initialization");
+        stop_clock();
+        require(runtime->retire(),runtime->message());
+        runtime.reset();
+        const auto boot_serial = entry.intent().serial;
+        entry = {};
+        require(manager.complete_entry(boot_serial,0) == ISLE_GAME_OK,manager.message());
+        checked(clock.reset({}));
+        require(manager.resume() == ISLE_GAME_OK,manager.message());
+        const auto* title = manager.pending_entry();
+        require(title && title->operation == ISLE_APPLICATION_ENTRY_TITLE && title->argument == 8,
+                "actual Manager did not dispatch Title(8) after Boot");
+        entry = manager.borrow_entry(title->serial);
+        require(bool(entry),"could not borrow the actual Title entry");
+        auto titled = s::Runtime::create_title(*catalog.catalog,input,session,state,storage,raw_time());
+        require(bool(titled),titled.message.data());
+        runtime = std::move(titled.runtime);
+
+        const auto next_title_update = [&](std::uint64_t limit, const char* budget) {
+            std::uint64_t ticks = 0;
+            while (!(ticks = advance(limit,budget,read_input)))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            offer_ticks(clock,ticks);
+            const auto action = clock.poll();
+            require(action.kind != h::ActionKind::draw,"GTL requested an unplanned Title draw instead of an update");
+            require(action.kind != h::ActionKind::wait,"GTL was still waiting after a fresh Title VI");
+            require(action.kind == h::ActionKind::update,"GTL paused or stopped instead of admitting a Title update");
+            const auto step = update();
+            require(step != s::Step::scene_exit,"Title Source requested an unexpected scene exit");
+            require(step == s::Step::updated,"Title Source returned a non-Title update status");
+        };
+
+        const auto cue_start_frames = observed.non_silent_frames;
+        next_title_update(elapsed_vis+phase_vis,"Title draw admission exceeded 120 actual VIs");
+        const auto title_view = runtime->view();
+        require(title_view.title && title_view.title->active(),"first Title update did not enter the movie");
+        const auto draw = clock.poll();
+        require(draw.kind == h::ActionKind::draw,"first Title update did not produce a GTL draw");
+        const auto draw_update = runtime->updates();
+        trace("title_draw_begin",ns,draw_update);
+        require(graphics.begin(title_view,{draw.token.context}),graphics.message());
+        checked(clock.accept_draw(draw.token));
+
+        // The real first draw can spend seconds in cold software Vulkan, with
+        // Source mutation forbidden until its fence. Keep servicing real
+        // elapsed audio VIs, but bound this graphics phase by wall time, not by
+        // the number of VIs available for Title source and cue progress.
+        for (;;) {
+            const auto result = graphics.poll();
+            require(result != isle::scene::graphics::Poll::failed,graphics.message());
+            advance(std::nullopt,"Title canonical Frame exceeded the wall deadline",read_input);
+            if (result == isle::scene::graphics::Poll::completed) {
+                const auto frame = graphics.completed();
+                require(graphics.quiescent() && frame && frame.gpu_token && frame.rgba.size() == 320u*240u*4u,
+                        "Title did not return its actual canonical Frame fence");
+                break;
+            }
+            require(result == isle::scene::graphics::Poll::pending,"Title draw lost its in-flight canonical Frame");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto terminal = clock.offer_terminal(draw.token,h::Terminal::completed);
+        require(terminal != h::ClockError::duplicate,"Title GTL draw terminal was already offered");
+        require(terminal == h::ClockError::none,"Title GTL rejected the completed Frame token");
+        trace("title_draw_completed",ns,runtime->updates());
+
+        // The original Manager writes (1,1) on Title entry, overriding any
+        // draw interval set before resume. The first post-fence update then
+        // schedules another Draw, so the next poll is not an update. Keep the
+        // real first draw; now put the next draw beyond the cue's 120 updates
+        // and the one resumed update, without discarding any draw action.
+        checked(clock.set_intervals(1,phase_vis+3));
+
+        const auto cue_limit = elapsed_vis+phase_vis;
+        const char* cue_wait = "Title cue budget expired before the first post-fence update";
+        for (;;) {
+            next_title_update(cue_limit,cue_wait);
+            if (runtime->updates() == draw_update+1) trace("title_post_fence_update",ns,runtime->updates());
+            const auto view = runtime->view();
+            require(view.title && view.title->active(),"Title movie ended before its cue witness");
+            // Title requests 0x19 itself. A request, live CSP binding and
+            // nonzero cooked mix are separate witnesses, not soloed BGM.
+            std::uint32_t tempo = 0;
+            require(session.get_bgm_tempo(0,tempo) == isle::audio::Error::none,"Title main CSP tempo query failed");
+            if (!session.bgm_playing(0)) cue_wait = "Title cue budget expired without a main BGM request";
+            else if (!tempo) cue_wait = "Title cue budget expired without a bound main CSP sequence";
+            else if (observed.non_silent_frames-cue_start_frames < 1024)
+                cue_wait = "Title cue budget expired without 1024 accepted nonzero PCM frames";
+            else break;
+        }
+
+        // tick/finish_update and the real draw have both returned. No Source
+        // tick or GTL offer while real elapsed VIs continue on the audio owner.
+        paused_updates = runtime->updates();
+        const auto gtl = clock.stats();
+        require(paused_updates > 0 && observed.silent_bootstrap && graphics.quiescent() &&
+                !clock.buffered_retraces(),"could not establish a clean returned Source fence");
+        // Do not wait out the first full cue to make its old graph cheaper to
+        // retire. Both Title CSPs and its ambient request belong to that cue.
+        std::uint32_t aux_tempo = 0;
+        bool ambient_requested = false;
+        for (unsigned slot = 0; slot < ga::sound_slots; ++slot)
+            ambient_requested |= session.playing_sound(slot) == 0x2c;
+        require(session.bgm_playing(1) && session.get_bgm_tempo(1,aux_tempo) == isle::audio::Error::none &&
+                aux_tempo && ambient_requested,"first live Title mix lacked its auxiliary CSP or ambient request");
+        checked(clock.request_pause());
+        require(clock.poll().kind == h::ActionKind::paused,"GTL did not pause at the returned Source fence");
+        fence_vi = last_progress_vi = observed.vi;
+        fence_elapsed = elapsed_vis;
+        fence_tasks = tasks;
+        fence_releases = observed.releases;
+        fence_frames = observed.frames;
+        fence_offers = observed.offers;
+        fence_endpoint_blocks = observed.endpoint_blocks;
+        const auto& hold = observed.stall.emplace();
+        stalled = true;
+        trace("fence",ns,paused_updates);
+        const auto stall_phase = [&] {
+            if (!hold.prefix_vi) return "waiting for first nonzero Title PCM lease";
+            if (observed.vi-hold.prefix_vi <= hold.hold_vis) return "holding exact PCM suffix";
+            if (!hold.release_vi) return "waiting for SDL to accept exact suffix";
+            return "retiring old Title graph";
+        };
+        // The admitted Title ambient sound 0x2c has a two-second release at
+        // pitch 1. Bound it in generated frames, not variable AI task quotas.
+        // Allow one task each for the stop callback, final release block, and
+        // Session retirement after accepting that block.
+        constexpr auto retirement_frame_budget =
+            2u * ga::source_rate + 3u * isle::audio::AudioService::max_frames;
+        while (!reset_vi) {
+            const auto prefix_vi = hold.prefix_vi;
+            const auto release_vi = hold.release_vi;
+            const auto old_pcm = retirement_releases;
+            advance(std::nullopt,stall_phase(),idle);
+            require(clock.paused() && runtime->updates() == paused_updates && clock.stats().retraces == gtl.retraces &&
+                    clock.stats().updates == gtl.updates && !clock.buffered_retraces(),
+                    "audio-side progress consumed a gameplay update or offered a GTL retrace while fenced");
+            // Only real PCM advances the old graph; count idle notifications
+            // separately so an output or scheduling stall cannot spin forever.
+            if (hold.prefix_vi != prefix_vi || hold.release_vi != release_vi || retirement_releases != old_pcm)
+                last_progress_vi = observed.vi;
+            if (reset_vi) break;
+            if (retirement_pcm_frames >= retirement_frame_budget)
+                timeout(stall_phase(),"old_retirement_pcm_frame_budget");
+            if (observed.vi-last_progress_vi >= phase_vis)
+                timeout(stall_phase(),"120_independent_vis_without_phase_progress");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        require(hold.release_vi >= hold.prefix_vi+hold.hold_vis+1 &&
+                hold.withheld_offers >= 1+2*hold.hold_vis && observed.frames > fence_frames,
+                "three-notification suffix hold or independent SDL progress was not witnessed");
+        checked(clock.resume());
+        require(clock.poll().kind == h::ActionKind::wait && runtime->updates() == paused_updates,
+                "Source resumed from a stale GTL offer");
+        stalled = false;
+        const auto ready_vi = observed.vi;
+        next_title_update(elapsed_vis+phase_vis,"resume exceeded 120 actual VIs");
+        require(observed.vi > ready_vi && runtime->updates() == paused_updates+1 &&
+                clock.stats().updates == gtl.updates+1,"Source did not resume exactly once on a fresh actual VI");
+        require(clock.poll().kind == h::ActionKind::wait,"GTL scheduled unplanned work after the resumed Title update");
+        trace("resumed",ns,runtime->updates());
+        stop_clock();
+        require(clock.drawn_frames() == 1 && clock.stats().submissions == 1 && clock.stats().terminals == 1,
+                "Title GTL admission did not retire exactly one actual draw");
+        require(graphics.retire(),graphics.message());
+        require(runtime->retire(),runtime->message());
+        runtime.reset();
+        entry = {};
+        require(manager.retire() == ISLE_GAME_OK,manager.message());
+        const auto stopped = input.stop();
+        require(stopped.error == in::Error::none && !input.running() &&
+                std::none_of(stopped.cancelled.begin(),stopped.cancelled.end(),[](const auto& token) { return bool(token); }),
+                "input retired with an outstanding Source publication");
+    }
+
+    require(audio.stop(),audio.message());
+    const auto drain_limit = elapsed_vis+phase_vis;
+    for (;;) {
+        advance(drain_limit,"stream drain exceeded 120 actual VIs",idle);
+        const auto drained = audio.poll_drain();
+        require(drained != ga::Drain::failed,audio.message());
+        if (drained == ga::Drain::drained) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(session.state() == ga::Session::State::drained && !service.has_lease() && service.voices_retired() &&
+            observed.finishes == 1 && observed.polls && observed.last_poll == ga::Output::State::drained,
+            "actual final finish/poll left a stream, PCM or client owner live");
+    trace("drained",ns,paused_updates+1);
+    require(audio.retire(),audio.message());
+}
+
+int run_audio_owner_stall_reset(const isle::rom::Snapshot& snapshot, const std::filesystem::path& root,
+                                Time::time_point deadline) {
+    auto host = open_dummy_audio_host(snapshot,root/"host");
+    const auto endpoint = host->audio_output();
+    // Reserve time to report the worker's wall timeout before the join watchdog.
+    std::packaged_task<void()> exercise([&] {
+        exercise_audio_stall_reset(snapshot,root/"profile",endpoint,deadline-std::chrono::milliseconds(250));
+    });
+    auto result = exercise.get_future();
+    std::thread game(std::move(exercise));
+    if (result.wait_until(deadline) != std::future_status::ready) {
+        std::cerr << "private audio-owner-stall-reset: GAME did not return within deadline\n";
+        std::_Exit(EXIT_FAILURE); // Main cannot close the checked SDL stream while GAME borrows it.
+    }
+    game.join();
+    result.get();
+    const auto closed = host->shutdown();
+    require(!closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::stream_drained,
+            "main did not close the real SDL stream after GAME Driver retirement and join");
+    std::cout << "native_audio_owner_stall_reset=passed startup_runtime=actual title_mix=nonzero_checked_dummy_PCM"
+                 " prefix_frames=7 withheld_VIs=3 SDL=stream_drained_after_join"
+                 " raw_payload=none Original_and_physical_playback=not_claimed\n";
+    return 0;
+}
+
 void create_existing_profile(const std::filesystem::path& path) {
     auto fixture = isle::save::GameSession::open(path,0x13579u);
     require(bool(fixture),"real preexisting profile fixture could not acquire its Store");
@@ -189,6 +756,7 @@ void check_existing_profile(const std::filesystem::path& path) {
             data.value.generation() == 1,"RAM-only new-game reset implicitly committed over the existing disk profile");
 }
 int run(const std::filesystem::path& rom, const std::filesystem::path& root, Scenario scenario) {
+    const auto stall_deadline = Time::now()+std::chrono::seconds(55);
     const bool full_title = scenario == Scenario::full_title;
     const bool reset_offsets = scenario == Scenario::reset_live_offsets || scenario == Scenario::name_oak;
     const bool name_oak = scenario == Scenario::name_oak;
@@ -198,11 +766,14 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
     }
     require(root.is_absolute() && std::filesystem::is_directory(root) && !std::filesystem::is_symlink(root),
             "private integration needs an existing absolute nonsymlink owned root");
+    if (scenario == Scenario::audio_owner_stall_reset)
+        require(std::filesystem::is_empty(root),"private audio stall/reset requires a fresh empty owned root");
     require(std::filesystem::create_directory(root/"profile") && std::filesystem::create_directory(root/"host") &&
             std::filesystem::create_directory(root/"proof"),"private scenario child roots must be newly owned, never reused");
     if (reset_offsets) create_existing_profile(root/"profile");
     const auto snapshot = isle::rom::read_snapshot(rom);
     if (scenario == Scenario::audio_owner) return run_audio_owner(snapshot,root/"host");
+    if (scenario == Scenario::audio_owner_stall_reset) return run_audio_owner_stall_reset(snapshot,root,stall_deadline);
     auto catalog = isle::menu::hydrate(snapshot);
     require(bool(catalog),"complete private startup resource hydration rejected");
     // A valid owned persisted config deliberately disagrees with this adapter's
@@ -710,15 +1281,16 @@ int wmain(int argc,wchar_t** argv) {
 int main(int argc,char** argv) {
 #endif
     try {
-        require(argc == 4,"expected PRIVATE_ROM NEW_EXISTING_OWNED_ROOT MODE(roundtrip|full-title|reset-live-offsets|name-oak|audio-owner)");
+        require(argc == 4,"expected PRIVATE_ROM NEW_EXISTING_OWNED_ROOT MODE(roundtrip|full-title|reset-live-offsets|name-oak|audio-owner|audio-owner-stall-reset)");
         const auto mode = std::filesystem::path(argv[3]).u8string();
         require(mode == u8"roundtrip" || mode == u8"full-title" || mode == u8"reset-live-offsets" || mode == u8"name-oak" ||
-                mode == u8"audio-owner",
+                mode == u8"audio-owner" || mode == u8"audio-owner-stall-reset",
                 "unknown source startup scenario");
         const auto scenario = mode == u8"full-title"?Scenario::full_title:
                               mode == u8"reset-live-offsets"?Scenario::reset_live_offsets:
                               mode == u8"name-oak"?Scenario::name_oak:
-                              mode == u8"audio-owner"?Scenario::audio_owner:Scenario::roundtrip;
+                              mode == u8"audio-owner"?Scenario::audio_owner:
+                              mode == u8"audio-owner-stall-reset"?Scenario::audio_owner_stall_reset:Scenario::roundtrip;
         const std::filesystem::path root(argv[2]);
         const auto status = run(std::filesystem::path(argv[1]),root,scenario);
         if (scenario == Scenario::reset_live_offsets) check_existing_profile(root/"profile");

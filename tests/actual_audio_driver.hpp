@@ -43,6 +43,7 @@ struct Execution {
     const rom::Snapshot& snapshot;
     const std::uint32_t* borrowed = nullptr;
     std::unique_ptr<rsp::Machine> machine;
+    unsigned resets = 0;
     static bool initialize(void* p,std::span<std::uint32_t> words) noexcept {
         auto& e=*static_cast<Execution*>(p);
         try {
@@ -56,10 +57,15 @@ struct Execution {
         const auto& e=*static_cast<Execution*>(p);
         return bool(e.machine) && e.borrowed==words.data();
     }
+    static void reset(void* p) noexcept {
+        auto& e=*static_cast<Execution*>(p);
+        e.machine->reset();
+        ++e.resets;
+    }
     static void retire(void* p) noexcept {
         auto& e=*static_cast<Execution*>(p); e.machine.reset(); e.borrowed=nullptr;
     }
-    g::Executor executor() noexcept { return {this,initialize,ready,retire}; }
+    g::Executor executor() noexcept { return {this,initialize,ready,reset,retire}; }
 };
 inline rsp::Result execute(g::Session& session,Execution& execution,const a::TaskView& built) {
     const rsp::Task task{2,0,0x107000,0x100,0x3d980,0x1000,0x44ba0,0x800,

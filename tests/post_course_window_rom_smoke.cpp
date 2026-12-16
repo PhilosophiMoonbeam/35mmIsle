@@ -199,6 +199,34 @@ void layout_case(const std::shared_ptr<const ui::Resources>& common,const std::s
             f.probe.help_sizes[0]==1 && f.probe.help_sizes[1]==1 && f.probe.help_sizes[2]==1,
             "retained canonical selector failed after real table replacement");
     log<<"live_layout_selector\t"<<f.ticks<<"\t"<<f.probe.beats<<"\tpass\n";
+    // Exercise the live page-indicator callbacks after a real draw-preparation
+    // failure, while their native sprite owners are still registered.
+    std::array<sc::SpriteDraw,64> draws{};
+    std::size_t count=0;
+    require(f.services->sprite_draws(draws,count),"observe the actual Layout header owners");
+    const auto previous_page=resources->sprite_index(0x803A1B10);
+    const auto prepared=std::span(draws).first(count);
+    const auto indicator=std::find_if(prepared.begin(),prepared.end(),[&](const auto& entry){
+        return entry.draw.resource==previous_page;
+    });
+    require(indicator!=prepared.end(),"find the native previous-page indicator before failure");
+    IsleGameSprite* attachment=nullptr;
+    ok(isle_game_object_sprite(f.storage.game(),indicator->object,&attachment),"live previous-page indicator attachment");
+    IsleSprite* view=nullptr;
+    ok(isle_game_sprite_view(f.storage.game(),attachment,&view),"live previous-page indicator view");
+    require(view && view->y==-40,"previous-page indicator starts above the viewport");
+    ok(isle_post_window_layout_header_flags(f.probe.window,7),"request actual Layout header motion");
+    require(!f.services->sprite_draws(std::span<sc::SpriteDraw>{},count) && f.services->failed(),
+            "undersized draw destination must fail before preparing live Layout sprites");
+    const std::string failure=f.services->error();
+    const auto beats=f.probe.beats;
+    require(f.input.begin_update()==isle::game_input::Error::none,"actual OM input cache boundary");
+    ok(isle_game_tick(f.storage.game()),"native traversal still runs after a Services draw failure");
+    IsleSprite* retained=nullptr;
+    ok(isle_game_sprite_view(f.storage.game(),attachment,&retained),"retained native indicator after draw failure");
+    require(f.probe.beats==beats+1 && retained==view && retained->y==-40 && f.services->error()==failure &&
+            isle_post_window_status(f.probe.window)==ISLE_GAME_INVALID_STATE,
+            "failed Layout views must leave native visuals unchanged and retain the first Services failure");
     // End all Source consumers while replacement's borrowed stack backing lives.
     for(auto* owner:f.source_owners)f.services->erase(owner);f.source_owners.clear();
     ok(f.window->retire(),"retire partial/table borrows before replacement backing expires");

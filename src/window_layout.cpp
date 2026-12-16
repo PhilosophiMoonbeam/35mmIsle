@@ -36,8 +36,10 @@ struct Layout::Impl {
   const auto y=static_cast<std::int16_t>(p.header_y[i]);
   if(auto* v=p.s.view(p.furniture[i+1].sprite))v->y=y;
   if(i<2){
-   const int c=++p.counter[i];
+   // A prior Services failure invalidates checked views, even for live SObjs.
    auto* v=p.s.view(p.arrows[i]);
+   if(!v)return;
+   const int c=++p.counter[i];
    if(c==0||c==-47){
     const auto saved=*v;
     if(!p.s.rebind_sprite(p.arrows[i],p.r.header_arrow(c<0?i+1:0).identity))return;

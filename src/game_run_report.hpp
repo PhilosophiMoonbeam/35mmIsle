@@ -14,6 +14,8 @@ namespace isle::game_run_report {
 // These purposes affect postclosure evidence acceptance only, never GAME input,
 // scheduling, Source results, Save timing or automatic stopping.
 enum class Purpose { disabled, campaign, cold_boot };
+enum class GameTransfer { sent, acquired, discarded, withdrawn };
+enum class MainTransfer { taken, published, withdrawn };
 inline constexpr std::size_t boundary_capacity = 65536;
 inline constexpr std::uint32_t no_row = std::numeric_limits<std::uint32_t>::max();
 // Shared passive labels for the same actual entry/load facts in private reports.
@@ -61,13 +63,21 @@ public:
                              std::uint64_t frame_ordinal) noexcept;
     void game_retired(std::uint64_t application_epoch,
                       const application::SceneRetirementView&) noexcept;
+    void game_input_lease(std::uint64_t application_epoch, game_input::LeaseEvent) noexcept;
+    void game_input_transfer(std::uint64_t application_epoch, GameTransfer, game_input::ReadToken) noexcept;
+    void game_display_offered(std::uint64_t application_epoch, std::uint64_t offer) noexcept;
+    void game_display_released(std::uint64_t application_epoch, std::uint64_t offer) noexcept;
     void game_epoch_retired(const EpochRetirement&) noexcept;
 
     // Main-thread operations, outside Owner's mutex. Queue success establishes
     // one pending Host identity; a declined-but-still-pending presentation keeps
     // it. Only actual Present::completed grants completion credit. Cancellation,
     // replacement, copy acknowledgement and GAME Frame release grant none.
+    void main_input_transfer(std::uint64_t application_epoch, MainTransfer, game_input::ReadToken) noexcept;
     void main_queued(const FrameIdentity&, std::uint64_t offer_serial) noexcept;
+    // One result per borrow, following main_queued if the Host actually copied.
+    // Neither outcome is presentation credit or a GAME-origin release.
+    void main_display_handled(std::uint64_t application_epoch, std::uint64_t offer, bool copied) noexcept;
     void main_presented(game_host::Present, bool still_pending) noexcept;
     void main_cancelled(bool succeeded) noexcept;
     void main_host_shutdown(std::uint64_t application_epoch,

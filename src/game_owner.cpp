@@ -369,6 +369,7 @@ struct Owner::Impl {
             const auto sent=self.transfer.request_read(token);
             if (sent==game_input::Error::transfer_full) return {};
             if (sent!=game_input::Error::none) { self.transfer_failure("GAME Input transfer rejected a real read");return {}; }
+            if (self.recorder) self.recorder->game_input_transfer(self.epoch,game_run_report::GameTransfer::sent,token);
             self.game_read=token;self.changed.notify_all();
         }
         game_input::ReadCompletion completion{};
@@ -377,6 +378,8 @@ struct Owner::Impl {
         if (received!=game_input::Error::none||completion.token!=token) {
             self.transfer_failure("GAME Input transfer returned a different read completion");return {};
         }
+        if (self.recorder)
+            self.recorder->game_input_transfer(self.epoch,game_run_report::GameTransfer::acquired,completion.token);
         self.game_read={};
         game_host::Input result{};result.ports=completion.frame;result.completed=true;
         return result;
@@ -399,15 +402,30 @@ struct Owner::Impl {
         return std::exchange(station_actions,0);
     }
     void cancel_input() noexcept {
-        // Service::stop has already cancelled the actual read. Main withdraws
-        // only its acquisition/retained completion; no success is synthesized.
+        // Service owns actual read cancellation. This rendezvous only clears
+        // the bridge's queued or retained work.
         (void)main_call(+[](Impl& bridge,void*) noexcept {
+            if (bridge.recorder&&bridge.main_read)
+                bridge.recorder->main_input_transfer(bridge.epoch,game_run_report::MainTransfer::withdrawn,bridge.main_read);
             bridge.main_read={};bridge.main_completion.reset();
             game_input::ReadToken token{};
-            while (bridge.transfer.acquire_request(token)==game_input::Error::none) {}
+            while (bridge.transfer.acquire_request(token)==game_input::Error::none) {
+                if (bridge.recorder) {
+                    bridge.recorder->main_input_transfer(bridge.epoch,game_run_report::MainTransfer::taken,token);
+                    bridge.recorder->main_input_transfer(bridge.epoch,game_run_report::MainTransfer::withdrawn,token);
+                }
+            }
         },nullptr);
+        bool returned=false;
         game_input::ReadCompletion completion{};
-        while (transfer.acquire_sample(completion)==game_input::Error::none) {}
+        while (transfer.acquire_sample(completion)==game_input::Error::none) {
+            if (recorder) {
+                recorder->game_input_transfer(epoch,game_run_report::GameTransfer::discarded,completion.token);
+                returned=returned||completion.token==game_read;
+            }
+        }
+        if (recorder&&game_read&&!returned)
+            recorder->game_input_transfer(epoch,game_run_report::GameTransfer::withdrawn,game_read);
         game_read={};
     }
     std::uint64_t offer(const scene::graphics::Completed& frame,application::Runtime& application) noexcept {
@@ -454,14 +472,17 @@ struct Owner::Impl {
             auto& self=*static_cast<NativeDisplay*>(raw);
             self.bridge.diagnostic_observe(self.application,self.clock,self.state);
             if (self.outstanding&&self.bridge.acknowledged(self.outstanding)) {
-                self.outstanding=0;
+                const auto serial=std::exchange(self.outstanding,0);
                 const auto result=self.application.release_completed();
                 if (result!=ISLE_GAME_OK) { self.failed=true;self.application.request_stop();return result; }
+                if (self.bridge.recorder) self.bridge.recorder->game_display_released(self.bridge.epoch,serial);
             }
             if (!self.outstanding) {
                 if (const auto frame=self.application.completed_frame()) {
                     self.outstanding=self.bridge.offer(frame,self.application);
                     if (!self.outstanding) { self.failed=true;self.application.request_stop();return ISLE_GAME_INVALID_STATE; }
+                    if (self.bridge.recorder)
+                        self.bridge.recorder->game_display_offered(self.bridge.epoch,self.outstanding);
                 }
             }
             if (error(&self.bridge)!=game_host::Error::none) {
@@ -635,7 +656,11 @@ struct Owner::Impl {
 #ifdef __linux__
         (void)pthread_setname_np(pthread_self(),"35mmIsle-GAME");
 #endif
-        game_input::Service input;
+        game_input::Service input=recorder?game_input::Service(game_input::LeaseObserver{
+            this,+[](void* owner,game_input::LeaseEvent event) noexcept {
+                auto& self=*static_cast<Impl*>(owner);
+                self.recorder->game_input_lease(self.epoch,event);
+            }}):game_input::Service{};
         snap_station::Device station;
         bool completing_reset=false;
         {
@@ -675,20 +700,24 @@ struct Owner::Impl {
             const auto published=transfer.submit_sample(*main_completion);
             if (published==game_input::Error::transfer_full) return;
             if (published!=game_input::Error::none) { transfer_failure("main Input transfer rejected its retained completion");return; }
+            if (recorder) recorder->main_input_transfer(epoch,game_run_report::MainTransfer::published,main_completion->token);
             main_completion.reset();main_read={};changed.notify_all();
         }
         if (!main_read) {
             const auto received=transfer.acquire_request(main_read);
             if (received==game_input::Error::transfer_empty) return;
             if (received!=game_input::Error::none) { transfer_failure("main Input transfer rejected its actual request");return; }
+            if (recorder) recorder->main_input_transfer(epoch,game_run_report::MainTransfer::taken,main_read);
         }
         if (host->error()!=game_host::Error::none||!host->running()) return;
         const auto actual=host->acquire_input();
         if (!actual.completed) return;
         main_completion=game_input::ReadCompletion{main_read,actual.ports};
         const auto published=transfer.submit_sample(*main_completion);
-        if (published==game_input::Error::none) { main_completion.reset();main_read={};changed.notify_all(); }
-        else if (published!=game_input::Error::transfer_full) transfer_failure("main Input transfer rejected an actual sample");
+        if (published==game_input::Error::none) {
+            if (recorder) recorder->main_input_transfer(epoch,game_run_report::MainTransfer::published,main_completion->token);
+            main_completion.reset();main_read={};changed.notify_all();
+        } else if (published!=game_input::Error::transfer_full) transfer_failure("main Input transfer rejected an actual sample");
     }
     void service() noexcept {
         require_main();
@@ -723,6 +752,7 @@ struct Owner::Impl {
         }
         if (offered.serial) {
             pending_renderer.reset();
+            bool queued=false;
             if (host->error()==game_host::Error::none) {
                 bool available=!host->presentation_pending();
                 if (!available) {
@@ -730,7 +760,7 @@ struct Owner::Impl {
                     if (recorder) recorder->main_cancelled(available);
                 }
                 if (available&&host->configure_present(offered.width,offered.height)) {
-                    const bool queued=host->queue_present(offered.rgba,offered.width,offered.height,offered.offsets);
+                    queued=host->queue_present(offered.rgba,offered.width,offered.height,offered.offsets);
                     if (recorder&&queued) recorder->main_queued(*offered_identity,offered.serial);
                     if (diagnostics.run_id&&queued) {
                         pending_renderer.emplace(RendererFrame{
@@ -741,6 +771,7 @@ struct Owner::Impl {
             }
             // Copy or explicit decline has returned. This only ends main's
             // pixel access; GAME performs the real FrameToken/Station release.
+            if (recorder) recorder->main_display_handled(offered.epoch,offered.serial,queued);
             std::lock_guard lock(mutex);display_state=DisplayState::acknowledged;changed.notify_all();
         }
         if (diagnostics.run_id) {

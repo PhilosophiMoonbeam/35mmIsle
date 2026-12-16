@@ -42,6 +42,132 @@ void count(std::uint64_t& value, const char*& failure) noexcept {
         remember(failure, "evidence counter exhausted");
     else ++value;
 }
+bool terminals_balance(std::uint64_t issued, std::uint64_t a, std::uint64_t b,
+                       std::uint64_t c = 0, std::uint64_t d = 0) noexcept {
+    return a <= issued && b <= issued - a && c <= issued - a - b && d == issued - a - b - c;
+}
+
+// Only bounded live slots retain tokens. The numeric owner discriminator may
+// be compared post-join without using a pointer to the now-destroyed Service.
+struct InputIssuance {
+    std::uintptr_t owner = 0;
+    std::uint64_t generation = 0, serial = 0;
+    bool accept(const game_input::Service* service, std::uint64_t next_generation,
+                std::uint64_t next_serial, std::uint64_t& epoch_generation) noexcept {
+        const auto identity = reinterpret_cast<std::uintptr_t>(service);
+        if (!service || (owner && owner != identity) || next_serial <= serial ||
+            (epoch_generation ? next_generation != epoch_generation : next_generation <= generation))
+            return false;
+        owner = identity;
+        epoch_generation = generation = next_generation;
+        serial = next_serial;
+        return true;
+    }
+};
+struct SerialSequence {
+    std::uint64_t count = 0, first = 0, last = 0, discriminator = 0;
+    void append(std::uint64_t serial) noexcept {
+        if (!count) first = serial;
+        ++count;
+        last = serial;
+        // An ordered scalar discriminator, not a collision-free token ledger.
+        discriminator = (discriminator ^ serial) * 1099511628211ull;
+    }
+    friend bool operator==(const SerialSequence&, const SerialSequence&) = default;
+};
+struct DisplayPrefix {
+    std::uint64_t count = 0, last = 0;
+    bool append(std::uint64_t offer, std::uint64_t& global_last) noexcept {
+        if (!offer || offer - 1 != global_last) return false;
+        last = global_last = offer;
+        ++count;
+        return true;
+    }
+    friend bool operator==(const DisplayPrefix&, const DisplayPrefix&) = default;
+};
+struct GameLeases {
+    std::uint64_t generation = 0;
+    std::uint64_t requests_accepted = 0, requests_acknowledged = 0, requests_cancelled = 0;
+    std::uint64_t reads_accepted = 0, reads_completed = 0, reads_cancelled = 0;
+    SerialSequence sent{}, returned{};
+    std::uint64_t acquired = 0, discarded = 0, withdrawn_serial = 0;
+    DisplayPrefix offered{};
+    std::uint64_t released = 0;
+
+    bool balanced() const noexcept {
+        return terminals_balance(requests_accepted, requests_acknowledged, requests_cancelled) &&
+            terminals_balance(reads_accepted, reads_completed, reads_cancelled) &&
+            terminals_balance(sent.count, acquired, discarded, withdrawn_serial != 0) &&
+            offered.count == released;
+    }
+};
+struct MainLeases {
+    std::uint64_t generation = 0;
+    SerialSequence taken{}, published{};
+    std::uint64_t withdrawn_serial = 0;
+    std::uint64_t queued = 0, copied = 0, declined = 0;
+    DisplayPrefix handled{};
+
+    bool balanced() const noexcept {
+        return terminals_balance(taken.count, published.count, withdrawn_serial != 0) &&
+            terminals_balance(handled.count, copied, declined) && queued == copied;
+    }
+};
+enum class ReadStage { empty, accepted, sent, acquired, cancelled_sent };
+struct GameLiveLeases {
+    std::uint64_t epoch = 0;
+    GameLeases totals{};
+    std::array<game_input::RequestToken, 2> requests{};
+    game_input::ReadToken read{};
+    ReadStage read_stage = ReadStage::empty;
+    bool input_cancelled = false;
+    std::uint64_t display = 0;
+
+    void clear_read() noexcept {
+        read = {};
+        read_stage = ReadStage::empty;
+    }
+    bool closed() const noexcept { return !requests[0] && !requests[1] && !read && !display; }
+};
+struct MainLiveLeases {
+    std::uint64_t epoch = 0;
+    MainLeases totals{};
+    game_input::ReadToken read{};
+    std::uint64_t queued_display = 0;
+
+    bool closed() const noexcept { return !read && !queued_display; }
+};
+template<class Live>
+struct LeasePartition {
+    Live live{};
+    InputIssuance input{};
+    std::uint64_t last_closed_epoch = 0, last_display = 0;
+    const char* failure = nullptr;
+
+    // Lease producers may observe an epoch before its first frame. Their IDs
+    // cannot register a shutdown obligation or advance the actual join barrier.
+    Live* observe(std::uint64_t epoch) noexcept {
+        if (!epoch || epoch <= last_closed_epoch || (live.epoch && live.epoch != epoch)) {
+            remember(failure, "lease observation outside its live application epoch");
+            return nullptr;
+        }
+        live.epoch = epoch;
+        return &live;
+    }
+    template<class Totals>
+    void close(std::uint64_t epoch, Totals& totals) noexcept {
+        last_closed_epoch = epoch;
+        if (live.epoch && live.epoch != epoch) {
+            remember(failure, "lease epoch did not match actual closure");
+        } else {
+            totals = live.totals;
+            if (!live.closed() || !totals.balanced())
+                remember(failure, "live or unbalanced leases at actual epoch closure");
+        }
+        live = {};
+    }
+    bool balanced() const noexcept { return !failure && !live.epoch; }
+};
 const char* purpose_name(Purpose purpose) noexcept {
     switch (purpose) {
     case Purpose::campaign: return "campaign";
@@ -373,16 +499,19 @@ struct Recorder::Impl {
         bool observed_retirement = false;
         EpochRetirement retirement{};
         std::uint64_t last_generation = 0, publications = 0;
+        GameLeases leases{};
     };
     struct MainEpoch {
         std::uint64_t id = 0;
         bool shutdown_observed = false, cancel_succeeded = false;
         game_host::Shutdown shutdown{};
+        MainLeases leases{};
     };
     struct GamePartition {
         std::array<GameRow, boundary_capacity> rows{};
         std::array<GameEpoch, boundary_capacity> epochs{};
         std::size_t row_count = 0, epoch_count = 0;
+        LeasePartition<GameLiveLeases> leases{};
         std::uint64_t last_unrecorded_epoch = 0;
         const char* failure = nullptr;
         save::GameSnapshot latest_save{};
@@ -396,6 +525,7 @@ struct Recorder::Impl {
         std::array<MainRow, boundary_capacity> rows{};
         std::array<MainEpoch, boundary_capacity> epochs{};
         std::size_t high_row = 0, epoch_count = 0;
+        LeasePartition<MainLiveLeases> leases{};
         std::uint64_t overflow_epoch = 0;
         bool overflow_shutdown = false, overflow_missing_shutdown = false;
         const char* failure = nullptr;
@@ -490,7 +620,7 @@ struct Recorder::Impl {
         return true;
     }
     struct Summary {
-        bool evidence_valid = true, component_closure = true, native = false;
+        bool evidence_valid = true, component_closure = true, lease_balance = true, native = false;
         bool fresh_boot = false, loaded_boot = false, initial_title = false, name = false, oak = false;
         bool continued_oak = false, terminal_save = false, credits = false, active_final_title = false;
         unsigned course_mask = 0;
@@ -505,6 +635,10 @@ struct Recorder::Impl {
         auto invalidate = [&](const char* message) {
             summary.evidence_valid = false; remember(summary.failure, message);
         };
+        summary.lease_balance = game.leases.balanced() && main.leases.balanced() && !main.has_pending &&
+            !game.last_unrecorded_epoch && !main.overflow_epoch &&
+            game.epoch_count == main.epoch_count && game.leases.last_display == main.leases.last_display &&
+            (!main.leases.input.owner || game.leases.input.owner == main.leases.input.owner);
         if (!game.epoch_count || game.epoch_count != main.epoch_count) summary.component_closure = false;
         for (std::size_t i = 0; i != game.epoch_count; ++i) {
             const auto& epoch = game.epochs[i];
@@ -512,9 +646,20 @@ struct Recorder::Impl {
             if (!epoch.observed_retirement || !end.successful || !end.runtime_retired || !end.input_stopped ||
                 !end.audio_drained || !end.driver_retired) summary.component_closure = false;
             if (i >= main.epoch_count || main.epochs[i].id != epoch.id) {
-                summary.component_closure = false; continue;
+                summary.component_closure = false;
+                summary.lease_balance = false;
+                continue;
             }
             const auto& host = main.epochs[i];
+            const auto& source = epoch.leases;
+            const auto& sink = host.leases;
+            if (!epoch.observed_retirement || !host.shutdown_observed ||
+                source.sent != sink.taken || source.returned != sink.published ||
+                source.withdrawn_serial != sink.withdrawn_serial ||
+                (source.sent.count && (source.generation != sink.generation ||
+                    game.leases.input.owner != main.leases.input.owner)) ||
+                source.offered != sink.handled)
+                summary.lease_balance = false;
             if (!host.shutdown_observed || !host.cancel_succeeded || !host.shutdown.owners_released ||
                 host.shutdown.failed || host.shutdown.audio != audio::SdlAudioOutput::CloseDisposition::stream_drained)
                 summary.component_closure = false;
@@ -523,13 +668,22 @@ struct Recorder::Impl {
         for (std::size_t i = 0; i != main.high_row; ++i) {
             const auto& host = main.rows[i];
             if (!host.used) continue;
+            if (!terminals_balance(host.queued, host.completed, host.cancelled, host.replaced, host.dropped))
+                summary.lease_balance = false;
             if (i >= game.row_count || !same_row(host.identity, game.rows[i].identity)) {
+                summary.lease_balance = false;
                 invalidate("GAME/Host row identity mismatch"); continue;
             }
             const auto& row = game.rows[i];
             if (!row.frames || host.last_queued_frame > row.last_frame ||
-                host.identity.frame_ordinal < row.first_frame || host.queued > row.frames || host.completed > host.queued)
+                host.identity.frame_ordinal < row.first_frame || host.queued > row.frames) {
+                summary.lease_balance = false;
                 invalidate("Host frame correlation outside GAME row");
+            }
+        }
+        if (!summary.lease_balance) {
+            const auto* failure = game.leases.failure ? game.leases.failure : main.leases.failure;
+            invalidate(failure ? failure : "GAME/Host lease accounting does not reconcile");
         }
         // Qualification is local to the terminal epoch. Earlier/reset epochs
         // remain explicit diagnostics; their masks/results cannot fill its gaps.
@@ -674,29 +828,187 @@ void Recorder::game_retired(std::uint64_t epoch, const application::SceneRetirem
         state.game.latest_boot_row = row->identity.row;
     }
 }
+void Recorder::game_input_lease(std::uint64_t epoch, game_input::LeaseEvent event) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->game.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    auto& totals = live->totals;
+    using game_input::LeaseAction;
+    switch (event.action) {
+    case LeaseAction::request_accepted:
+        for (auto& slot : live->requests) {
+            if (slot) continue;
+            if (!live->input_cancelled &&
+                leases.input.accept(event.owner, event.generation, event.serial, totals.generation)) {
+                slot = {event.owner, event.generation, event.serial};
+                ++totals.requests_accepted;
+                return;
+            }
+            break;
+        }
+        break;
+    case LeaseAction::request_acknowledged:
+    case LeaseAction::request_cancelled: {
+        const game_input::RequestToken token{event.owner, event.generation, event.serial};
+        for (auto& slot : live->requests) {
+            if (!slot || token != slot) continue;
+            if (event.action == LeaseAction::request_acknowledged) {
+                if (live->input_cancelled) break;
+                ++totals.requests_acknowledged;
+            } else {
+                live->input_cancelled = true;
+                ++totals.requests_cancelled;
+            }
+            slot = {};
+            return;
+        }
+        break;
+    }
+    case LeaseAction::read_accepted:
+        if (!live->input_cancelled && live->read_stage == ReadStage::empty &&
+            leases.input.accept(event.owner, event.generation, event.serial, totals.generation)) {
+            live->read = {event.owner, event.generation, event.serial};
+            live->read_stage = ReadStage::accepted;
+            ++totals.reads_accepted;
+            return;
+        }
+        break;
+    case LeaseAction::read_completed:
+    case LeaseAction::read_cancelled: {
+        const game_input::ReadToken token{event.owner, event.generation, event.serial};
+        if (!live->read || token != live->read || live->read_stage == ReadStage::cancelled_sent) break;
+        if (event.action == LeaseAction::read_completed) {
+            if (live->input_cancelled || live->read_stage != ReadStage::acquired) break;
+            live->clear_read();
+            ++totals.reads_completed;
+        } else {
+            live->input_cancelled = true;
+            if (live->read_stage == ReadStage::sent) live->read_stage = ReadStage::cancelled_sent;
+            else live->clear_read();
+            ++totals.reads_cancelled;
+        }
+        return;
+    }
+    }
+    remember(leases.failure, "invalid GAME Input ticket issuance or terminal identity");
+}
+void Recorder::game_input_transfer(std::uint64_t epoch, GameTransfer action, game_input::ReadToken token) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->game.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    auto& totals = live->totals;
+    if (live->read && token == live->read) {
+        switch (action) {
+        case GameTransfer::sent:
+            if (live->input_cancelled || live->read_stage != ReadStage::accepted) break;
+            live->read_stage = ReadStage::sent;
+            totals.sent.append(token.serial);
+            return;
+        case GameTransfer::acquired:
+            if (live->input_cancelled || live->read_stage != ReadStage::sent) break;
+            live->read_stage = ReadStage::acquired;
+            totals.returned.append(token.serial);
+            ++totals.acquired;
+            return;
+        case GameTransfer::discarded:
+            if (live->read_stage != ReadStage::cancelled_sent) break;
+            totals.returned.append(token.serial);
+            ++totals.discarded;
+            live->clear_read();
+            return;
+        case GameTransfer::withdrawn:
+            if (live->read_stage != ReadStage::cancelled_sent) break;
+            totals.withdrawn_serial = token.serial;
+            live->clear_read();
+            return;
+        }
+    }
+    remember(leases.failure, "invalid GAME Input transfer stage or identity");
+}
+void Recorder::game_display_offered(std::uint64_t epoch, std::uint64_t offer) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->game.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    if (live->display || !live->totals.offered.append(offer, leases.last_display)) {
+        remember(leases.failure, "invalid GAME Display offer order or overlapping borrow"); return;
+    }
+    live->display = offer;
+}
+void Recorder::game_display_released(std::uint64_t epoch, std::uint64_t offer) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->game.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    if (!offer || offer != live->display) {
+        remember(leases.failure, "GAME Display release did not match its live offer"); return;
+    }
+    live->display = 0;
+    ++live->totals.released;
+}
 void Recorder::game_epoch_retired(const EpochRetirement& retirement) noexcept {
     if (!impl_) return;
+    auto& game = impl_->game;
     auto* epoch = impl_->game_epoch(retirement.application_epoch);
-    if (!epoch) return;
+    if (!epoch) {
+        remember(game.leases.failure, "GAME lease closure epoch unavailable"); return;
+    }
     if (epoch->observed_retirement) {
-        remember(impl_->game.failure, "duplicate GAME epoch retirement"); return;
+        remember(game.failure, "duplicate GAME epoch retirement");
+        remember(game.leases.failure, "duplicate GAME epoch retirement"); return;
     }
     epoch->observed_retirement = true;
     epoch->retirement = retirement;
+    game.leases.close(epoch->id, epoch->leases);
+}
+void Recorder::main_input_transfer(std::uint64_t epoch, MainTransfer action, game_input::ReadToken token) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->main.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    auto& totals = live->totals;
+    switch (action) {
+    case MainTransfer::taken:
+        if (live->read || totals.withdrawn_serial ||
+            !leases.input.accept(token.owner, token.generation, token.serial, totals.generation)) break;
+        live->read = token;
+        totals.taken.append(token.serial);
+        return;
+    case MainTransfer::published:
+    case MainTransfer::withdrawn:
+        if (!live->read || token != live->read) break;
+        if (action == MainTransfer::published) totals.published.append(token.serial);
+        else totals.withdrawn_serial = token.serial;
+        live->read = {};
+        return;
+    }
+    remember(leases.failure, "invalid main Input transfer stage or identity");
 }
 void Recorder::main_queued(const FrameIdentity& identity, std::uint64_t offer) noexcept {
     if (!impl_) return;
     auto& state = *impl_;
     auto& main = state.main;
+    auto* live = main.leases.observe(identity.application_epoch);
+    if (live) {
+        if (live->queued_display || !offer || offer - 1 != main.leases.last_display)
+            remember(main.leases.failure, "Host queue success outside the next Display borrow");
+        else live->queued_display = offer;
+    }
     if (main.has_pending) {
+        if (main.pending.application_epoch != identity.application_epoch)
+            remember(main.leases.failure, "Host replaced a prior epoch pending identity");
         count(main.rows[main.pending.row].replaced, main.failure);
         main.has_pending = false;
     }
     if (!state.main_epoch(identity.application_epoch) || identity.row >= boundary_capacity ||
         !valid_entry(identity.entry) || !identity.frame_ordinal || !offer || offer <= main.last_offer) {
+        remember(main.leases.failure, "queued Host frame identity or offer order invalid");
         remember(main.failure, "queued Host frame identity or offer order invalid"); return;
     }
     if (main.epochs[main.epoch_count - 1].shutdown_observed) {
+        remember(main.leases.failure, "queued frame after Host shutdown");
         remember(main.failure, "queued frame after Host shutdown"); return;
     }
     main.last_offer = offer;
@@ -704,15 +1016,32 @@ void Recorder::main_queued(const FrameIdentity& identity, std::uint64_t offer) n
     main.high_row = std::max(main.high_row, std::size_t(identity.row) + 1);
     if (!row.used) { row.used = true; row.identity = identity; row.first_offer = offer; }
     else if (!same_row(row.identity, identity) || identity.frame_ordinal <= row.last_queued_frame) {
+        remember(main.leases.failure, "Host row collision or repeated frame ordinal");
         remember(main.failure, "Host row collision or repeated frame ordinal"); return;
     }
     row.last_queued_frame = identity.frame_ordinal;
     row.last_offer = offer;
     count(row.queued, main.failure);
+    if (live) ++live->totals.queued;
     main.pending = identity;
     main.pending_offer = offer;
     main.pending_credit_eligible = true;
     main.has_pending = true;
+}
+void Recorder::main_display_handled(std::uint64_t epoch, std::uint64_t offer, bool copied) noexcept {
+    if (!impl_) return;
+    auto& leases = impl_->main.leases;
+    auto* live = leases.observe(epoch);
+    if (!live) return;
+    auto& totals = live->totals;
+    if (!totals.handled.append(offer, leases.last_display)) {
+        remember(leases.failure, "main Display handling was not globally contiguous"); return;
+    }
+    if (copied ? live->queued_display != offer : live->queued_display != 0)
+        remember(leases.failure, "main Display handling disagrees with actual Host queue success");
+    if (live->queued_display == offer) live->queued_display = 0;
+    if (copied) ++totals.copied;
+    else ++totals.declined;
 }
 void Recorder::main_presented(game_host::Present result, bool still_pending) noexcept {
     if (!impl_) return;
@@ -720,11 +1049,15 @@ void Recorder::main_presented(game_host::Present result, bool still_pending) noe
     if (!main.has_pending) {
         if (result == game_host::Present::completed) {
             count(main.uncorrelated_completed, main.failure);
+            remember(main.leases.failure, "Host completion without queued identity");
             remember(main.failure, "Host completion without queued identity");
         } else if (result == game_host::Present::failed)
             remember(main.failure, "Host presentation failed without queued identity");
         else if (result == game_host::Present::idle) count(main.idle, main.failure);
-        if (still_pending) remember(main.failure, "Host pending without queued identity");
+        if (still_pending) {
+            remember(main.leases.failure, "Host pending without queued identity");
+            remember(main.failure, "Host pending without queued identity");
+        }
         return;
     }
     auto& row = main.rows[main.pending.row];
@@ -736,7 +1069,10 @@ void Recorder::main_presented(game_host::Present result, bool still_pending) noe
             row.last_completed_frame = main.pending.frame_ordinal;
         } else count(row.dropped, main.failure);
         main.has_pending = false;
-        if (still_pending) remember(main.failure, "completed Host presentation still pending");
+        if (still_pending) {
+            remember(main.leases.failure, "completed Host presentation still pending");
+            remember(main.failure, "completed Host presentation still pending");
+        }
         return;
     case game_host::Present::declined:
         count(row.declined, main.failure); break;
@@ -767,18 +1103,24 @@ void Recorder::main_cancelled(bool succeeded) noexcept {
 void Recorder::main_host_shutdown(std::uint64_t epoch_id, bool cancel_succeeded,
                                   const game_host::Shutdown& shutdown) noexcept {
     if (!impl_) return;
-    main_cancelled(cancel_succeeded);
+    auto& main = impl_->main;
+    if (main.has_pending && main.pending.application_epoch != epoch_id)
+        remember(main.leases.failure, "Host shutdown cannot cancel a different epoch's pending identity");
+    else main_cancelled(cancel_succeeded);
     auto* epoch = impl_->main_epoch(epoch_id);
     if (!epoch) {
-        if (impl_->main.overflow_epoch == epoch_id) impl_->main.overflow_shutdown = true;
+        remember(main.leases.failure, "Host lease closure epoch unavailable");
+        if (main.overflow_epoch == epoch_id) main.overflow_shutdown = true;
         return;
     }
     if (epoch->shutdown_observed) {
-        remember(impl_->main.failure, "duplicate Host epoch shutdown"); return;
+        remember(main.failure, "duplicate Host epoch shutdown");
+        remember(main.leases.failure, "duplicate Host epoch shutdown"); return;
     }
     epoch->shutdown_observed = true;
     epoch->cancel_succeeded = cancel_succeeded;
     epoch->shutdown = shutdown;
+    main.leases.close(epoch_id, epoch->leases);
 }
 void Recorder::joined() noexcept { if (impl_) impl_->worker_joined = true; }
 bool Recorder::readable() const noexcept { return impl_ && impl_->readable(); }
@@ -824,7 +1166,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
             !write_bytes(output.files[2], boot_bytes.data(), boot_bytes.size()) || !output.finish(2)))
             return fail("cannot publish whole immutable completed Boot load image");
         Json json{output.files[0]};
-        json.text("{\n\"schema\":\"35mmisle.shipping-terminal.v1\",\n\"purpose\":");
+        json.text("{\n\"schema\":\"35mmisle.shipping-terminal.v2\",\n\"purpose\":");
         json.string(purpose_name(state.purpose));
         json.flag(",\n\"native_boundary_complete\":", summary.native);
         json.flag(",\n\"evidence_valid\":", summary.evidence_valid);
@@ -832,6 +1174,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
         json.text(",\n\"provenance\":{\"path\":\"shipping GameOwner passive observation\","
             "\"scene_inputs\":\"copied EntryIntent and actual completed retirement result only\","
             "\"presentation_credit\":\"actual Host Present::completed on original pending epoch/entry/frame/offer\","
+            "\"lease_inputs\":\"bounded GAME Input tickets/transfers, main Input transfers, and actual Display borrow outcomes; not presentation credit\","
             "\"save_inputs\":\"owning immutable retired Oak publications; not an exhaustive every-ACK ledger\","
             "\"boot_inputs\":\"owning initialization output copied only at completed Boot retirement\","
             "\"controller_feedback\":false,\"live_profile_reads\":false,\"automatic_stop\":false},"
@@ -843,6 +1186,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
         json.flag("\n\"closure\":{\"worker_join_observed\":", state.worker_joined);
         json.flag(",\"all_admitted_Host_shutdowns_observed\":", state.readable());
         json.flag(",\"actual_component_closure\":", summary.component_closure);
+        json.flag(",\"GAME_Host_lease_balance\":", summary.lease_balance);
         json.flag(",\"pending_identity_remains\":", state.main.has_pending);
         json.text("},\n\"predicate\":{");
         json.field("\"terminal_epoch\":", summary.epoch);
@@ -886,6 +1230,8 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
         json.flag(",\"unreconciled_overflow_Host_shutdowns\":", state.main.overflow_missing_shutdown);
         json.text(",\"GAME_failure\":"); json.string(state.game.failure);
         json.text(",\"Host_failure\":"); json.string(state.main.failure);
+        json.text(",\"GAME_lease_failure\":"); json.string(state.game.leases.failure);
+        json.text(",\"Host_lease_failure\":"); json.string(state.main.leases.failure);
         json.text("},\n\"pending\":{");
         json.flag("\"retained\":", state.main.has_pending);
         json.flag(",\"credit_eligible\":", state.main.has_pending && state.main.pending_credit_eligible);
@@ -913,6 +1259,20 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
             json.flag(",\"Driver_retired\":", end.driver_retired);
             json.field(",\"retired_Save_publications\":", epoch.publications);
             json.field(",\"last_observed_generation\":", epoch.last_generation);
+            const auto& game_live = state.game.leases.live;
+            const auto& game = game_live.epoch == epoch.id ? game_live.totals : epoch.leases;
+            json.field(",\"Input_requests_accepted\":", game.requests_accepted);
+            json.field(",\"Input_requests_acknowledged\":", game.requests_acknowledged);
+            json.field(",\"Input_requests_cancelled\":", game.requests_cancelled);
+            json.field(",\"Input_reads_accepted\":", game.reads_accepted);
+            json.field(",\"Input_reads_completed\":", game.reads_completed);
+            json.field(",\"Input_reads_cancelled\":", game.reads_cancelled);
+            json.field(",\"GAME_transfers_sent\":", game.sent.count);
+            json.field(",\"GAME_transfers_acquired\":", game.acquired);
+            json.field(",\"GAME_transfers_discarded\":", game.discarded);
+            json.field(",\"GAME_transfers_withdrawn\":", game.withdrawn_serial != 0);
+            json.field(",\"Display_offers\":", game.offered.count);
+            json.field(",\"Display_releases\":", game.released);
             json.text("}");
         }
         json.text("\n],\n\"Host_epochs\":[");
@@ -925,6 +1285,13 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
             json.flag(",\"owners_released\":", epoch.shutdown.owners_released);
             json.flag(",\"failed\":", epoch.shutdown.failed);
             json.field(",\"audio_close_disposition\":", static_cast<unsigned>(epoch.shutdown.audio));
+            const auto& main = epoch.leases;
+            json.field(",\"main_transfers_taken\":", main.taken.count);
+            json.field(",\"main_transfers_published\":", main.published.count);
+            json.field(",\"main_transfers_withdrawn\":", main.withdrawn_serial != 0);
+            json.field(",\"Display_handled\":", main.handled.count);
+            json.field(",\"Display_copied\":", main.copied);
+            json.field(",\"Display_declined\":", main.declined);
             json.text("}");
         }
         json.text("\n],\n\"rows\":[");

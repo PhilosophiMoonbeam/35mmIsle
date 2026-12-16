@@ -38,6 +38,19 @@ struct Snapshot {
     [[nodiscard]] const Pad& primary() const noexcept { return pads[0]; }
 };
 class Service;
+enum class LeaseAction {
+    request_accepted, request_acknowledged, request_cancelled,
+    read_accepted, read_completed, read_cancelled,
+};
+struct LeaseEvent {
+    LeaseAction action;
+    const Service* owner;
+    std::uint64_t generation, serial;
+};
+struct LeaseObserver {
+    void* user = nullptr;
+    void (*emit)(void*, LeaseEvent) noexcept = nullptr;
+};
 struct RequestToken {
     const Service* owner = nullptr;
     std::uint64_t generation = 0, serial = 0;
@@ -82,6 +95,8 @@ struct MenuResult { Error error = Error::none; const MenuInput* input = nullptr;
 class Service {
 public:
     Service() noexcept = default;
+    // Invoked synchronously on the service owner; must not reenter the service.
+    explicit Service(LeaseObserver observer) noexcept : observer_(observer) {}
     Service(const Service&) = delete;
     Service& operator=(const Service&) = delete;
     // Initialization uses only actual connection/error metadata, not buttons.
@@ -128,6 +143,9 @@ public:
     [[nodiscard]] Error set_menu_scale(std::uint32_t value) noexcept;
     [[nodiscard]] std::uint32_t menu_scale() const noexcept { return menu_scale_ * 8u; }
 private:
+    template<class Token>
+    void observe(LeaseAction action, const Token& token) const noexcept;
+    LeaseObserver observer_{};
     snap_station::Device* station_ = nullptr;
     struct State {
         Pad raw{};

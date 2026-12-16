@@ -52,6 +52,11 @@ Error Service::reserve(std::uint64_t count) const noexcept {
     return serial_ > std::numeric_limits<std::uint64_t>::max() - count
         ? Error::exhausted : Error::none;
 }
+template<class Token>
+void Service::observe(LeaseAction action, const Token& token) const noexcept {
+    if (observer_.emit && token)
+        observer_.emit(observer_.user, {action, token.owner, token.generation, token.serial});
+}
 RequestToken Service::ticket() noexcept { return {this, generation_, ++serial_}; }
 ReadToken Service::read_ticket() noexcept { return {this, generation_, ++serial_}; }
 Error Service::start(const HostFrame& initial) noexcept {
@@ -83,6 +88,9 @@ Error Service::start(const HostFrame& initial) noexcept {
 StopResult Service::stop() noexcept {
     if (!running_) return {Error::stopped, {}};
     StopResult result{Error::none, {pending_, fresh_}};
+    observe(LeaseAction::request_cancelled, pending_);
+    observe(LeaseAction::request_cancelled, fresh_);
+    observe(LeaseAction::read_cancelled, read_);
     pending_ = fresh_ = {};
     read_ = {};
     running_ = false;
@@ -93,6 +101,7 @@ EventResult Service::retrace() noexcept {
     if (!every_tick_) return {};
     if (const auto error = reserve(1); error != Error::none) return {error};
     read_ = read_ticket();
+    observe(LeaseAction::read_accepted, read_);
     return {Error::none, {}, read_, {}};
 }
 EventResult Service::update() noexcept {
@@ -100,8 +109,10 @@ EventResult Service::update() noexcept {
     if (pending_) return {Error::pending_update};
     if (const auto error = reserve(1); error != Error::none) return {error};
     const auto accepted = ticket();
+    observe(LeaseAction::request_accepted, accepted);
     if (dirty_) {
         publish();
+        observe(LeaseAction::request_acknowledged, accepted);
         return {Error::none, accepted, {}, accepted};
     }
     pending_ = accepted;
@@ -112,6 +123,8 @@ EventResult Service::read_and_update() noexcept {
     if (const auto error = reserve(2); error != Error::none) return {error};
     fresh_ = ticket();
     read_ = read_ticket();
+    observe(LeaseAction::request_accepted, fresh_);
+    observe(LeaseAction::read_accepted, read_);
     return {Error::none, fresh_, read_, {}};
 }
 EventResult Service::complete_read(ReadToken token, const HostFrame& frame) noexcept {
@@ -148,6 +161,7 @@ EventResult Service::complete_read(ReadToken token, const HostFrame& frame) noex
     }
     dirty_ = true;
     read_ = {};
+    observe(LeaseAction::read_completed, token);
     RequestToken acknowledged{};
     if (fresh_) {
         // A fresh-read event does NOT also acknowledge a previously waiting update.
@@ -159,6 +173,7 @@ EventResult Service::complete_read(ReadToken token, const HostFrame& frame) noex
         acknowledged = pending_;
         pending_ = {};
     }
+    observe(LeaseAction::request_acknowledged, acknowledged);
     return {Error::none, {}, {}, acknowledged};
 }
 void Service::publish() noexcept {

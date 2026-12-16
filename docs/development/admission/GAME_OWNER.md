@@ -414,10 +414,14 @@ Rejection record:
 
 `--terminal-report campaign|cold-boot DIRECTORY` observes the actual
 `game_main → game_owner::Owner → Runtime` path, not a direct-Runtime diagnostic.
-Disabled mode constructs no recorder. Enabled mode uses separate bounded
-GAME/main ledgers and copied epoch, entry, frame and offer identities. A copy ACK
-or FrameToken release is not presentation credit; actual Host completion remains
-attributed to its original pending entry across later scene retirement.
+Disabled mode constructs no recorder. The v2 report reconciles bounded GAME and
+main ledgers after join. Input records distinguish an accepted ticket, actual
+publication, cancellation, and a Host transfer returned or withdrawn. Display
+records distinguish the offered borrow, main's copy or decline, and GAME's
+release. A copy ACK or FrameToken release is not presentation credit; actual
+Host completion remains attributed to its original entry across scene retirement.
+Unresolved or mismatched leases invalidate the evidence without hiding a report
+whose owners have actually retired.
 
 The original retirement callback runs first with its unchanged borrowed view.
 Only copied scalars and owning immutable Save/completed-Boot publications enter

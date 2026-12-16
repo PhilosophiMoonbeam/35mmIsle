@@ -274,6 +274,8 @@ FIFO destinations and a symlink output directory are refused.
 After worker join and actual native/Host shutdown, the application writes
 `report.json` and any available whole immutable canonical Save or completed-Boot
 load image. These files may contain private profile data; keep them private.
+The report reconciles Input request and transfer outcomes and display borrows
+for each application epoch. A copied frame is not a completed presentation.
 The purpose selects a terminal evidence predicate, not scenes, inputs, progress
 or automatic stopping. Closing before that predicate is complete returns 1
 even if ordinary game shutdown succeeds; output failure also returns 1.

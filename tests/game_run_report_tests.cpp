@@ -19,6 +19,7 @@
 namespace report = isle::game_run_report;
 namespace app = isle::application;
 namespace host = isle::game_host;
+namespace input = isle::game_input;
 namespace save = isle::save;
 namespace fs = std::filesystem;
 namespace {
@@ -78,6 +79,21 @@ std::string_view row(std::string_view document, std::uint32_t index) {
     const auto end = document.find('\n', begin + 1);
     return document.substr(begin + 1, end - begin - 1);
 }
+std::string_view epoch_row(std::string_view document, const char* ledger, std::uint64_t epoch) {
+    const auto heading = "\"" + std::string(ledger) + "\":[";
+    const auto start = document.find(heading);
+    require(start != std::string_view::npos, "consumer-visible epoch ledger missing");
+    const auto tail = document.substr(start + heading.size());
+    const auto entries = tail.substr(0, tail.find("\n]"));
+    const auto needle = "\n{\"epoch\":" + std::to_string(epoch) + ",";
+    const auto begin = entries.find(needle);
+    require(begin != std::string_view::npos, "consumer-visible epoch receipt missing");
+    const auto end = entries.find('\n', begin + 1);
+    return entries.substr(begin + 1, end - begin - 1);
+}
+bool lease_balance(std::string_view document) {
+    return flag(value(document, "closure"), "GAME_Host_lease_balance");
+}
 std::string write_report(report::Recorder& recorder, const fs::path& directory) {
     std::array<char, 512> error{};
     require(recorder.write(directory, error), error.data());
@@ -110,7 +126,14 @@ struct Trace {
         require(last.row != report::no_row, "isolated trace exhausted unexpectedly");
         return last;
     }
-    void queue() { recorder.main_queued(last, ++offer); }
+    void borrow(const report::FrameIdentity& identity, bool copied) {
+        const auto offered = ++offer;
+        recorder.game_display_offered(epoch, offered);
+        if (copied) recorder.main_queued(identity, offered);
+        recorder.main_display_handled(epoch, offered, copied);
+        recorder.game_display_released(epoch, offered);
+    }
+    void queue() { borrow(last, true); }
     void present() { queue(); recorder.main_presented(host::Present::completed, false); }
     void retire(std::int32_t result, save::GameSnapshot snapshot = {},
                 std::optional<app::BootLoadPublication> boot = {}) {
@@ -131,6 +154,46 @@ struct Trace {
         recorder.joined();
     }
     void close() { close(clean_epoch(epoch)); }
+    void next_epoch() {
+        auto retirement = clean_epoch(epoch);
+        retirement.reset_requested = true;
+        recorder.game_epoch_retired(retirement);
+        recorder.main_host_shutdown(epoch, true, clean_host());
+        ++epoch;
+        serial = 0;
+    }
+};
+struct InputPath {
+    Trace& trace;
+    input::Service service;
+    input::HostTransfer transfer;
+    explicit InputPath(Trace& owner)
+        : InputPath(owner, input::LeaseObserver{&owner, +[](void* context, input::LeaseEvent event) noexcept {
+              auto& target = *static_cast<Trace*>(context);
+              target.recorder.game_input_lease(target.epoch, event);
+          }}) {}
+    InputPath(Trace& owner, input::LeaseObserver observer) : trace(owner), service(observer) {}
+    input::ReadToken send_to_main(input::ReadToken token) {
+        require(transfer.request_read(token) == input::Error::none, "GAME could not send actual read");
+        trace.recorder.game_input_transfer(trace.epoch, report::GameTransfer::sent, token);
+        input::ReadToken held;
+        require(transfer.acquire_request(held) == input::Error::none && held == token,
+            "main did not take the exact GAME read");
+        trace.recorder.main_input_transfer(trace.epoch, report::MainTransfer::taken, held);
+        return held;
+    }
+    void publish(input::ReadToken held, const input::HostFrame& frame) {
+        require(transfer.submit_sample({held, frame}) == input::Error::none,
+            "main could not publish actual completion");
+        trace.recorder.main_input_transfer(trace.epoch, report::MainTransfer::published, held);
+    }
+    input::ReadCompletion receive(report::GameTransfer disposition) {
+        input::ReadCompletion completion;
+        require(transfer.acquire_sample(completion) == input::Error::none,
+            "GAME could not take the actual completion");
+        trace.recorder.game_input_transfer(trace.epoch, disposition, completion.token);
+        return completion;
+    }
 };
 struct Publications {
     PrivateDirectory profile;
@@ -292,13 +355,262 @@ void cancelled_completion_and_forged_row_are_not_proof() {
         Trace trace;
         auto identity = trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
         ++identity.entry.serial;
-        trace.recorder.main_queued(identity, 1);
+        trace.borrow(identity, true);
         trace.recorder.main_presented(host::Present::completed, false);
         trace.close();
         PrivateDirectory output;
         const auto document = write_report(trace.recorder, output.path);
         require(!flag(document, "evidence_valid") && !flag(row(document, 0), "Host_row_identity_matches"),
             "foreign entry forged a matching presentation row");
+    }
+}
+void service_and_transfer_receipts_balance_without_invented_completions() {
+    Trace trace;
+    InputPath path(trace);
+    input::HostFrame frame{};
+    frame[0] = {input::Connection::present, 17};
+    require(path.service.start(frame) == input::Error::none, "input epoch did not start");
+    const auto waiting = path.service.update();
+    const auto fresh = path.service.read_and_update();
+    require(waiting.accepted && fresh.accepted && !waiting.acknowledged && !fresh.acknowledged,
+        "two real update tickets were not in flight before fresh acquisition");
+    frame[0].buttons = 0x1000;
+    path.publish(path.send_to_main(fresh.read), frame);
+    const auto arrived = path.receive(report::GameTransfer::acquired);
+    const auto published = path.service.complete_read(arrived.token, arrived.frame);
+    require(published.error == input::Error::none && published.acknowledged == fresh.accepted &&
+        path.service.pending_update() == waiting.accepted && path.service.snapshot().primary().pressed == 0x1000,
+        "fresh acquisition did not publish and acknowledge only its own ticket");
+
+    const auto pending_read = path.service.retrace();
+    path.publish(path.send_to_main(pending_read.read), frame);
+    const auto first_stop = path.service.stop();
+    require(first_stop.error == input::Error::none && first_stop.cancelled[0] == waiting.accepted &&
+        !first_stop.cancelled[1], "stop did not cancel the still-waiting ticket");
+    const auto discarded = path.receive(report::GameTransfer::discarded);
+    require(discarded.token == pending_read.read, "GAME did not drain the cancelled read's actual completion");
+    trace.next_epoch();
+
+    require(path.service.start(frame) == input::Error::none, "input service did not restart");
+    const auto next_waiting = path.service.update();
+    const auto next_fresh = path.service.read_and_update();
+    require(path.service.complete_read(discarded.token, discarded.frame).error == input::Error::stale_token &&
+        path.service.pending_read() == next_fresh.read, "old generation could complete a new application read");
+    const auto held = path.send_to_main(next_fresh.read);
+    const auto second_stop = path.service.stop();
+    require(second_stop.error == input::Error::none && second_stop.cancelled[0] == next_waiting.accepted &&
+        second_stop.cancelled[1] == next_fresh.accepted,
+        "stop did not cancel both update tickets while main held the read");
+    trace.recorder.main_input_transfer(2, report::MainTransfer::withdrawn, held);
+    trace.recorder.game_input_transfer(2, report::GameTransfer::withdrawn, next_fresh.read);
+    trace.close();
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    require(value(document, "schema").starts_with("\"35mmisle.shipping-terminal.v2\"") &&
+        lease_balance(document) && flag(document, "evidence_valid") && !trace.recorder.native_complete(),
+        "real, balanced lifecycle receipts were rejected or became campaign proof");
+    const auto first = epoch_row(document, "epochs", 1);
+    const auto second = epoch_row(document, "epochs", 2);
+    const auto first_main = epoch_row(document, "Host_epochs", 1);
+    const auto second_main = epoch_row(document, "Host_epochs", 2);
+    require(number(first, "Input_requests_accepted") == 2 && number(first, "Input_requests_acknowledged") == 1 &&
+        number(first, "Input_requests_cancelled") == 1 && number(first, "Input_reads_accepted") == 2 &&
+        number(first, "Input_reads_completed") == 1 && number(first, "Input_reads_cancelled") == 1 &&
+        number(first, "GAME_transfers_sent") == 2 && number(first, "GAME_transfers_acquired") == 1 &&
+        number(first, "GAME_transfers_discarded") == 1 && number(first, "GAME_transfers_withdrawn") == 0 &&
+        number(first_main, "main_transfers_taken") == 2 && number(first_main, "main_transfers_published") == 2 &&
+        number(first_main, "main_transfers_withdrawn") == 0,
+        "discarded transfer was counted as a read completion or inferred update acknowledgment");
+    require(number(second, "Input_requests_accepted") == 2 && number(second, "Input_requests_acknowledged") == 0 &&
+        number(second, "Input_requests_cancelled") == 2 && number(second, "Input_reads_accepted") == 1 &&
+        number(second, "Input_reads_completed") == 0 && number(second, "Input_reads_cancelled") == 1 &&
+        number(second, "GAME_transfers_sent") == 1 && number(second, "GAME_transfers_acquired") == 0 &&
+        number(second, "GAME_transfers_discarded") == 0 && number(second, "GAME_transfers_withdrawn") == 1 &&
+        number(second_main, "main_transfers_taken") == 1 && number(second_main, "main_transfers_published") == 0 &&
+        number(second_main, "main_transfers_withdrawn") == 1,
+        "held withdrawal or stale completion fabricated a publication instead of preserving cancellation");
+}
+void rejected_sample_remains_an_acquired_transfer_not_a_completed_read() {
+    Trace trace;
+    InputPath path(trace);
+    input::HostFrame frame{};
+    require(path.service.start(frame) == input::Error::none, "input epoch did not start");
+    const auto request = path.service.read_and_update();
+    frame[0].connection = input::Connection::present; // Invalid without a host identity.
+    path.publish(path.send_to_main(request.read), frame);
+    const auto returned = path.receive(report::GameTransfer::acquired);
+    require(path.service.complete_read(returned.token, returned.frame).error == input::Error::invalid_sample,
+        "real acquired sample did not reach the Input validation failure");
+    const auto stopped = path.service.stop();
+    require(stopped.error == input::Error::none && stopped.cancelled[1] == request.accepted,
+        "actual stop did not cancel the publication after rejecting the acquired sample");
+    auto retirement = clean_epoch(1);
+    retirement.successful = false;
+    trace.close(retirement);
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    const auto game = epoch_row(document, "epochs", 1);
+    require(lease_balance(document) && flag(document, "evidence_valid") && !flag(game, "successful") &&
+        number(game, "GAME_transfers_acquired") == 1 && number(game, "Input_reads_completed") == 0 &&
+        number(game, "Input_reads_cancelled") == 1 && number(game, "Input_requests_acknowledged") == 0,
+        "real rejected sample was conflated with missed retirement or a successful publication");
+}
+void independently_balanced_transfer_tokens_must_match_across_writers() {
+    enum class Fault { serial, owner };
+    for (const auto fault : {Fault::serial, Fault::owner}) {
+        Trace trace;
+        InputPath path(trace);
+        input::Service foreign;
+        require(path.service.start({}) == input::Error::none, "input epoch did not start");
+        const auto read = path.service.retrace().read;
+        require(path.transfer.request_read(read) == input::Error::none, "GAME did not send the real read");
+        trace.recorder.game_input_transfer(1, report::GameTransfer::sent, read);
+        input::ReadToken taken;
+        require(path.transfer.acquire_request(taken) == input::Error::none && taken == read,
+            "main did not acquire the real read");
+        if (fault == Fault::serial) ++taken.serial;
+        else taken.owner = &foreign;
+        trace.recorder.main_input_transfer(1, report::MainTransfer::taken, taken);
+        require(path.service.stop().error == input::Error::none, "actual read could not be stopped");
+        trace.recorder.main_input_transfer(1, report::MainTransfer::withdrawn, taken);
+        trace.recorder.game_input_transfer(1, report::GameTransfer::withdrawn, read);
+        trace.close();
+
+        PrivateDirectory output;
+        const auto document = write_report(trace.recorder, output.path);
+        const auto game = epoch_row(document, "epochs", 1);
+        const auto main = epoch_row(document, "Host_epochs", 1);
+        require(number(game, "GAME_transfers_withdrawn") == 1 &&
+            number(main, "main_transfers_withdrawn") == 1 && !lease_balance(document) &&
+            !flag(document, "evidence_valid"), "equal transfer totals hid conflicting cross-writer identity");
+    }
+}
+void invalid_input_terminals_are_readable_negative_evidence() {
+    enum class Fault { wrong_generation, cross_epoch, duplicate_terminal };
+    struct Diagnostic {
+        Trace& trace;
+        Fault fault;
+        std::uint64_t previous_generation = 0;
+    };
+    for (const auto fault : {Fault::wrong_generation, Fault::cross_epoch, Fault::duplicate_terminal}) {
+        Trace trace;
+        Diagnostic diagnostic{trace, fault};
+        InputPath path(trace, input::LeaseObserver{&diagnostic, +[](void* context, input::LeaseEvent event) noexcept {
+            auto& capture = *static_cast<Diagnostic*>(context);
+            auto epoch = capture.trace.epoch;
+            const bool terminal = epoch == 2 && event.action == input::LeaseAction::read_completed;
+            if (terminal && capture.fault == Fault::wrong_generation) event.generation = capture.previous_generation;
+            if (terminal && capture.fault == Fault::cross_epoch) --epoch;
+            capture.trace.recorder.game_input_lease(epoch, event);
+            if (terminal && capture.fault == Fault::duplicate_terminal)
+                capture.trace.recorder.game_input_lease(epoch, event);
+        }});
+        const input::HostFrame frame{};
+        auto actual_read = [&] {
+            require(path.service.start(frame) == input::Error::none, "diagnostic input epoch did not start");
+            const auto read = path.service.retrace();
+            path.publish(path.send_to_main(read.read), frame);
+            const auto arrived = path.receive(report::GameTransfer::acquired);
+            require(path.service.complete_read(arrived.token, arrived.frame).error == input::Error::none,
+                "diagnostic injection interfered with genuine Service completion");
+            require(path.service.stop().error == input::Error::none, "diagnostic input epoch did not stop");
+            return arrived.token.generation;
+        };
+        diagnostic.previous_generation = actual_read();
+        trace.next_epoch();
+        actual_read();
+        trace.close();
+
+        PrivateDirectory output;
+        const auto document = write_report(trace.recorder, output.path);
+        require(!lease_balance(document) && !flag(document, "evidence_valid") &&
+            !trace.recorder.native_complete(), "foreign or duplicate Input terminal remained positive evidence");
+        const auto game = epoch_row(document, "epochs", 2);
+        const auto main = epoch_row(document, "Host_epochs", 2);
+        require(flag(game, "GAME_retirement_observed") && flag(main, "shutdown_observed") &&
+            number(game, "GAME_transfers_acquired") == 1 && number(main, "main_transfers_published") == 1,
+            "negative Input evidence suppressed actually observed closure or transfer");
+    }
+}
+void declined_display_borrow_and_cancellation_never_earn_presentation() {
+    Trace trace;
+    const auto title = trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
+    trace.borrow(title, false);
+    trace.frame();
+    trace.queue();
+    trace.recorder.main_cancelled(true);
+    trace.close();
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    const auto game = epoch_row(document, "epochs", 1);
+    const auto main = epoch_row(document, "Host_epochs", 1);
+    const auto emitted = row(document, title.row);
+    require(lease_balance(document) && flag(document, "evidence_valid") &&
+        number(game, "Display_offers") == 2 && number(game, "Display_releases") == 2 &&
+        number(main, "Display_handled") == 2 && number(main, "Display_copied") == 1 &&
+        number(main, "Display_declined") == 1 && number(emitted, "queued") == 1 &&
+        number(emitted, "cancelled_pending") == 1 && number(emitted, "actual_completed_presentations") == 0,
+        "borrow decline or cancelled copy acquired presentation credit or lost its terminal receipt");
+}
+void invalid_display_leases_preserve_the_shutdown_barrier() {
+    enum class Fault { missing_release, duplicate_offer, duplicate_handling, reused_offer, skipped_offer, foreign_epoch };
+    for (const auto fault : {Fault::missing_release, Fault::duplicate_offer, Fault::duplicate_handling,
+             Fault::reused_offer, Fault::skipped_offer, Fault::foreign_epoch}) {
+        Trace trace;
+        trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
+        switch (fault) {
+        case Fault::missing_release:
+            trace.recorder.game_display_offered(1, 1);
+            trace.recorder.main_display_handled(1, 1, false);
+            break;
+        case Fault::duplicate_offer:
+            trace.recorder.game_display_offered(1, 1);
+            trace.recorder.game_display_offered(1, 1);
+            trace.recorder.main_display_handled(1, 1, false);
+            trace.recorder.game_display_released(1, 1);
+            break;
+        case Fault::duplicate_handling:
+            trace.borrow(trace.last, false);
+            trace.recorder.main_display_handled(1, 1, false);
+            break;
+        case Fault::reused_offer:
+            trace.borrow(trace.last, false);
+            trace.next_epoch();
+            trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
+            trace.offer = 0; // An application reset must not reset the global offer ordinal.
+            trace.borrow(trace.last, false);
+            break;
+        case Fault::skipped_offer:
+            trace.borrow(trace.last, false);
+            trace.frame();
+            ++trace.offer;
+            trace.borrow(trace.last, false); // Both partitions skipped the same ordinal.
+            break;
+        case Fault::foreign_epoch:
+            trace.borrow(trace.last, false);
+            trace.frame();
+            trace.recorder.game_display_offered(1, 2);
+            trace.recorder.main_host_shutdown(1, true, clean_host());
+            trace.recorder.main_display_handled(2, 2, false); // Right ordinal, wrong epoch.
+            trace.recorder.game_display_released(1, 2);
+            trace.recorder.game_epoch_retired(clean_epoch(1));
+            trace.epoch = 2;
+            trace.serial = 0;
+            trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
+            break;
+        }
+        trace.recorder.game_epoch_retired(clean_epoch(trace.epoch));
+        require(!trace.recorder.readable(), "malformed borrow became readable before GAME join");
+        trace.recorder.joined();
+        require(!trace.recorder.readable(), "malformed borrow bypassed actual Host shutdown receipt");
+        trace.recorder.main_host_shutdown(trace.epoch, true, clean_host());
+        PrivateDirectory output;
+        const auto document = write_report(trace.recorder, output.path);
+        require(!lease_balance(document) && !flag(document, "evidence_valid") && !trace.recorder.native_complete(),
+            "missing, repeated, skipped or foreign Display lease remained positive evidence");
     }
 }
 void epoch_reused_serial_and_ordinal_remain_distinct() {
@@ -580,7 +892,10 @@ void epoch_exhaustion_cannot_bypass_actual_final_host_shutdown() {
     const app::EntryIntent entry{1, ISLE_APPLICATION_ENTRY_TITLE, 8};
     const auto identity = recorder.game_frame(extra_epoch, entry, 1);
     require(identity.row == report::no_row, "epoch exhaustion fabricated frame evidence");
+    recorder.game_display_offered(extra_epoch, 1);
     recorder.main_queued(identity, 1);
+    recorder.main_display_handled(extra_epoch, 1, true);
+    recorder.game_display_released(extra_epoch, 1);
     recorder.game_epoch_retired(clean_epoch(extra_epoch));
     recorder.joined();
     require(!recorder.readable(), "exhausted epoch ledger bypassed actual final Host shutdown barrier");
@@ -612,6 +927,12 @@ int main() try {
     late_completion_stays_with_original_entry();
     pending_decline_cancel_replace_and_failure_have_no_credit();
     cancelled_completion_and_forged_row_are_not_proof();
+    service_and_transfer_receipts_balance_without_invented_completions();
+    rejected_sample_remains_an_acquired_transfer_not_a_completed_read();
+    independently_balanced_transfer_tokens_must_match_across_writers();
+    invalid_input_terminals_are_readable_negative_evidence();
+    declined_display_borrow_and_cancellation_never_earn_presentation();
+    invalid_display_leases_preserve_the_shutdown_barrier();
     epoch_reused_serial_and_ordinal_remain_distinct();
     threshold_and_external_scope_are_exact();
     initial_oak_save_title_continue_detour_remains_eligible();

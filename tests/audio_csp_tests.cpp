@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -122,23 +123,48 @@ void staged_lifecycle_and_lease() {
 void failure_rolls_back_reader_and_controls() {
     f::Fixture fixture;
     const auto bank = fixture.decode();
-    // Complete first note, then a truncated program event. Failure occurs after
-    // reader advancement, physical allocation, and internal event publication.
-    const auto song = sequence({0, 0x90, 60, 100, 10, 0, 0xc0});
+    const auto good_song = sequence({0, 0xb0, 21, 64, 0, 0xb0, 16, 99,
+                                     0, 0x90, 60, 100, 10, 100, 0xff, 0x2f});
+    // The later client starts a note and then fails to read a truncated program
+    // change. By then the earlier client has also advanced and rendered.
+    const auto bad_song = sequence({0, 0x90, 60, 100, 10, 0, 0xc0});
     auto made = service(bank.asset); if (!made) return;
     auto& audio = *made.service;
-    a::PlayerId id{};
-    check(audio.add_sequence_player({bank.asset, 0, song}, id) == a::Error::none, "rollback client registered");
-    auto player = audio.sequence_player(id);
-    player.stage_sequence(0); player.stage_play(); player.stage();
+    a::PlayerId good_id{}, bad_id{};
+    const auto good_added = audio.add_sequence_player({bank.asset, 0, good_song}, good_id);
+    const auto bad_added = audio.add_sequence_player(
+        {.bank = bank.asset, .sequences = bad_song, .first_due = a::RawSampleTime{32}}, bad_id);
+    check(good_added == a::Error::none && bad_added == a::Error::none, "both rollback clients register");
+    if (good_added != a::Error::none || bad_added != a::Error::none) return;
+    auto good = audio.sequence_player(good_id);
+    auto bad = audio.sequence_player(bad_id);
+    for (auto* player : {&good, &bad})
+        check(player->stage_sequence(0) == a::Error::none && player->stage_play() == a::Error::none &&
+              player->stage() == a::Error::none, "both clients publish bind and play");
     a::TaskView task{};
-    check(audio.build({1, 0, 512}, task) == a::Error::invalid_resource && task.token.serial == 0,
-          "malformed reader fails entire speculative task");
+    check(audio.build({1, 0, 64}, task) == a::Error::invalid_resource && task.token.serial == 0,
+          "later malformed reader fails the entire speculative task");
     csp::Status status{};
-    check(player.status(status) == a::Error::none && !status.bound && status.active_notes == 0,
-          "reader, bind, note, and shared voice allocation roll back together");
-    check(audio.build({1, 0, 512}, task) == a::Error::invalid_resource && task.token.serial == 0,
-          "retry consumes same published controls and repeats same failure");
+    for (auto* player : {&good, &bad})
+        check(player->status(status) == a::Error::none && !status.bound && status.active_notes == 0 &&
+              status.scheduled_events == 0,
+              "reader, bind, notes and scheduled events roll back for both typed clients");
+    check(audio.voices_retired(), "failed task leaves neither client with a physical voice lease");
+    csp::ChannelStatus channel{};
+    check(good.channel_status(0, channel) == a::Error::none && channel.gain_scale == 120 && channel.priority == 0,
+          "earlier client's processed controller changes do not escape the failed task");
+    check(audio.build({1, 0, 64}, task) == a::Error::invalid_resource && task.token.serial == 0,
+          "same-window retry consumes the same published controls and repeats the reader failure");
+
+    const auto retry = audio.build({1, 0, 16}, task);
+    check(retry == a::Error::none, "short retry with the same service ID stops before the malformed callback");
+    if (retry != a::Error::none) return;
+    check(good.status(status) == a::Error::none && status.bound && status.active_notes == 1 && status.bound_notes == 1 &&
+          good.channel_status(0, channel) == a::Error::none && channel.gain_scale == 64 && channel.priority == 99,
+          "retry replays the earlier reader and its CC21/CC16 history into a live voice");
+    check(bad.status(status) == a::Error::none && !status.bound && status.active_notes == 0,
+          "short retry does not commit any of the later client's speculative state");
+    release(audio, task);
 }
 void typed_shadow_and_clock_policy() {
     f::Fixture fixture;
@@ -419,9 +445,25 @@ void eight_oscillator_shapes() {
             const auto& n = calendar.player().notes[0];
             return vibrato ? n.vibrato : n.tremolo;
         };
+        const auto pitch = [&]() { return calendar.context.state().physical[0].current.parameters.pitch; };
         check(value() == item.initial, "each independent oscillator shape preserves measured initial value");
-        calendar.step(); calendar.step();
-        check(value() == item.first, "each independent waveform advances on its delayed first callback");
+        if (vibrato) check(pitch() == item.initial, "note start applies measured vibrato to the raw unity pitch");
+        calendar.step(); // 16,000 us poll
+        check(calendar.player().client_us == 16'384, "first modulation is due at 16,384 us");
+        calendar.step();
+        check(value() == item.first, "each independent waveform produces its measured first callback value");
+        if (vibrato) check(pitch() == item.first, "first vibrato callback preserves its measured physical pitch");
+        if (item.type >= 130) {
+            // The rate-255 saws wrap to their initial extrema, then cross the
+            // full range in one step: depth 63 gives -6 cents for 130, +6 for 131.
+            const auto second = item.type == 130 ? down : up;
+            calendar.step(); // 32,000 us poll
+            check(calendar.player().client_us == 32'384 && pitch() == item.first,
+                  "saw vibrato holds its first physical pitch until the 32,384 us callback");
+            calendar.step();
+            check(value() == second && pitch() == second,
+                  "second saw callback applies the opposite pitch extreme to the physical voice");
+        }
     }
 }
 void key_velocity_and_wire_channel_resolution() {
@@ -528,30 +570,36 @@ void raw_note_pitch_and_dsp_saturation() {
     auto& state = c.state();
     const auto& n = calendar.player().notes[0];
     const auto& voice = state.physical[0].current;
-    const auto base = d::cents_ratio(1200);
-    check(n.base_pitch == base && voice.parameters.pitch == base && voice.pitch == 65534,
-          "valid octave-up note retains original raw cents ratio above DSP saturation");
-    c.write_address = a::AudioService::command_address; c.write_error = a::Error::none;
-    check(d::render(c, state, 16, 0, 16) == a::Error::none, "high-pitch source emits bounded real synthesis commands");
-    unsigned resamplers = 0;
-    for (auto at = a::AudioService::command_address; at < c.write_address; at += 8) {
-        const auto first = c.memory[at / 4];
-        if ((first >> 24) != 5) continue;
-        ++resamplers;
-        check((first & 65535u) == 65534, "actual RESAMPLE operand uses measured saturated word");
-    }
-    check(resamplers == 1, "one physical source retains one resample stage, not a fabricated multipass path");
-    const auto down = base * d::cents_ratio(-200);
-    const auto down_word = static_cast<std::uint16_t>(static_cast<double>(down) * 32768.0);
+    // Authored math expectations, not a transcription of the Original F0 rows:
+    // round 2^(+/-1/1200) to binary32, round the successive squares and the
+    // selected powers in increasing order (1200=16+32+128+1024,
+    // 200=8+64+128, 199=1+2+4+64+128), then round base*bend separately.
+    // At unity bend the whole-exponent pow would give 0x40000000, which
+    // writes the same saturated DSP word as the required raw 0x400000fa.
+    constexpr std::uint32_t base_bits = 0x400000fau;
+    const auto check_pitch = [&](std::uint32_t bits, std::uint16_t word) {
+        check(std::bit_cast<std::uint32_t>(n.base_pitch) == base_bits &&
+              std::bit_cast<std::uint32_t>(voice.parameters.pitch) == bits,
+              "note start and bend use the unchanged raw binary32 note base");
+        c.write_address = a::AudioService::command_address; c.write_error = a::Error::none;
+        check(d::render(c, state, 16, 0, 16) == a::Error::none, "pitched source emits bounded synthesis commands");
+        unsigned resamplers = 0;
+        for (auto at = a::AudioService::command_address; at < c.write_address; at += 8) {
+            const auto first = c.memory[at / 4];
+            if ((first >> 24) != 5) continue;
+            ++resamplers;
+            check((first & 65535u) == word, "RESAMPLE encodes the expected truncated or saturated pitch word");
+        }
+        check(resamplers == 1, "one physical source emits one resample stage");
+    };
+    check_pitch(base_bits, 0xfffe);
     for (const auto at : {24000u, 48000u, 72000u}) {
         for (unsigned steps = 0; calendar.player().client_us < at && steps < 64; ++steps) calendar.step();
         check(calendar.player().client_us == at, "bounded bend driver reaches authored source event");
         calendar.step();
-        const bool high = at == 48000;
-        const auto raw = high ? base * d::cents_ratio(199) : down;
-        check(n.base_pitch == base && voice.parameters.pitch == raw &&
-              voice.pitch == (high ? 65534 : down_word),
-              "bend round-trip composes from unchanged raw note base, never previous bent or clamped DSP ratio");
+        // Wire bend endpoints are -200 and +199 cents, not symmetric +/-200.
+        if (at == 48000) check_pitch(0x400f98e0u, 0xfffe);
+        else check_pitch(0x3fe413d1u, 0xe413);
     }
 }
 void fading_gain_control_targets_its_one_ms_endpoint() {

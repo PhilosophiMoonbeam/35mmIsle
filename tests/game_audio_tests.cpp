@@ -69,7 +69,8 @@ struct Consumer {
     bool fail_submit = false, fail_finish = false;
     std::uint64_t accepted = 0;
     std::array<std::int16_t, 65536> storage{};
-    unsigned finishes = 0;
+    unsigned finishes = 0, submissions = 0;
+    std::uint32_t offered_frames = 0;
     // CPU-contract-only executor fixture: no RSP readiness or PCM claim.
     const std::uint32_t* borrowed = nullptr;
     bool fail_initialize = false;
@@ -90,12 +91,15 @@ struct Consumer {
     }
     static g::Output::Acceptance submit(void* p, std::span<const std::int16_t> samples) noexcept {
         auto& c = *static_cast<Consumer*>(p);
-        if (c.fail_submit || c.state != g::Output::State::ready) return {};
-        const auto n = std::min<std::uint32_t>(c.limit, static_cast<std::uint32_t>(samples.size() / 2));
+        ++c.submissions;
+        c.offered_frames = static_cast<std::uint32_t>(samples.size() / 2);
+        if (c.state != g::Output::State::ready) return {};
+        const auto n = std::min(c.limit, c.offered_frames);
         if ((c.accepted + n) * 2 > c.storage.size()) return {};
         std::copy_n(samples.begin(), n * 2u, c.storage.begin() + static_cast<std::ptrdiff_t>(c.accepted * 2));
         c.accepted += n;
-        return {n * 2 == samples.size() ? g::Output::Submit::accepted : g::Output::Submit::would_block, n};
+        if (c.fail_submit) return {g::Output::Submit::failed, n};
+        return {n == c.offered_frames ? g::Output::Submit::accepted : g::Output::Submit::would_block, n};
     }
     static bool finish(void* p) noexcept {
         auto& c = *static_cast<Consumer*>(p); ++c.finishes;
@@ -120,7 +124,10 @@ void cpu_complete(g::Session& s, const a::TaskView& task, bool sentinels = false
     if (sentinels) {
         auto* bytes = reinterpret_cast<unsigned char*>(s.service().rdram_words().data());
         for (std::uint32_t i = 0; i < task.frame_count * 2; ++i) {
-            const auto value = static_cast<std::uint16_t>(i + 1);
+            const auto frame = static_cast<int>(i / 2u + 1u);
+            const auto sign = frame % 2 != 0 ? -1 : 1;
+            // An odd gap gives a truncated average distinct from both channels.
+            const auto value = static_cast<std::uint16_t>(sign * (frame + 3 * static_cast<int>(i % 2u)));
             bytes[(task.pcm_address + i * 2) ^ 3u] = static_cast<unsigned char>(value >> 8);
             bytes[(task.pcm_address + i * 2 + 1) ^ 3u] = static_cast<unsigned char>(value);
         }
@@ -371,65 +378,165 @@ void readiness_and_failure() {
     check(session.build(task) == a::Error::execution_failed, "failure wakes owner through retained concrete error, never fake completion");
     check(session.source_frame_epoch() == failed_epoch, "stale/failed completion and failed-state build leave the sampled epoch intact");
 }
-void partial_output_and_clock() {
-    Consumer sink;
-    auto made = make(sink); if (!made) { check(false, "partial owner initializes"); return; }
+void stalled_retraces_preserve_task_and_pcm_ownership() {
+    Consumer sink; sink.limit = 1024;
+    auto made = make(sink);
+    if (!made) { check(false, "stall owner initializes"); return; }
     auto& s = *made.session;
-    a::TaskView first, absent;
-    const g::Session& source = s;
-    check(s.build(first) == a::Error::none, "first task builds once");
-    const auto first_epoch = source.source_frame_epoch();
-    check(first_epoch != 0 && first.service_id == first_epoch, "actual bootstrap build publishes its own source epoch");
-    check(s.build(absent) == a::Error::none && absent.token.serial == 0 &&
-          source.source_frame_epoch() == first_epoch, "executing-task no-work build retains the sampled source epoch");
-    cpu_complete(s, first, true);
-    check(source.source_frame_epoch() == first_epoch, "PCM completion and copied sentinels leave source epoch unchanged");
-    const auto* stable = s.service().rdram_words().data();
-    check(s.submit() == a::Error::none && s.service().has_lease() && s.accepted_frames() == 0, "blocked checked consumer retains complete PCM owner");
-    check(s.retrace(1, 0) == a::Error::none && s.submit() == a::Error::none &&
-        s.accepted_frames() == 0 && s.native_ai_frames() == 0, "first source tick submits no bootstrap PCM or fake AI credit");
-    check(s.retrace(2, 16666667) == a::Error::none && s.retrace(3, 33333334) == a::Error::none,
-          "scheduler mailbox coalesces independently of blocked output and presentation");
-    check(source.source_frame_epoch() == first_epoch, "coalesced retraces and elapsed monotonic time alone are not source builds");
-    check(s.build(absent) == a::Error::none && absent.token.serial == 0, "no task can recycle blocked PCM RAM");
+    auto& service = s.service();
+    const auto* stable = service.rdram_words().data();
+    std::uint64_t tick = 0;
+    // Audio-only notifications: no GAME update or presentation between them.
+    const auto retrace = [&] {
+        const auto ns = tick * 1000000000ull / 60;
+        return s.retrace(++tick, ns);
+    };
+    const auto idle = [&](std::uint64_t epoch) {
+        a::TaskView task;
+        return s.build(task) == a::Error::none && task.token.serial == 0 && s.source_frame_epoch() == epoch;
+    };
+    const auto build = [&](a::TaskView& task, std::uint64_t epoch, std::uint32_t quota) {
+        const bool ok = s.build(task) == a::Error::none && task.token.serial == epoch &&
+            task.service_id == epoch && s.source_frame_epoch() == epoch && task.frame_count == quota;
+        check(ok, "one serviced notification builds the expected task, epoch and quota");
+        return ok;
+    };
+
+    a::TaskView first, second, third, live;
+    check(s.play_song(0, 0) == a::Error::none, "authored song queues before bootstrap");
+    if (!build(first, 1, 640)) return;
+    cpu_complete(s, first);
+    check(retrace() == a::Error::none && s.submit() == a::Error::none && idle(1) &&
+          sink.submissions == 0 && s.accepted_frames() == 0 && s.native_ai_frames() == 0 && service.has_lease(),
+          "first retrace supplies no bootstrap PCM or invented AI credit");
+    check(retrace() == a::Error::none && retrace() == a::Error::none && idle(1),
+          "independent retraces coalesce without recycling the retained bootstrap");
+    check(s.submit() == a::Error::none && !service.has_lease() && sink.submissions == 1 &&
+          s.accepted_frames() == 640 && s.native_ai_frames() == 640 && s.source_frame_epoch() == 1,
+          "only earned, fully accepted bootstrap PCM enters the AI head");
+
+    if (!build(second, 2, 640)) return;
+    cpu_complete(s, second, true);
+    check(s.submit() == a::Error::none && sink.submissions == 1 && service.has_lease(),
+          "next task completion alone cannot transfer its PCM");
+    // Free-running fractions from the empty AI intervals make the third delta
+    // 534, not 533. A queued second buffer does not count as head occupancy.
+    check(retrace() == a::Error::none && s.native_ai_frames() == 106 &&
+          s.submit() == a::Error::none && s.native_ai_frames() == 106 && s.accepted_frames() == 1280,
+          "fractional-source consumption leaves a 106-frame head and a separate pending buffer");
+    constexpr std::array<std::int16_t, 4> stereo{-1, -4, 2, 5};
+    check(std::equal(stereo.begin(), stereo.end(), sink.storage.begin() + first.frame_count * 2u),
+          "high-quality output preserves distinct signed left and right samples");
+
+    // The lagged zero yields 640; using the current 106 would already yield 528.
+    if (!build(third, 3, 640)) return;
+    const auto commands = service.rdram_words().subspan(third.command_address / 4u, third.command_bytes / 4u);
+    const std::vector<std::uint32_t> published(commands.begin(), commands.end());
+    std::uint32_t before = 0, tempo = 0;
+    constexpr std::uint32_t staged_tempo = 768000;
+    check(s.get_bgm_tempo(0, before) == a::Error::none && before != 0 && before != staged_tempo &&
+          s.bgm_tempo(0, staged_tempo) == a::Error::none && retrace() == a::Error::none &&
+          s.get_bgm_tempo(0, tempo) == a::Error::none && tempo == before && idle(3) &&
+          std::equal(commands.begin(), commands.end(), published.begin()),
+          "tempo staged during an executing task preserves its published command bytes and committed tempo");
+    cpu_complete(s, third);
+    check(s.native_ai_frames() == 213 && s.submit() == a::Error::none && !service.has_lease() &&
+          s.accepted_frames() == 1920 && s.source_frame_epoch() == 3,
+          "elapsed source time promotes the pending AI buffer; PCM transfer does not advance the epoch");
+
+    // The next build uses the 106-frame sample and applies the staged tempo.
+    if (!build(live, 4, 528)) return;
+    check(s.get_bgm_tempo(0, tempo) == a::Error::none && tempo == staged_tempo &&
+          s.restart() == a::Error::none && !s.initialization_ready(),
+          "next admitted build applies the staged control; reset revokes readiness");
+    check(retrace() == a::Error::none && s.native_ai_frames() == 319 &&
+          s.submit() == a::Error::none && sink.submissions == 3 &&
+          s.abandon_pcm() == a::Error::task_busy && service.has_lease() && idle(4),
+          "reset cannot retire an executing task, even after another retrace opens its PCM gate");
+    s.high_quality(false);
+    cpu_complete(s, live, true);
+    // The next 533-frame delta exhausts the old 319 frames before PCM acceptance.
+    check(retrace() == a::Error::none && s.native_ai_frames() == 0,
+          "the prior AI buffer runs out while the completed PCM is still leased");
     sink.limit = 7;
-    check(s.submit() == a::Error::none && s.accepted_frames() == 7 && s.service().has_lease(), "partial prefix acceptance retains remainder and lease");
+    check(s.submit() == a::Error::none && sink.offered_frames == 528 &&
+          sink.accepted == 1927 && s.accepted_frames() == 1927 && service.has_lease(),
+          "the terminal's seven-frame prefix is accepted while the remaining 521 frames stay owned");
+    check(s.native_ai_frames() == 0, "a seven-frame prefix gives no AI credit before another retrace");
+    sink.limit = 0;
+    check(retrace() == a::Error::none && s.submit() == a::Error::none && idle(4) &&
+          s.native_ai_frames() == 0 && sink.offered_frames == 521 && s.accepted_frames() == 1927 &&
+          service.has_lease() && !s.initialization_ready() && sink.finishes == 0 &&
+          service.rdram_words().data() == stable && sink.borrowed == stable && sink.retirements == 0,
+          "withheld suffix holds task RAM and blocks reset across source ticks without crediting partial PCM to AI");
+
     sink.limit = 1024;
-    check(s.submit() == a::Error::none && !s.service().has_lease() && s.accepted_frames() == first.frame_count,
-          "only complete prefix ownership transfer releases PCM");
-    check(source.source_frame_epoch() == first_epoch, "blocked, partial and complete host PCM acceptance never sample a new source epoch");
+    check(s.submit() == a::Error::none && sink.offered_frames == 521 &&
+          sink.accepted == 2448 && s.accepted_frames() == 2448 && !service.has_lease() &&
+          s.native_ai_frames() == 528 && s.source_frame_epoch() == 4 && !s.initialization_ready(),
+          "exact suffix acceptance releases the lease and credits one full AI buffer before reset");
+    const auto submissions = sink.submissions;
+    check(s.submit() == a::Error::none && sink.submissions == submissions,
+          "retry after release never writes the old PCM again");
     bool ordered = true;
-    for (std::uint32_t i = 0; i < first.frame_count * 2; ++i) ordered &= sink.storage[i] == static_cast<std::int16_t>(i + 1);
-    check(ordered, "partial consumer sees every stereo sample once in order, never replayed prefix");
-    a::TaskView next;
-    check(s.build(next) == a::Error::none && next.token.serial == first.token.serial + 1 && next.frame_count == 640,
-          "three blocked retraces become one service, with original lagged zero occupancy");
-    const auto next_epoch = source.source_frame_epoch();
-    check(next_epoch != first_epoch && next.service_id == next_epoch, "coalesced ticks publish one epoch at the real build, not one per retrace");
-    cpu_complete(s, next);
-    check(s.submit() == a::Error::none && s.service().has_lease(), "next completed PCM remains source-tick gated, never submitted early");
-    check(s.native_ai_frames() == 640, "AI query is current stereo-frame remainder, not summed SDL queue bytes");
-    // The source clock is free-running even while the AI queue is empty.
-    // Earlier empty intervals retain their fraction: total floor deltas here
-    // are533,533,534, not three independently rounded533-frame intervals.
-    constexpr std::uint64_t frames_at_third_tick = 33333334ull * g::source_rate / 1000000000ull;
-    constexpr std::uint64_t frames_at_fourth_tick = 50000001ull * g::source_rate / 1000000000ull;
-    constexpr auto remainder = 640u - (frames_at_fourth_tick - frames_at_third_tick);
-    static_assert(remainder == 106);
-    check(s.retrace(4, 50000001) == a::Error::none && s.native_ai_frames() == remainder,
-          "free-running monotonic source clock carries empty-bootstrap fractions into its actual534-frame interval");
-    check(s.submit() == a::Error::none && !s.service().has_lease(), "next scheduler tick transfers the gated PCM without reexecuting its task");
-    check(source.source_frame_epoch() == next_epoch, "AI consumption and a completed PCM release cannot advance the actual-build epoch");
-    check(s.service().rdram_words().data() == stable, "all partial-output transitions preserve borrowed RDRAM allocation");
-    a::TaskView final;
-    check(s.build(final) == a::Error::none, "post-clock task builds"); cpu_complete(s, final);
-    sink.fail_submit = true;
-    check(s.retrace(5, 66666668) == a::Error::none, "failing output source gate opens independently");
-    check(s.submit() == a::Error::execution_failed && s.state() == g::Session::State::failed && s.service().has_lease(),
-          "output failure retains unaccepted PCM and never fabricates drain/reset");
-    check(s.abandon_pcm() == a::Error::none && !s.service().has_lease() &&
-          s.state() == g::Session::State::failed && sink.finishes == 0,
-          "failed output can explicitly discard its completed owner without deadlock or fake drain");
+    for (std::size_t frame = 1; frame <= 528; ++frame) {
+        const int n = static_cast<int>(frame);
+        const int expected = n % 2 != 0 ? -(n + 1) : n + 1;
+        const auto offset = (1920 + frame - 1) * 2;
+        ordered &= sink.storage[offset] == expected && sink.storage[offset + 1] == expected;
+    }
+    check(ordered, "partial consumer sees every signed stereo average once, rounded toward zero at the full source rate");
+
+    // Stop/release callbacks must still run after the PCM fence clears.
+    check(!service.voices_retired(), "the old song still owns a physical voice after PCM release");
+    std::uint64_t accepted = 2448;
+    for (std::uint64_t epoch = 5; epoch <= 20; ++epoch) {
+        const bool clients_retired = service.voices_retired();
+        a::TaskView task;
+        const auto result = s.build(task);
+        check(result == a::Error::none && task.token.owner == live.token.owner && task.token.serial == epoch &&
+              task.service_id == epoch && s.source_frame_epoch() == epoch,
+              "retirement and reset each preserve the task and service identity sequence");
+        if (result != a::Error::none || !task.token.serial) return;
+        const bool reset = s.initialization_ready();
+        if (reset) {
+            check(clients_retired && s.get_bgm_tempo(0, tempo) == a::Error::none && tempo == 0 &&
+                  s.complete(live.token, true) == a::Error::stale_task && service.has_lease() &&
+                  service.rdram_words().data() == stable && sink.borrowed == stable && sink.retirements == 0,
+                  "only a retired old graph permits a fresh client epoch without freeing borrowed RAM");
+        }
+        cpu_complete(s, task);
+        check(retrace() == a::Error::none, "next source notification opens the retirement task's PCM gate");
+        if (reset) {
+            constexpr std::uint32_t prefix = 5, accepted_on_failure = 3;
+            const auto attempts = sink.submissions;
+            sink.limit = prefix;
+            accepted += prefix;
+            check(s.submit() == a::Error::none && service.has_lease() && sink.submissions == attempts + 1 &&
+                  sink.offered_frames == task.frame_count && sink.accepted == accepted && s.accepted_frames() == accepted,
+                  "the reset epoch accepts a prefix while retaining the unaccepted PCM");
+            sink.limit = accepted_on_failure;
+            sink.fail_submit = true;
+            accepted += accepted_on_failure;
+            check(s.submit() == a::Error::execution_failed && s.submit() == a::Error::execution_failed &&
+                  s.state() == g::Session::State::failed && service.has_lease() && sink.submissions == attempts + 2 &&
+                  sink.offered_frames == task.frame_count - prefix && sink.accepted == accepted &&
+                  s.accepted_frames() == accepted,
+                  "terminal failure offers only the suffix, counts its accepted frames and never retries");
+            check(s.abandon_pcm() == a::Error::none && !service.has_lease() && s.accepted_frames() == accepted &&
+                  s.state() == g::Session::State::failed && sink.finishes == 0 && sink.retirements == 0,
+                  "explicit abort discards only unaccepted PCM, never pretending to finish or drain the endpoint");
+            made.session.reset();
+            check(sink.retirements == 1 && sink.borrowed == nullptr,
+                  "the Session owner retires its executor once, after explicit PCM retirement");
+            return;
+        }
+        accepted += task.frame_count;
+        check(s.submit() == a::Error::none && !service.has_lease() && s.accepted_frames() == accepted &&
+              sink.accepted == accepted && s.source_frame_epoch() == epoch && sink.finishes == 0,
+              "retirement task transfers exactly its quota before another build, without issuing drain");
+    }
+    check(false, "reset completes within sixteen independent retirement retraces");
 }
 void stop_restart_and_drain() {
     Consumer sink; sink.limit = 1024;
@@ -738,7 +845,7 @@ void live_priority_steal_retirement() {
 }
 }
 int main() {
-    readiness_and_failure(); partial_output_and_clock(); stop_restart_and_drain();
+    readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
     local_bootstrap_and_first_update(false); local_bootstrap_and_first_update(true);
     reordered_sfx_descriptor_reuse();
     absent_sound_and_idle_aging(); unbound_controls_preserve_pending_sound();

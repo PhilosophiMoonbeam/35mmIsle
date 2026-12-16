@@ -4,6 +4,9 @@
 Start `painter [--no-pid]` or `peer [--fake-pid PID]` with the seat's DISPLAY
 and XAUTHORITY. The peer has no window unless given the spoofed PID hint.
 After an XSync barrier the client emits READY <decimal XID> (0 for no window).
+`painter --semantic-choice` repaints its current palette about every 50 ms and
+switches from the first to the second only on a real lowercase `a` key press.
+This mode accepts only READ commands and exits on EOF.
 
 Send one newline-terminated ASCII command at a time (128 bytes max):
   REPAINT / CHANGE              redraw the current / switch to the other pattern
@@ -29,7 +32,10 @@ import ctypes as C
 import os
 import re
 import sys
+import time
+from collections import deque
 from contextlib import closing
+from select import select
 
 
 _WIDTH, _HEIGHT = 640, 480
@@ -51,6 +57,9 @@ _SHAPE_SET = 0
 _UNSORTED = 0
 _XK_ESCAPE = 0xFF1B
 _MAX_LINE = 128
+_MAPPING_NOTIFY = 34
+_SEMANTIC_EVENT_LIMIT = 64
+_SEMANTIC_REPAINT_INTERVAL = 0.05
 
 _DPY = C.c_void_p
 _XID = C.c_ulong
@@ -108,6 +117,13 @@ class _KeyEvent(C.Structure):
     ]
 
 
+class _MappingEvent(C.Structure):
+    _fields_ = _EVENT_HEADER + [
+        ("window", _XID), ("request", C.c_int), ("first_keycode", C.c_int),
+        ("count", C.c_int),
+    ]
+
+
 class _DamageEvent(C.Structure):
     _fields_ = _EVENT_HEADER + [
         ("drawable", _XID), ("damage", _XID), ("level", C.c_int), ("more", C.c_int),
@@ -118,7 +134,7 @@ class _DamageEvent(C.Structure):
 class _Event(C.Union):
     _fields_ = [
         ("type", C.c_int), ("key", _KeyEvent), ("damage", _DamageEvent),
-        ("pad", C.c_long * 24),
+        ("mapping", _MappingEvent), ("pad", C.c_long * 24),
     ]
 
 
@@ -147,6 +163,7 @@ def _xlib():
     return _load("libX11.so.6", (
         ("XOpenDisplay", _DPY, C.c_char_p),
         ("XCloseDisplay", i, _DPY),
+        ("XConnectionNumber", i, _DPY),
         ("XSetErrorHandler", _ERROR_HANDLER, _ERROR_HANDLER),
         ("XSetIOErrorHandler", _IO_ERROR_HANDLER, _IO_ERROR_HANDLER),
         ("XDefaultScreen", i, _DPY),
@@ -180,6 +197,8 @@ def _xlib():
         ("XSendEvent", i, _DPY, _XID, i, l, C.POINTER(_Event)),
         ("XPending", i, _DPY),
         ("XNextEvent", i, _DPY, C.POINTER(_Event)),
+        ("XLookupString", i, C.POINTER(_KeyEvent), C.POINTER(C.c_char), i, C.POINTER(ul), p),
+        ("XRefreshKeyboardMapping", i, C.POINTER(_MappingEvent)),
         ("XGetKeyboardControl", i, _DPY, C.POINTER(_KeyboardState)),
         ("XKeysymToKeycode", C.c_ubyte, _DPY, ul),
         ("XGetKeyboardMapping", C.POINTER(ul), _DPY, u, i, C.POINTER(i)),
@@ -494,6 +513,8 @@ def _decimal(raw, limit):
 def _arguments(args):
     if args == ["painter"]:
         return "painter", os.getpid()
+    if args == ["painter", "--semantic-choice"]:
+        return "semantic-choice", os.getpid()
     if args == ["painter", "--private-truecolor"]:
         return "private-truecolor", os.getpid()
     if args == ["painter", "--directcolor"]:
@@ -525,6 +546,64 @@ def _serve(window, painter):
         print(painter.command(parts), flush=True)
 
 
+def _serve_semantic(painter):
+    x, dpy = painter.x, painter.dpy
+    stdin = sys.stdin.fileno()
+    readers = (stdin, x.XConnectionNumber(dpy))
+    records = deque()
+    command = b""
+    event = _Event()
+    text = C.create_string_buffer(1)
+    repaint_at = time.monotonic() + _SEMANTIC_REPAINT_INTERVAL
+    print(f"READY {painter.window}", flush=True)
+    while True:
+        # Xlib can have queued events even when its socket is not readable.
+        pending = x.XPending(dpy)
+        timeout = 0 if pending else max(0, repaint_at - time.monotonic())
+        readable, _, _ = select(readers, (), (), timeout)
+        for _ in range(min(pending or x.XPending(dpy), _SEMANTIC_EVENT_LIMIT)):
+            x.XNextEvent(dpy, C.byref(event))
+            if event.type == _MAPPING_NOTIFY and not event.mapping.send_event:
+                x.XRefreshKeyboardMapping(C.byref(event.mapping))
+            if event.type not in (_KEY_PRESS, _KEY_RELEASE):
+                continue
+            if event.key.send_event or event.key.window != painter.window:
+                continue
+            if len(records) == _SEMANTIC_EVENT_LIMIT:
+                raise _Failure("EVENT_LIMIT")
+            pressed = event.type == _KEY_PRESS
+            sign = "+" if pressed else "-"
+            records.append(f"KEY {sign}{event.key.keycode}")
+            if (pressed and painter.pattern == 0
+                    and x.XLookupString(C.byref(event.key), text, len(text), None, None) == 1
+                    and text[0] == b"a"):
+                painter.pattern = 1
+                repaint_at = 0
+
+        now = time.monotonic()
+        if now >= repaint_at:
+            painter.paint()
+            painter.connection.sync()
+            repaint_at = now + _SEMANTIC_REPAINT_INTERVAL
+
+        if stdin not in readable:
+            continue
+        # Avoid buffered readline: a partial pipe record must not stall drawing.
+        chunk = os.read(stdin, _MAX_LINE - len(command))
+        if not chunk:
+            if command:
+                raise _Failure("COMMAND")
+            return False
+        command += chunk
+        while b"\n" in command:
+            line, _, command = command.partition(b"\n")
+            if not line.isascii() or line.split() != [b"READ"]:
+                raise _Failure("COMMAND")
+            print(records.popleft() if records else "EMPTY", flush=True)
+        if len(command) == _MAX_LINE:
+            raise _Failure("COMMAND")
+
+
 def main():
     try:
         mode, pid = _arguments(sys.argv[1:])
@@ -533,10 +612,13 @@ def main():
             extra = painter._open_peer() if mode == "double" and painter is not None else None
             try:
                 connection.sync()
-                closed_on_request = _serve(
-                    painter.window if painter is not None else 0,
-                    painter if mode != "peer" else None,
-                )
+                if mode == "semantic-choice":
+                    closed_on_request = _serve_semantic(painter)
+                else:
+                    closed_on_request = _serve(
+                        painter.window if painter is not None else 0,
+                        painter if mode != "peer" else None,
+                    )
             finally:
                 if extra is not None and painter is not None:
                     painter._close_peer(extra)

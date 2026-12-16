@@ -26,7 +26,7 @@ class WatchdogError(RuntimeError):
 
 
 _CONTROL_FD = "REPLAY_STOP_WATCHDOG_FD"
-_CALL, _CLEANUP, _DONE, _ENDPOINT = range(1, 5)
+_CALL, _CLEANUP, _DONE, _ENDPOINT, _FAULT = range(1, 6)
 _FRAME = struct.Struct("=BQQQQQ")  # One atomic local packet, including endpoint records.
 _SECOND = 10**9
 _WALL = 0x40000000  # Linux wait for all children, including clone children.
@@ -49,22 +49,38 @@ def _send(kind, *fields):
 
 
 @contextmanager
-def guarded_call(cleanup: bool = False):
+def guarded_call(cleanup: bool = False, *, deadline: float | None = None, fail_closed: bool = False):
     """Bound one synchronous worker operation; nested calls keep the outer limit.
 
-    This reports scope exit, not operation success. Use a single calling thread
+    Scope exit is not success. Use fail_closed for an unresolved physical
+    lease: exceptional exit requests immediate retirement. Use one calling thread
     for seat operations; overlapping scopes from different threads are invalid.
     """
     if getattr(_active, "scope", False):
         yield
         return
-    _send(_CLEANUP if cleanup else _CALL, time.monotonic_ns())
+    start = time.monotonic_ns()
+    end = start + (8 if cleanup else 3) * _SECOND
+    if deadline is not None:
+        if not math.isfinite(deadline):
+            raise WatchdogError("invalid guarded call deadline")
+        end = min(end, int(deadline * _SECOND))
+    if end <= start:
+        raise TimeoutError("replay-stop guarded call deadline already expired")
+    _send(_CLEANUP if cleanup else _CALL, start, end)
     _active.scope = True
     try:
         yield
+    except BaseException:
+        _send(_FAULT if fail_closed else _DONE, time.monotonic_ns())
+        raise
+    else:
+        finished = time.monotonic_ns()
+        _send(_DONE, finished)
+        if finished >= end:
+            raise WatchdogError("replay-stop guarded call timeout")
     finally:
         _active.scope = False
-        _send(_DONE, time.monotonic_ns())
 
 
 def _process_identity(pid):
@@ -335,14 +351,18 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                                 raise WatchdogError("could not retire previous replay-stop endpoint") from obsolete_error
                             if os.write(reader, b"\x01") != 1:
                                 raise WatchdogError("could not acknowledge replay-stop endpoint pin")
-                        elif any(rest) or not 0 < first <= time.monotonic_ns():
+                        elif any(rest[1:]) or not 0 < first <= time.monotonic_ns():
                             raise WatchdogError("invalid replay-stop control record")
                         elif kind in (_CALL, _CLEANUP) and not expires:
                             start = first
-                            expires = start + (8 if kind == _CLEANUP else 3) * _SECOND
-                        elif kind == _DONE and expires and first >= start:
+                            expires = rest[0]
+                            if not start < expires <= start + (8 if kind == _CLEANUP else 3) * _SECOND:
+                                raise WatchdogError("invalid replay-stop guarded call deadline")
+                        elif kind in (_DONE, _FAULT) and not rest[0] and expires and first >= start:
                             if first >= expires:
                                 raise WatchdogError("replay-stop guarded call timeout")
+                            if kind == _FAULT:
+                                raise WatchdogError("replay-stop guarded call failed closed")
                             expires = 0
                         else:
                             raise WatchdogError("invalid replay-stop control sequence")
@@ -356,10 +376,15 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                     break
                 if pidfd in ready and reader not in ready:
                     raise WatchdogError("replay-stop control channel remained open after worker exit")
-                if time.monotonic_ns() >= (min(deadline, expires) if expires else deadline):
-                    if expires and expires <= deadline:
-                        raise WatchdogError("replay-stop guarded call timeout")
+                now = time.monotonic_ns()
+                if now >= deadline:
                     raise WatchdogError("replay-stop worker timeout")
+                if expires and now >= expires:
+                    # A timely DONE may already follow the packet just read.
+                    # One empty poll at expiry still fails without waiting.
+                    if reader in ready and not eof:
+                        continue
+                    raise WatchdogError("replay-stop guarded call timeout")
         finally:
             registration_reserve.close()
             retirement_reserve.close()

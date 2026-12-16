@@ -7,6 +7,8 @@ and retire the seat if neutralization cannot be verified. Use the operator
 inside the observer's own context so it can clean up before the observer exits.
 """
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from contextlib import contextmanager
 import hashlib
@@ -263,13 +265,13 @@ class Operator:
             self._arm()
             return self._collect(timeout)
 
-    def keydown(self, command_id: int, capture_id: int, key: str):
-        self._transition(command_id, capture_id, key, down=True)
+    def keydown(self, command_id: int, capture_id: int, key: str, *, deadline: float | None = None):
+        self._transition(command_id, capture_id, key, down=True, deadline=deadline)
 
     def keyup(self, command_id: int, key: str):
-        self._transition(command_id, None, key, down=False)
+        self._transition(command_id, None, key, down=False, deadline=None)
 
-    def _transition(self, command_id, capture_id, key, *, down):
+    def _transition(self, command_id, capture_id, key, *, down, deadline):
         event = 'keydown' if down else 'keyup'
         fields = {}
         if type(command_id) is int and 1 <= command_id <= _MAX_IDS:
@@ -308,7 +310,7 @@ class Operator:
                 raise _Refused('idle expired before input; no transition attempted')
             self._next_command += 1
             self._uncertain = pending
-            self._observer.transition(code, down, self._held)
+            self._observer.transition(code, down, self._held, deadline=deadline)
             self._held = self._held | pending if down else self._held - pending
             self._uncertain = frozenset()
             self._record('observed', action=event, keycode=code, **fields)

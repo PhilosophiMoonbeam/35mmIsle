@@ -796,7 +796,8 @@ class Observer:
             return code
 
     @_supervised()
-    def transition(self, keycode: int, down: bool, expected_held: frozenset[int]) -> None:
+    def transition(self, keycode: int, down: bool, expected_held: frozenset[int],
+                   *, deadline: float | None = None) -> None:
         """Apply a caller-gated key transition against the complete prior keymap."""
         with self._grab():
             self._verify()
@@ -805,6 +806,8 @@ class Observer:
             if self._owned != expected_held or self._read_keys() != expected_held:
                 self._invalidate("X11 keymap differs from the expected held keys")
             after = expected_held | {keycode} if down else expected_held - {keycode}
+            if deadline is not None and time.monotonic() >= deadline:
+                self._invalidate("XTEST transition deadline expired before input")
             self._owned.add(keycode)  # Keep uncertain commands owned until verified.
             self._mapping_serial = self._x.XNextRequest(self._dpy)
             try:

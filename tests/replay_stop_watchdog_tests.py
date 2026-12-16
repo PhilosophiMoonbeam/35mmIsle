@@ -54,10 +54,24 @@ def _worker(mode, work):
         time.sleep(0.25)
         receipt.write_text(f"{os.getpid()} natural exit\n", encoding="ascii")
         return 0
-    if mode == "stall":
+    if mode == "fault":
         child = _fork_ready_child(work / "release")
         started = time.monotonic()
-        with guarded_call(cleanup=False):
+        try:
+            with guarded_call(fail_closed=True):
+                receipt.write_text(
+                    f"{os.getpid()} {child} {os.getpgrp()} {started}\n", encoding="ascii"
+                )
+                raise RuntimeError("physical release could not be verified")
+        except RuntimeError:
+            # The scope's failure record, not worker exit, must retire this tree.
+            time.sleep(STALL)
+        return 0
+    if mode in {"stall", "short"}:
+        child = _fork_ready_child(work / "release")
+        started = time.monotonic()
+        deadline = started + 0.4 if mode == "short" else None
+        with guarded_call(deadline=deadline):
             receipt.write_text(
                 f"{os.getpid()} {child} {os.getpgrp()} {started}\n", encoding="ascii"
             )
@@ -91,25 +105,34 @@ class ReplayStopWatchdogTests(unittest.TestCase):
             self.assertEqual(outcome, "natural exit\n")
             self.assert_reaped(int(pid))
 
-    def test_call_deadline_fails_and_reaps_prearmed_descendant(self):
+    def assert_stall_ends(self, mode, minimum, maximum, reason="timeout"):
         with tempfile.TemporaryDirectory(prefix="replay-watchdog-") as temp:
             work = Path(temp)
             release = work / "release"
             os.mkfifo(release, 0o600)
             release_fd = os.open(release, os.O_RDWR | os.O_CLOEXEC)
             try:
-                with self.assertRaisesRegex(WatchdogError, "guarded call timeout"):
-                    self.run_worker("stall", work)
+                with self.assertRaisesRegex(WatchdogError, "guarded call " + reason):
+                    self.run_worker(mode, work)
                 stopped = time.monotonic()
                 worker, child, group, started = (work / "receipt").read_text(encoding="ascii").split()
                 elapsed = stopped - float(started)
-                self.assertGreaterEqual(elapsed, 2.5, "the watchdog fired before the three-second bound")
-                self.assertLess(elapsed, STALL, "the watchdog did not interrupt the actual stall")
+                self.assertGreaterEqual(elapsed, minimum, "the watchdog fired before the absolute bound")
+                self.assertLess(elapsed, maximum, "the watchdog did not interrupt the actual stall in time")
                 self.assertEqual(int(group), os.getpgrp())
                 self.assert_reaped(int(worker))
                 self.assert_reaped(int(child))
             finally:
                 os.close(release_fd)
+
+    def test_call_deadline_fails_and_reaps_prearmed_descendant(self):
+        self.assert_stall_ends("stall", 2.5, STALL)
+
+    def test_short_absolute_deadline_interrupts_operation_and_reaps(self):
+        self.assert_stall_ends("short", 0.35, 1.5)
+
+    def test_failed_guard_forces_retirement_without_waiting_for_worker_exit(self):
+        self.assert_stall_ends("fault", 0, 1.5, "failed closed")
 
 
 if __name__ == "__main__":

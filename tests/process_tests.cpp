@@ -314,6 +314,13 @@ int stack_overflow_child() {
         if (failures != 0 || !may_exhaust) {
             return;
         }
+        // Reserve room for SEH dispatch and the handler's termination call
+        // on this worker even after the normal stack is exhausted.
+        ULONG emergency_stack = 64 * 1024;
+        if (!SetThreadStackGuarantee(&emergency_stack)) {
+            check(false, "reserve exception handling stack on the overflow worker");
+            return;
+        }
         std::cout << std::flush;
         exhaust_worker_stack();
         check(false, "worker stack exhaustion returned without handling EXCEPTION_STACK_OVERFLOW");

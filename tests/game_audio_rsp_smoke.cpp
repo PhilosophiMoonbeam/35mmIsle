@@ -471,6 +471,9 @@ int csp_rollback(const isle::rom::Snapshot& snapshot) {
     return EXIT_SUCCESS;
 }
 
+#include "audio_rsp_finite_adpcm.hpp"
+#include "audio_rsp_wet_bus.hpp"
+
 constexpr std::uint32_t silent_variant = 0x16;
 
 struct FirstNote {
@@ -1224,11 +1227,14 @@ int main(int argc, char* argv[]) {
 #endif
     try {
         require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM "
-            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback|--csp-rollback}");
+            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback"
+            "|--csp-rollback|--finite-adpcm|--wet-bus-retirement}");
         const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
         const auto mode = std::filesystem::path(argv[2]);
         if (mode == "--service-rollback") return service_rollback(snapshot);
         if (mode == "--csp-rollback") return csp_rollback(snapshot);
+        if (mode == "--finite-adpcm") return finite_adpcm(snapshot);
+        if (mode == "--wet-bus-retirement") return wet_bus_retirement(snapshot);
         auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
         if (mode == "--all-songs") return all_songs(snapshot, hydrated.resources);
         if (mode == "--native-stall-reset") return native_stall_reset(snapshot, hydrated.resources);

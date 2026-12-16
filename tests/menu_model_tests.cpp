@@ -191,32 +191,6 @@ struct Hierarchy {
             0x1000,0x2000,{},model::PoseSource::animation,recipes,fixed,consumed},buffer);
     }
 };
-void source_null_draw_guards() {
-    for (const auto type:{RenderType::i_fogged,RenderType::j_fogged}) {
-        Hierarchy h; h.source.render_type=type;
-        for (auto& node:h.source.nodes) node.payloads.clear();
-        const bool immediate=type==RenderType::i_fogged;
-        const unsigned guarded_lane=immediate ? 0u : 1u;
-        h.source.nodes[0].payloads.push_back({{},guarded_lane,0x80003000,0});
-        h.nodes[0].material_count=1; h.materials[0]=0x4000;
-        h.source.nodes[0].materials.push_back(0);
-        h.source.nodes[2].payloads.push_back({{},immediate ? 0u : 2u,0,0x80004000});
-        require(bool(h.encode()),"NULL draw hierarchy rejected valid source node");
-        unsigned pre=0,draws=0;
-        for (unsigned lane=0;lane<4;++lane) for (std::size_t i=0;i<h.counts[lane];++i) {
-            const auto command=h.storage[lane][i];
-            require(command.w0!=0xdb060038,"NULL draw unnecessarily bound material state");
-            if (command.w0!=0xde000000) continue;
-            require(command.w1!=0,"NULL source draw became a branch into RAM zero");
-            if (command.w1==0x80003000) ++pre;
-            else { require(command.w1==0x80004000,"NULL source payload invented a draw target"); ++draws; }
-        }
-        require(pre==(immediate ? 1u : 0u) && draws==1,
-                "TypeI pre-only side effect or deferred NULL pre/draw source guard changed");
-        if (!immediate) require(h.counts[guarded_lane]==0,
-                "Deferred NULL draw flushed matrices/materials/pop into an otherwise unused lane");
-    }
-}
 void type_a_draws_only_an_enabled_root() {
     for (const auto type : {RenderType::a,RenderType::a_fogged}) {
         Hierarchy h;
@@ -614,7 +588,7 @@ struct KernelFixture {
     model::HierarchyBuffer output{{storage[0],storage[1],storage[2],storage[3]},counts,pending};
     bool native_pose = false;
     explicit KernelFixture(bool contextual = false, std::uint32_t row_flags = 0,
-                           std::uint8_t ordinary_kind = 28) {
+                           std::uint8_t ordinary_kind = 28, Model source_override = {}) {
         require(isle_arena_init(&arena,arena_bytes.data(),arena_bytes.size()) == ISLE_OK,"kernel arena initialization");
         native(isle_game_create(&arena,&game));
         for (std::size_t i = 0; i < materials.size(); ++i) {
@@ -626,6 +600,10 @@ struct KernelFixture {
         // required signed fixed-coordinate conversion; selected only by API.
         materials[2].flags = 0x20; materials[2].parameters[0] = 1.0e30f;
         for (std::size_t r = 0; r < models.size(); ++r) {
+            if (r == 0 && !source_override.nodes.empty()) {
+                models[r] = std::move(source_override);
+                continue;
+            }
             auto& source = models[r]; source.render_type = RenderType::i_fogged;
             source.matrix_kinds = {ordinary_kind,0,0};
             source.nodes.resize(r ? 1 : 3);
@@ -689,6 +667,85 @@ struct KernelFixture {
         handles[0] = acquired.handle; attach(0,resource);
     }
 };
+void source_null_draw_guards() {
+    constexpr std::uint32_t rdram_end = 0x80000000u + rdram_size;
+    constexpr std::uint32_t pre = rdram_end - 8, first_draw = 0x80005000, next_draw = 0x80005008;
+    for (const auto type : {RenderType::i_fogged, RenderType::i_no_fog,
+                           RenderType::d_fogged, RenderType::j_fogged}) {
+        const bool immediate = type == RenderType::i_fogged || type == RenderType::i_no_fog;
+        const bool has_pre = type == RenderType::i_fogged || type == RenderType::j_fogged;
+        const unsigned draw_lane = immediate ? 0u : 2u;
+        Model source{};
+        source.render_type = type;
+        source.matrix_kinds = {28,0,0};
+        source.nodes.resize(3);
+        for (std::size_t n = 0; n < source.nodes.size(); ++n) {
+            source.nodes[n].parent = n ? 0 : no_index;
+            source.nodes[n].scale = {1,1,1};
+        }
+        source.nodes[0].materials.push_back(0);
+        source.nodes[0].payloads.push_back({{},immediate ? 0u : 1u,has_pre ? pre : 0u,0});
+        source.nodes[1].payloads.push_back({{},draw_lane,0,first_draw});
+        source.nodes[2].payloads.push_back({{},draw_lane,0,next_draw});
+        KernelFixture f(false,0,28,std::move(source));
+        const auto bindings = f.bindings();
+        require(bool(f.kernel->stage(bindings)) && bool(f.kernel->encode(0,{one(),{}},f.output)),
+                "BorrowedKernel rejected a valid source NULL draw");
+
+        const std::array expected{pre,first_draw,next_draw};
+        const bool emit_pre = immediate && has_pre;
+        std::size_t next = emit_pre ? 0 : 1;
+        for (unsigned lane = 0; lane < f.storage.size(); ++lane) {
+            if (lane != draw_lane)
+                require(f.counts[lane] == 0,"NULL draw published commands to an unused lane");
+            for (const auto command : std::span(f.storage[lane]).first(f.counts[lane])) {
+                require(command.w0 != 0xdb060038,"NULL draw unnecessarily bound material state");
+                if (command.w0 == 0xde000000)
+                    require(next < expected.size() && command.w1 == expected[next++],
+                            "NULL draw changed the source branch order or target");
+            }
+        }
+        require(next == expected.size(),"NULL draw suppressed an I pre-list or a drawable sibling");
+        if (emit_pre)
+            require(f.storage[0][0].w0 == 0xde000000 && f.storage[0][0].w1 == pre,
+                    "I pre-only list did not run before matrix preparation");
+
+        Model malformed = f.models[0];
+        const auto rejected = [&] {
+            try {
+                model::BorrowedKernel invalid(f.game,std::span(&malformed,1),f.materials,f.plans,{0x3000,128});
+            } catch (const std::invalid_argument&) { return true; }
+            return false;
+        };
+        auto& payload = malformed.nodes[0].payloads[0];
+        payload.draw_list = rdram_end;
+        require(rejected(),"Out-of-RAM non-NULL draw pointer was admitted as a nullable row");
+        payload.draw_list = first_draw + 4;
+        require(rejected(),"Unaligned in-range draw pointer was admitted");
+        payload.draw_list = 0;
+        if (type == RenderType::i_fogged) {
+            payload.pre_list = rdram_end - 4;
+            require(rejected(),"TypeI pre-only row admitted a truncated RDRAM-tail command");
+        } else if (type == RenderType::j_fogged) {
+            payload.pre_list = 0x7fffffffu;
+            require(rejected(),"Invalid pre-list pointer was admitted on a guarded J row");
+            payload.pre_list = pre;
+            payload.display_list_id = 4;
+            require(rejected(),"NULL deferred draw bypassed lane validation");
+        } else if (type == RenderType::d_fogged) {
+            payload.pre_list = pre;
+            require(rejected(),"NULL TypeD draw admitted a pre-list not present in the D recipe");
+        } else if (type == RenderType::i_no_fog) {
+            payload.display_list_id = 1;
+            require(rejected(),"NULL TypeI draw admitted a lane other than zero");
+            payload.display_list_id = 0;
+            for (const auto direct : {RenderType::a, RenderType::a_fogged, RenderType::b, RenderType::b_fogged}) {
+                malformed.render_type = direct;
+                require(rejected(),"Direct A/B draw admitted a nullable payload row");
+            }
+        }
+    }
+}
 IsleGameModelTransform native_transform(const animation::Transform& t) {
     return {{t.position.x,t.position.y,t.position.z},{t.rotation.x,t.rotation.y,t.rotation.z},
         {t.scale.x,t.scale.y,t.scale.z}};

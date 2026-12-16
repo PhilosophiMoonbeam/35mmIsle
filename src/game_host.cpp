@@ -8,6 +8,7 @@
 #include <windows.h>
 #endif
 #include "game_host.hpp"
+#include "gpu_gl.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -147,6 +148,8 @@ struct Host::Impl {
     std::shared_ptr<LUS::ControlDeck> deck;
     std::shared_ptr<LUS::UltraBridge> bridge;
     GlFinish finish_gpu = nullptr;
+    SDL_GLContext observed_context = nullptr;
+    std::optional<gpu::GlReceipt> renderer;
     std::array<std::array<OSContPad, game_input::port_count>, 2> pads{};
     std::uint8_t controller_bits = 0;
     std::uint32_t present_width = width, present_height = height;
@@ -323,6 +326,10 @@ struct Host::Impl {
         watching_events = true;
         finish_gpu = reinterpret_cast<GlFinish>(SDL_GL_GetProcAddress("glFinish"));
         require(finish_gpu != nullptr, "OpenGL completion barrier is unavailable");
+        if (options.observe_renderer && SDL_GL_GetCurrentWindow() == native_window) {
+            observed_context = SDL_GL_GetCurrentContext();
+            if (observed_context) renderer.emplace(gpu::observe_current_gl());
+        }
         interpreter->SetNativeDimensions(float(width), float(height));
         config_ready = true;
         if (!output.open({static_cast<int>(game_audio::source_rate), options.max_queued_audio_frames,
@@ -471,6 +478,11 @@ game_audio::Output Host::audio_output() noexcept {
     return {&impl_->output, Impl::inspect_output, Impl::submit_output, Impl::finish_output, Impl::poll_output};
 }
 const Output::Info& Host::audio_info() const noexcept { return impl_->output.info(); }
+const gpu::GlReceipt* Host::observed_renderer() const noexcept {
+    return !impl_->stopped && impl_->renderer &&
+           SDL_GL_GetCurrentContext() == impl_->observed_context &&
+           SDL_GL_GetCurrentWindow() == impl_->native_window ? &*impl_->renderer : nullptr;
+}
 bool Host::pump_events() noexcept {
     if (impl_->stopped || impl_->error != Error::none) return false;
     try { impl_->window->HandleEvents(); return impl_->window->IsRunning(); }

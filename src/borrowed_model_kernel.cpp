@@ -489,6 +489,11 @@ struct BorrowedKernel::Impl {
         require(game && !plans.empty());
         require(p.offset % 64 == 0 && p.size % 64 == 0 && p.offset <= rdram_size &&
             p.size <= rdram_size-p.offset,Error::extent);
+        const auto valid_list_address = [](std::uint32_t address) {
+            constexpr std::uint32_t command_bytes = 8;
+            return address >= 0x80000000u && address % command_bytes == 0 &&
+                address-0x80000000u <= rdram_size-command_bytes;
+        };
         resources.resize(models.size());
         for (std::size_t r = 0; r < models.size(); ++r) {
             const auto& source = models[r];
@@ -509,10 +514,30 @@ struct BorrowedKernel::Impl {
                 resources[r].contextual |= recipe.operations[0] == 54 ||
                     (recipe.count == 2 && recipe.operations[1] == 48);
                 for (auto material : node.materials) require(material < materials.size());
-                for (const auto& payload : node.payloads)
-                    require(payload.display_list_id < 4 && payload.draw_list >= 0x80000000u &&
-                        payload.draw_list-0x80000000u < rdram_size && (!payload.pre_list ||
-                        (payload.pre_list >= 0x80000000u && payload.pre_list-0x80000000u < rdram_size)));
+                for (const auto& payload : node.payloads) {
+                    require(payload.display_list_id < 4 &&
+                        (!payload.pre_list || valid_list_address(payload.pre_list)));
+                    if (payload.draw_list) {
+                        require(valid_list_address(payload.draw_list));
+                    } else {
+                        // GAME render.c 1282–1296, 1655–1681, 1730–1753:
+                        // I can run its lane-zero pre-list alone; D has no pre-list,
+                        // and J skips even its pre-list when its draw is NULL.
+                        switch (source.render_type) {
+                        case RenderType::i_fogged:
+                        case RenderType::i_no_fog:
+                            require(payload.display_list_id == 0);
+                            break;
+                        case RenderType::d_fogged:
+                            require(!payload.pre_list);
+                            break;
+                        case RenderType::j_fogged:
+                            break;
+                        default:
+                            require(false);
+                        }
+                    }
+                }
             }
         }
         slots.reserve(plans.size());

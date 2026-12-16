@@ -6,6 +6,7 @@ Prebuilt preview Runtime archives do not require development SDKs or build tools
 
 - [Prebuilt Runtime](#prebuilt-runtime)
 - [Native application](#native-application)
+- [Graphics devices (current source)](#graphics-devices-current-source)
 - [Window and fullscreen controls](#window-and-fullscreen-controls)
 - [Opt-in diagnostic labels](#opt-in-diagnostic-labels)
 - [Terminal evidence](#terminal-evidence)
@@ -41,8 +42,10 @@ Replace the ROM path. Existing default application data is reused; select a
 different data root with `--data-directory` only when intended. No configuration
 or JSON editing is needed. `--diagnostics` is optional and does not automate play.
 See [controls](#native-application) and [diagnostic reporting](#opt-in-diagnostic-labels).
-The [window and fullscreen controls](#window-and-fullscreen-controls) below
-are newer than these unchanged preview 9 archives and require a current source build.
+The [GPU selection and renderer reporting](#graphics-devices-current-source)
+and [window and fullscreen controls](#window-and-fullscreen-controls) below
+are newer than these unchanged preview 9 archives. Use a current source build
+or a Runtime packaged from that source for those features.
 
 The LUS frontend needs working OpenGL support; canonical game rendering needs
 a Vulkan loader and compatible device/driver. Linux also requires compatible
@@ -96,6 +99,75 @@ Earlier downloaded Linux products exercised these bindings through ordinary SDL 
 the window title; it does not connect a printer or request application exit.
 
 Current candidate-specific execution evidence is in [Runtime status](STATUS.md#runtime-status) and [ADMISSION](development/ADMISSION.md); earlier campaign, numerical, photo and menu proofs do not transfer automatically to a changed executable. Preview 9 pins `b701ece`, passes all ten native hosted jobs and preserves preview 8's original assets with a public defect notice. Its production RSP backend remains source-backed LLVM 21.1.8 and the selected MIT parallel-rsp helpers. Ordinary push/PR CI never publishes; explicit manual dispatch retains checked candidates for exact-byte inspection and smoke before separate final publication. See [BUILDING](BUILDING.md#preview8-candidate-retention). The maintainer's clean-room Snap distribution basis is recorded in [LICENSING](planning/LICENSING.md#preview8-maintainer-disposition); actual third-party notices still apply. No ROM, extracted assets, private profiles/captures or SDK is bundled. Hosted MSVC `/MT` packaging is not Windows 11 gameplay, hardware, full-campaign or fidelity qualification.
+
+### Graphics devices (current source)
+
+Canonical Vulkan renders the game; SDL3/LUS OpenGL presents it in the window.
+They can use different devices. Add `--diagnostics` and check the Vulkan
+device/driver and the actual OpenGL renderer in `last-diagnostic.txt` after
+normal close. An unknown or ambiguous comparison does not establish that the
+devices match. A selection or offload hint is not proof of a rendered frame.
+
+#### Linux
+
+The packaged SDL3 build uses X11, including through XWayland when it provides
+a usable X11/OpenGL session; it does not include a native Wayland backend.
+Start directly from a local graphical session. The same launch policy applies
+to the source executable built against that SDL setup and to the relocatable
+Runtime. For an archive made from current source, extract the whole package
+and run the installed binary, not a copy of `bin/35mmisle` on its own:
+
+```sh
+# From the source tree after building the application
+build/native-game/35mmisle "/path/to/Pokemon Snap.z64" --diagnostics
+
+# From the extracted Runtime directory
+./bin/35mmisle "/path/to/Pokemon Snap.z64" --diagnostics
+```
+
+On a cooperating Mesa stack, an ordinary launch can request a compatible
+discrete GPU with an unambiguous PCI address for both renderers. This is a
+per-process preference, not a change to the desktop's power settings or
+display/scanout device. The application leaves inherited Mesa, NVIDIA,
+software, loader and explicit display-backend choices in place. To keep an
+intentional Mesa choice, specify it for this launch; replace the sample PCI
+address with the one for the GPU you intend to use (including a low-power GPU):
+
+```sh
+DRI_PRIME=pci-0000_02_00_0 ./bin/35mmisle "/path/to/Pokemon Snap.z64" --diagnostics
+```
+
+Use `DRI_PRIME=0` to skip the automatic preference and keep Mesa's default
+presentation choice, with Vulkan following compatible loader order unless
+explicitly overridden. Neither plain [Mesa `DRI_PRIME`](https://docs.mesa3d.org/envvars.html#envvar-DRI_PRIME)
+form hides the other Vulkan devices. Missing or ambiguous support leaves
+presentation to the session and driver. Ordinary Vulkan selection can
+use another compatible adapter, including a software device if available;
+without a compatible Vulkan device it fails. Without a usable graphical
+session and OpenGL context, the application fails to open a window even if
+Vulkan works. No Linux offload or physical GPU result is guaranteed by this
+launch policy.
+
+#### Exact Vulkan override
+
+Use `--vulkan-device DEVICE_UUID[:DRIVER_UUID]` to require exactly one visible,
+compatible Vulkan device. Use your local Vulkan inventory to obtain the UUIDs:
+each is 32 hexadecimal digits, not all zeros, without hyphens. For example:
+
+```sh
+# Set DEVICE_UUID to the exact ID from your own machine.
+./bin/35mmisle "/path/to/Pokemon Snap.z64" --vulkan-device "$DEVICE_UUID" --diagnostics
+```
+
+A missing, ambiguous or incompatible pin fails rather than selecting another
+device. `--cpu-renderer` instead requires a compatible Vulkan CPU device and
+cannot be combined with `--vulkan-device`. Both override the inherited
+`GRANITE_VULKAN_DEVICE_INDEX` and leave OpenGL selection separate; neither
+forces OpenGL to render on that Vulkan device.
+
+For Windows, see [Windows GPU preference](BUILDING.md#windows-gpu-preference)
+for the per-app High performance and Power saving settings for the executable
+you launch. Check the two renderer identities separately there as well.
 
 ### Window and fullscreen controls
 

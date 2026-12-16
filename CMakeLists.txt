@@ -108,6 +108,10 @@ target_compile_options(isle-native PRIVATE
 add_library(isle-host-clock STATIC src/host_clock.cpp src/host_clock.hpp)
 isle_target_options(isle-host-clock)
 
+add_library(isle-gpu-policy STATIC src/gpu_policy.cpp src/gpu_policy.hpp)
+target_include_directories(isle-gpu-policy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+isle_target_options(isle-gpu-policy)
+
 add_library(isle-snap-station STATIC src/snap_station.cpp src/snap_station.hpp)
 target_include_directories(isle-snap-station PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 isle_target_options(isle-snap-station)
@@ -331,11 +335,15 @@ isle_target_options(35mmisle-rom)
 
 if(ISLE_BUILD_HOST_PROBE)
     include(cmake/Libultraship.cmake)
+    add_library(isle-gpu-gl STATIC src/gpu_gl.cpp src/gpu_gl.hpp)
+    target_link_libraries(isle-gpu-gl PUBLIC isle-gpu-policy PRIVATE SDL3::SDL3)
+    isle_target_options(isle-gpu-gl)
+
     add_executable(35mmisle-host-probe src/host_probe.cpp)
     target_compile_definitions(35mmisle-host-probe PRIVATE F3DEX_GBI_2
         CVAR_ENABLE_MULTI_VIEWPORTS="${CVAR_ENABLE_MULTI_VIEWPORTS}"
         ISLE_HOST_RENDERER_RESOURCES="${ISLE_HOST_RENDERER_RESOURCES}")
-    target_link_libraries(35mmisle-host-probe PRIVATE libultraship Threads::Threads isle-host-clock)
+    target_link_libraries(35mmisle-host-probe PRIVATE libultraship Threads::Threads isle-host-clock isle-gpu-gl)
     isle_target_options(35mmisle-host-probe)
 endif()
 
@@ -705,6 +713,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
 endif()
 
 if(BUILD_TESTING)
+    add_executable(gpu-selection-tests tests/gpu_selection_tests.cpp)
+    target_link_libraries(gpu-selection-tests PRIVATE isle-gpu-policy Threads::Threads)
+    isle_target_options(gpu-selection-tests)
+    add_test(NAME gpu-selection-tests COMMAND gpu-selection-tests)
+    add_test(NAME gpu-selection-lazy-launch-tests COMMAND gpu-selection-tests --lazy-launch)
+    set_tests_properties(gpu-selection-tests gpu-selection-lazy-launch-tests
+        PROPERTIES LABELS "synthetic" TIMEOUT 60)
+
     add_executable(native-tests tests/native_tests.c)
     target_link_libraries(native-tests PRIVATE isle-native)
     isle_target_options(native-tests)
@@ -1145,9 +1161,14 @@ endif()
 if(ISLE_BUILD_RDP_PROBE OR TARGET isle-actor-owner)
     include(cmake/ParallelRdp.cmake)
 endif()
+if(TARGET isle_parallel_rdp)
+    add_library(isle-gpu-vulkan STATIC src/gpu_vulkan.cpp src/gpu_vulkan.hpp)
+    target_link_libraries(isle-gpu-vulkan PUBLIC isle-gpu-policy PRIVATE isle_parallel_rdp)
+    isle_target_options(isle-gpu-vulkan)
+endif()
 if(ISLE_BUILD_RDP_PROBE)
     add_executable(35mmisle-rdp-probe src/rdp_probe.cpp src/rdp_fixture.cpp src/rdp_fixture.hpp)
-    target_link_libraries(35mmisle-rdp-probe PRIVATE isle_parallel_rdp isle-photo-feedback)
+    target_link_libraries(35mmisle-rdp-probe PRIVATE isle_parallel_rdp isle-gpu-vulkan isle-photo-feedback)
     isle_target_options(35mmisle-rdp-probe)
     if(MINGW)
         target_link_options(35mmisle-rdp-probe PRIVATE -municode)
@@ -1179,8 +1200,8 @@ if(ISLE_BUILD_RSP_PROBE OR ISLE_BUILD_AUDIO_PROBE OR TARGET isle-actor-owner)
         endif()
         if(TARGET isle_parallel_rdp)
             add_library(isle-canonical-executor STATIC src/rsp_render.cpp src/rsp_render.hpp)
-            target_link_libraries(isle-canonical-executor PUBLIC isle-rsp isle-rsp-packets
-                PRIVATE isle_parallel_rdp Threads::Threads)
+            target_link_libraries(isle-canonical-executor PUBLIC isle-rsp isle-rsp-packets isle-gpu-policy
+                PRIVATE isle_parallel_rdp isle-gpu-vulkan Threads::Threads)
             isle_target_options(isle-canonical-executor)
             if(TARGET isle-pidgey-producer)
                 add_library(isle-pidgey-feedback STATIC src/pidgey_feedback.cpp src/pidgey_feedback.hpp)
@@ -1234,6 +1255,12 @@ if(TARGET isle-canonical-executor)
     add_executable(canonical-gpu-failure-smoke EXCLUDE_FROM_ALL tests/canonical_gpu_failure_smoke.cpp)
     target_link_libraries(canonical-gpu-failure-smoke PRIVATE isle-canonical-executor Threads::Threads)
     isle_target_options(canonical-gpu-failure-smoke)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        target_compile_definitions(canonical-gpu-failure-smoke PRIVATE ISLE_CANONICAL_GPU_FAILURE_TEST_LINK_WRAP=1)
+        target_link_libraries(canonical-gpu-failure-smoke PRIVATE isle_parallel_rdp)
+        target_link_options(canonical-gpu-failure-smoke PRIVATE
+            "LINKER:--wrap=_ZN3RDP16CommandProcessor15enqueue_commandEjPKj")
+    endif()
 endif()
 if(TARGET isle-canonical-executor AND TARGET isle-menu-resources)
     add_executable(menu-effects-rsp-smoke tests/menu_effects_rsp_smoke.cpp)
@@ -1585,7 +1612,7 @@ if(TARGET libultraship AND TARGET isle-audio-output AND TARGET isle-rsp AND TARG
         ISLE_HOST_RENDERER_RESOURCES="${ISLE_HOST_RENDERER_RESOURCES}"
         ISLE_HOST_INSTALLED_RESOURCES="${ISLE_HOST_INSTALLED_RESOURCES}")
     target_link_libraries(isle-game-host PUBLIC isle-game-audio isle-game-input isle-audio-output isle-host-clock
-        PRIVATE libultraship isle-graphics-task isle-rsp isle-continuation Threads::Threads)
+        PRIVATE libultraship isle-gpu-gl isle-graphics-task isle-rsp isle-continuation Threads::Threads)
     isle_target_options(isle-game-host)
 endif()
 if(WIN32 AND TARGET isle-game-host)
@@ -1613,6 +1640,12 @@ if(TARGET isle-beach-lifecycle AND TARGET isle-rainbow-lifecycle AND TARGET isle
     endif()
     add_executable(35mmisle src/game_main.cpp)
     target_link_libraries(35mmisle PRIVATE isle-game-owner)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(35mmisle PRIVATE src/gpu_linux.cpp)
+        target_link_libraries(35mmisle PRIVATE isle-gpu-vulkan)
+    elseif(WIN32)
+        target_sources(35mmisle PRIVATE src/gpu_windows.cpp)
+    endif()
     # Diagnostic labels identify the configured source, not a release-acceptance claim.
     set(_isle_build_revision "unversioned")
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${PROJECT_SOURCE_DIR}"

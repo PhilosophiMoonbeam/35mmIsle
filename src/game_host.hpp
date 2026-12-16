@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <optional>
 
+namespace isle::gpu { struct GlReceipt; }
+
 namespace isle::game_host {
 inline constexpr std::uint32_t width = 320, height = 240, stride = width * 4;
 inline constexpr std::size_t rgba_bytes = stride * height;
@@ -21,6 +23,7 @@ struct Config {
     std::size_t max_queued_audio_frames = 4096;
     SDL_AudioDeviceID physical_audio_device = 0;
     std::optional<bool> startup_fullscreen = std::nullopt; // Otherwise use the saved mode.
+    bool observe_renderer = false;
 };
 struct Input {
     game_input::HostFrame ports{};
@@ -60,6 +63,8 @@ public:
     // Main-thread-only passive ImGui label. Borrowed text must survive until the
     // next call or Host shutdown. Null disables it; no input/window is created.
     void diagnostic_label(const char* text, bool failure) noexcept;
+    // Borrowed only on the Host thread, with this Host's observed context current.
+    const gpu::GlReceipt* observed_renderer() const noexcept;
     Input acquire_input() noexcept;
     // Explicit scene-cold boundary; refuses pending presentation or failed/stopped
     // ownership. Supports only 320x240 and 640x480; fences old GPU/cache borrowers.

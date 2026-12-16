@@ -490,10 +490,11 @@ void captured_score_boundary(rom::Snapshot& snapshot,const IslePlayerPhotoData& 
             else require(step.signal==photo::ReplaySignal::pending,"captured Source score invented an unrelated obligation");
         }
         const auto receipts=replay.score_executions();
+        const auto completed=frame.completed();
         require(receipts.size()==2&&receipts[0].wide&&!receipts[1].wide&&
             receipts[0].task.token!=receipts[1].task.token&&replay.result().score&&
-            !replay.gpu_busy()&&frame.quiescent()&&!frame.completed()&&!frame.submission()&&
-            !frame.presentation_submission()&&encode(captured)==original,
+            !replay.gpu_busy()&&frame.quiescent()&&!completed&&!frame.submission()&&
+            !completed.vulkan_device&&!completed.gpu_token&&!frame.presentation_submission()&&encode(captured)==original,
             "captured photograph did not reach genuine Source wide/narrow10 without display publication or input mutation");
         std::ofstream report(output/"natural-score10.tsv");
         report<<"scope\tCAPTURED-PHOTO-complete-Source-score_Render-natural10-NOT-native40-reachability\n";
@@ -712,12 +713,19 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output) {
                     ++gpu_frames;return ticket;
                 };
                 const auto poll=[&](g::Frame& frame,bool failure,g::Error expected_error=g::Error::execution) {
+                    const auto token=photo_controller->ticket(frame).submission;
                     g::Poll result;do { result=frame.poll();if(result==g::Poll::pending) std::this_thread::yield(); } while(result==g::Poll::pending);
                     require(frame.quiescent()&&!frame.busy(),"actual photo Frame did not end all GPU/mapping/readback ownership");
+                    const auto completed=frame.completed();
                     if(failure) {
-                        require(result==g::Poll::failed&&frame.error()==expected_error&&!frame.completed(),"actual GPU fault did not become an unpublished real failed Frame");
+                        require(result==g::Poll::failed&&frame.error()==expected_error&&!completed,"actual GPU fault did not become an unpublished real failed Frame");
+                        require(!completed.vulkan_device&&!completed.gpu_token,"failed photo Frame exposed GPU credit");
                         ++failed_frames;
-                    } else require(result==g::Poll::completed&&frame.error()==g::Error::none&&bool(frame.completed()),frame.message());
+                    } else {
+                        require(result==g::Poll::completed&&frame.error()==g::Error::none&&bool(completed),frame.message());
+                        require(completed.vulkan_device&&token&&completed.gpu_token==token,
+                            "completed photo Frame did not present with its actual ticket's GPU terminal");
+                    }
                 };
                 const auto make=[&](IslePlayerPhotoTicket ticket) {
                     boundary();IslePlayerPhotoFocus published{};
@@ -768,7 +776,10 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output) {
                 require(effect_pass.particles&&readbacks[0].capture.geometry==readbacks[1].capture.geometry&&
                     readbacks[0].capture.color!=readbacks[1].capture.color&&readbacks[0].capture.depth==readbacks[1].capture.depth,
                     "qualified actual FX failed paired GPU color-only proof at unchanged native World/Actor/Item pose");
-                save_image(output,secondary->completed());save(output/"photo-full.rgba16be",readbacks[1].capture.color);
+                const auto full_image=secondary->completed();
+                require(primary->completed().vulkan_device!=full_image.vulkan_device,
+                    "independent live photo executors published the same device receipt");
+                save_image(output,full_image);save(output/"photo-full.rgba16be",readbacks[1].capture.color);
                 save(output/"photo-full.depth16be",readbacks[1].capture.depth);
                 application.PokemonDetector_TakenPhotoIndex=full.context;
                 const IslePlayerPhotoContext* unpub=nullptr;native(photo->borrow(full,unpub));
@@ -866,7 +877,11 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output) {
                     retired_ticket==IslePlayerPhotoTicket{}&&application.gPhotoCount==1,
                     "retired capture admitted a stale C borrow or hid actual no-ticket published metadata");
                 application.status=ISLE_GAME_OK;
-                require(secondary->retire(),"actual queue Frame retirement failed");secondary.reset();
+                require(secondary->retire(),"actual queue Frame retirement failed");
+                const auto retired_image=secondary->completed();
+                require(!retired_image&&!retired_image.vulkan_device&&!retired_image.gpu_token,
+                    "retired photo Frame still exposed its successful GPU terminal");
+                secondary.reset();
                 readbacks[1].complete_preceding=false;
 
                 const auto successful=[&](Readback& readback) {
@@ -1145,6 +1160,9 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output) {
                         require(!secondary->begin(attempt_input,{old_context})&&secondary->quiescent()&&
                             secondary->error()==g::Error::preparation&&secondary->task_receipts().empty(),
                             "prefix lifetime fixture did not abort actual preparation before RSP submission");
+                        const auto completed=secondary->completed();
+                        require(!completed&&!completed.vulkan_device&&!completed.gpu_token,
+                            "cancelled photo preparation exposed GPU credit without a real task");
                     };
                     if(failure_case==1) {
                         auto bounded_layout=actor_layout;bounded_layout.lists.size=104;

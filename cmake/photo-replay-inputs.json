@@ -393,10 +393,10 @@
       "sha256": "81b95d841c5faf39e6585673ade32156f7a337d7453c67678eaa2d84b8656c74"
     },
     "src/scene_graphics.hpp": {
-      "sha256": "0c58e995aa4a6ea6675579a719aad258f6e438a1b42a149bf8f3ed941b678954"
+      "sha256": "7edbe8faa97cfee6b97d5d667b6792d0128a1a58b23664552274c0911f470555"
     },
     "src/scene_graphics.cpp": {
-      "sha256": "1820125d305bec230cc0671e73f4b664a74bb6964ec91b53441837a3a8598a58"
+      "sha256": "363df41afa205c83e911dcc9c236c25a0fc6f26bc94c39b1cfb5487ec946f7c8"
     },
     "src/photo_world.hpp": {
       "sha256": "3855a6553c5af94d74810a980aa9bd1e1c8fee7c01365bb6ec6840da2f1f2f18"
@@ -441,7 +441,7 @@
       "sha256": "5b486e2b2b528e893c38aabc5d4b676541c20b1d7aa7045e8323b5807eab648c"
     },
     "src/borrowed_model_kernel.cpp": {
-      "sha256": "0c87977385ce5ed309eacc84e59e8fd9888596353318dc17252ac137f3d378f4"
+      "sha256": "3beb188f5b4ab5466bc9cf63b7f36b68871b24d5670e25383640559e82e11b06"
     },
     "src/borrowed_model_producer.hpp": {
       "sha256": "8e520ef455ffdb2717fed1872f62bd38945b6071fba169d9d500b3fff8b397a5"

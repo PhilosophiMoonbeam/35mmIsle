@@ -8,6 +8,10 @@
 #include <cstdint>
 #include <memory>
 
+namespace isle::gpu {
+struct VulkanReceipt;
+}
+
 // Bounded real native model presentation, not scene boot or a recorded image.
 // Snapshot and this owner outlive all canonical work AND LUS/GL texture users.
 // Creator-thread only. The host must finish GL and invalidate these three exact
@@ -21,10 +25,12 @@ public:
     ModelPreview(ModelPreview&&) = delete;
     ModelPreview& operator=(ModelPreview&&) = delete;
 
-    void PrepareFrame(std::uint32_t frame);
+    // Returns the actual executor token only after readback and lease retirement.
+    std::uint64_t PrepareFrame(std::uint32_t frame);
     Gfx* Commands() noexcept;
     std::array<const std::uint8_t*, 3> TextureBases() const noexcept;
-    void Report() const;
+    const isle::gpu::VulkanReceipt& VulkanDevice() const noexcept;
+    void Report(std::uint32_t host_presents) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -1,5 +1,6 @@
 #include "rsp_fixture.hpp"
 #ifdef ISLE_HAS_CANONICAL_RDP
+#include "gpu_policy.hpp"
 #include "rsp_render.hpp"
 #endif
 
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -32,6 +34,7 @@ constexpr std::wstring_view rom_argument = L"--rom";
 constexpr std::wstring_view raw_argument = L"--raw-out";
 constexpr std::wstring_view render_argument = L"--render-out";
 constexpr std::wstring_view cpu_argument = L"--cpu-device";
+constexpr std::wstring_view vulkan_argument = L"--vulkan-device";
 constexpr std::wstring_view help_argument = L"--help";
 #else
 using Argument = char;
@@ -39,12 +42,16 @@ constexpr std::string_view rom_argument = "--rom";
 constexpr std::string_view raw_argument = "--raw-out";
 constexpr std::string_view render_argument = "--render-out";
 constexpr std::string_view cpu_argument = "--cpu-device";
+constexpr std::string_view vulkan_argument = "--vulkan-device";
 constexpr std::string_view help_argument = "--help";
 #endif
 
 void usage(std::ostream& output) {
     output << "35mmisle-rsp-probe --rom PRIVATE_ROM [--raw-out NEW_DIRECTORY]\n"
-              "  [--render-out NEW_DIRECTORY [--cpu-device]]\n"
+#ifdef ISLE_HAS_CANONICAL_RDP
+              "  [--render-out NEW_DIRECTORY [--cpu-device | --vulkan-device DEVICE_UUID[:DRIVER_UUID]]]\n"
+              "  Vulkan UUIDs are 32 hexadecimal digits each; selection applies only to canonical rendering.\n"
+#endif
               "35mmisle-rsp-probe --help\n"
               "Private exact-US-ROM coprocessor-only synthetic task experiment.\n"
               "Runs fractional/negative-partial matrix geometry and an in-list graphics/line/graphics switch.\n"
@@ -278,6 +285,12 @@ void write_rendered_fixture(const std::filesystem::path& directory,
 }
 #endif
 
+std::filesystem::path read_path_argument(std::basic_string_view<Argument> word, const char* error) {
+    if (word.empty() || (word.size() >= 2 && word[0] == '-' && word[1] == '-'))
+        throw std::runtime_error(error);
+    return std::filesystem::path(word);
+}
+
 int run(int argc, Argument* argv[]) {
     if (argc == 2 && std::basic_string_view<Argument>(argv[1]) == help_argument) {
         usage(std::cout);
@@ -286,19 +299,30 @@ int run(int argc, Argument* argv[]) {
     }
     std::filesystem::path rom_path, raw_directory, render_directory;
     bool cpu_device = false;
+#ifdef ISLE_HAS_CANONICAL_RDP
+    std::optional<isle::gpu::Pin> device_pin;
+#endif
     for (int index = 1; index < argc; ++index) {
         const std::basic_string_view<Argument> argument(argv[index]);
         if (argument == rom_argument && index + 1 < argc && rom_path.empty()) {
-            rom_path = argv[++index];
-            if (rom_path.empty()) throw std::runtime_error("--rom requires a native filesystem path");
+            rom_path = read_path_argument(argv[++index], "--rom requires a native path, not another flag");
         } else if (argument == raw_argument && index + 1 < argc && raw_directory.empty()) {
-            raw_directory = argv[++index];
-            if (raw_directory.empty()) throw std::runtime_error("--raw-out requires a nonempty new directory");
+            raw_directory = read_path_argument(argv[++index], "--raw-out requires a new directory, not another flag");
         } else if (argument == render_argument && index + 1 < argc && render_directory.empty()) {
-            render_directory = argv[++index];
-            if (render_directory.empty()) throw std::runtime_error("--render-out requires a nonempty new directory");
+            render_directory = read_path_argument(argv[++index], "--render-out requires a new directory, not another flag");
         } else if (argument == cpu_argument && !cpu_device) {
             cpu_device = true;
+        } else if (argument == vulkan_argument) {
+#ifdef ISLE_HAS_CANONICAL_RDP
+            if (device_pin)
+                throw std::runtime_error("--vulkan-device may only be given once");
+            if (index + 1 < argc)
+                device_pin = isle::gpu::parse_pin(std::basic_string_view<Argument>(argv[++index]));
+            if (!device_pin)
+                throw std::runtime_error("--vulkan-device requires DEVICE_UUID[:DRIVER_UUID] (32 hex digits each)");
+#else
+            throw std::runtime_error("--vulkan-device requires compiled canonical RSP/RDP execution");
+#endif
         } else {
             usage(std::cerr);
             throw std::runtime_error("unknown, repeated or incomplete private probe argument");
@@ -310,7 +334,12 @@ int run(int argc, Argument* argv[]) {
     }
     if (cpu_device && render_directory.empty())
         throw std::runtime_error("--cpu-device requires --render-out");
-#ifndef ISLE_HAS_CANONICAL_RDP
+#ifdef ISLE_HAS_CANONICAL_RDP
+    if (device_pin && cpu_device)
+        throw std::runtime_error("--vulkan-device conflicts with --cpu-device");
+    if (device_pin && render_directory.empty())
+        throw std::runtime_error("--vulkan-device requires --render-out");
+#else
     if (!render_directory.empty())
         throw std::runtime_error("canonical RSP/RDP execution requires both probe build options");
 #endif
@@ -319,6 +348,10 @@ int run(int argc, Argument* argv[]) {
     // std::filesystem::path consumes Linux argv bytes or Windows UTF-16 wmain
     // directly. No locale narrowing, path logging, mutation, or second ROM open.
     const auto snapshot = isle::rom::read_snapshot(rom_path);
+#ifdef ISLE_HAS_CANONICAL_RDP
+    if (!render_directory.empty())
+        isle::gpu::freeze_launch(isle::gpu::capture_launch(cpu_device, device_pin));
+#endif
     std::cout << "private_rom_admitted normalized_sha1=" << isle::rom::digest_hex(snapshot.identity())
               << " size=" << snapshot.identity().size << " scope=coprocessor-only\n";
     // This RSP-only experiment owns ONE honest, separate allocation. Do not
@@ -384,11 +417,21 @@ int run(int argc, Argument* argv[]) {
             if (initialize)
                 probe::initialize_fixture_memory(preparation.words(), snapshot.canonical());
             const probe::Fixture canonical_fixture(preparation.words(), kind);
-            auto completed = executor.execute(std::move(preparation), canonical_fixture.task, boot);
+            const auto token = executor.begin(std::move(preparation), canonical_fixture.task, boot);
+            auto completed = executor.wait_completed(token);
             report(probe::name(kind), completed.rsp_result());
             probe::validate(canonical_fixture, kind, completed.packets(), completed.rsp_result());
             probe::require_repeat(reference, reference_result, completed.packets(), completed.rsp_result());
             write_rendered_fixture(directory, completed, probe::name(kind));
+            completed.release();
+            const auto& gpu = executor.vulkan_device();
+            std::cout << "RSP_CANONICAL_GPU_COMPLETED: scope=canonical_fixture_readback; case=" << probe::name(kind)
+                      << "; canonical_token=" << token << "; name=" << std::quoted(gpu.name.data())
+                      << "; driver=" << std::quoted(gpu.driver.data())
+                      << "; kind=" << isle::gpu::kind_name(gpu.kind)
+                      << "; reason=" << isle::gpu::reason_name(gpu.selection.reason)
+                      << "; ordinal_ignored=" << gpu.selection.ordinal_ignored
+                      << "; preference_unmet=" << gpu.selection.preference_unmet << '\n';
         };
         canonical_run(probe::Case::matrix, matrix_directory, matrix, results[0], true);
         canonical_run(probe::Case::reload, reload_directory, reload, results[2], false);

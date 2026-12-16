@@ -1,8 +1,16 @@
 // ROM/SDK-free authored RSP -> real canonical RDP consumer. CPU Vulkan only.
-// This tests the pinned renderer's LoadTile4bpp validation failure and actual
-// task/CPU-only completed lease reuse, NOT device loss, a prolonged GPU drain,
-// Source producer reachability, or a hardware renderer. No output files are used.
+// This tests the pinned renderer's LoadTile4bpp validation failure, pre-fence
+// ring failure (Linux link-wrap), and actual task/CPU-only completed lease
+// reuse, NOT device loss, a prolonged GPU drain, Source producer reachability,
+// or a hardware renderer. No output files are used.
 #include "rsp_render.hpp"
+
+#ifdef ISLE_CANONICAL_GPU_FAILURE_TEST_LINK_WRAP
+#include "rdp_device.hpp"
+
+#include <optional>
+#include <type_traits>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -45,14 +53,16 @@ void require(bool condition, const char* why) {
 // Normal paths keep every owner alive until actual retirement has returned.
 class Watchdog {
 public:
-    Watchdog() : thread_([this] {
-        std::unique_lock lock(mutex_);
-        if (!condition_.wait_for(lock, std::chrono::seconds(120), [this] { return finished_; })) {
-            std::fputs("canonical_gpu_failure_smoke: FAIL: 120s hard timeout; retirement did not finish\n", stderr);
-            std::fflush(stderr);
-            std::_Exit(EXIT_FAILURE);
-        }
-    }) {}
+    explicit Watchdog(std::chrono::seconds timeout = std::chrono::seconds(120),
+                      const char* diagnostic = "120s hard timeout; retirement did not finish")
+        : thread_([this, timeout, diagnostic] {
+            std::unique_lock lock(mutex_);
+            if (!condition_.wait_for(lock, timeout, [this] { return finished_; })) {
+                std::fprintf(stderr, "canonical_gpu_failure_smoke: FAIL: %s\n", diagnostic);
+                std::fflush(stderr);
+                std::_Exit(EXIT_FAILURE);
+            }
+        }) {}
     ~Watchdog() {
         {
             std::lock_guard lock(mutex_);
@@ -331,9 +341,65 @@ Draw successful_draw(Executor& executor, bool cold) {
     return draw;
 }
 
+#ifdef ISLE_CANONICAL_GPU_FAILURE_TEST_LINK_WRAP
+class RingSubmissionFailure final : public std::runtime_error {
+public:
+    RingSubmissionFailure() : std::runtime_error("injected failure after the real FillRectangle enqueue") {}
+};
+
+struct RingFault {
+    std::mutex mutex;
+    std::condition_variable accepted;
+    bool armed = false;
+} ring_fault;
+
+void pre_fence_ring_failure_allows_other_teardown() {
+    // This pinned backend can opt out of the actual ring. A synchronous
+    // processor would not exercise the outstanding ring work in this case.
+    const auto* synchronous = std::getenv("PARALLEL_RDP_SINGLE_THREADED_COMMAND");
+    require(!synchronous || std::strtol(synchronous, nullptr, 0) <= 0,
+            "pre-fence ring failure requires threaded RDP command processing");
+
+    Executor executor(true, {10000, 64});
+    std::optional<Executor> other(std::in_place, true, isle::rsp::Limits{10000, 64});
+    const Program program(simple_fill.size());
+    auto preparation = prepare(executor, simple_fill, true);
+    {
+        std::lock_guard lock(ring_fault.mutex);
+        ring_fault.armed = true;
+    }
+    const auto token = executor.begin(std::move(preparation), make_task(program, simple_fill.size()), program.bytes);
+    require(token != 0 && !preparation && !executor.quiescent(), "pre-fence case did not leave a live task");
+    {
+        std::unique_lock lock(ring_fault.mutex);
+        require(ring_fault.accepted.wait_for(lock, poll_deadline, [] { return !ring_fault.armed; }),
+                "no real FillRectangle was accepted before the pre-fence injection deadline");
+    }
+
+    Watchdog retirement_watchdog(std::chrono::seconds(10),
+        "pre-fence ring failure; other teardown or failed token retirement exceeded 10s");
+    // Same creator, deliberately no poll or retirement of the failed token
+    // before destroying the other context. Keeping Volk across the owner
+    // handoff deadlocks this teardown against the failed worker.
+    other.reset();
+    Executor::MemoryLease escaped;
+    bool reported_original = false;
+    try {
+        escaped = executor.wait_completed(token);
+    } catch (const RingSubmissionFailure&) {
+        reported_original = true;
+    }
+    require(reported_original && !escaped, "pre-fence wait did not report the original failure without a lease");
+    require_poisoned_quiescent(executor);
+    expect_error([&] { executor.retire(token); });
+    std::cout << "pre_fence_ring_failure accepted_fill_rectangle=1 other_destroyed_before_retire=1 "
+                 "original_exception=1 escaped_memory_leases=0 poisoned_quiescent=1\n";
+}
+#endif
+
 void cold_warm_success() {
-    // Also proves a fresh real CPU Vulkan/JIT session remains usable after the
-    // preceding destructor case. Warm execution reuses this same executor/RAM.
+    // A fresh real CPU Vulkan/JIT session remains usable after the preceding
+    // failure teardown. Warm execution reuses this same executor/RAM.
     Executor executor(true, {10000, 64});
     const auto cold = successful_draw(executor, true);
     const auto warm = successful_draw(executor, false);
@@ -526,6 +592,31 @@ void second_task_failure(bool fail_in_rsp) {
 }
 } // namespace
 
+#ifdef ISLE_CANONICAL_GPU_FAILURE_TEST_LINK_WRAP
+// GNU/ELF wraps the undefined call from rsp_render.cpp to the pinned
+// out-of-line method. On this C++ ABI the non-virtual member's implicit first
+// argument is its processor pointer. Keep the seam in the smoke binary only.
+static_assert(std::is_same_v<decltype(&RDP::CommandProcessor::enqueue_command),
+                             void (RDP::CommandProcessor::*)(unsigned, const std::uint32_t*)>);
+extern "C" void __real__ZN3RDP16CommandProcessor15enqueue_commandEjPKj(
+    RDP::CommandProcessor* processor, unsigned count, const std::uint32_t* words);
+extern "C" void __wrap__ZN3RDP16CommandProcessor15enqueue_commandEjPKj(
+    RDP::CommandProcessor* processor, unsigned count, const std::uint32_t* words) {
+    __real__ZN3RDP16CommandProcessor15enqueue_commandEjPKj(processor, count, words);
+
+    // The pinned ring has copied the valid drawing packet by this return.
+    // Fail before the following FullSync or the executor's completion fence.
+    constexpr auto fill_rectangle = 0x36u;
+    if (count != 2 || ((words[0] >> 24) & 0x3fu) != fill_rectangle) return;
+    {
+        std::lock_guard lock(ring_fault.mutex);
+        if (!std::exchange(ring_fault.armed, false)) return;
+    }
+    ring_fault.accepted.notify_one();
+    throw RingSubmissionFailure{};
+}
+#endif
+
 int main(int argc, char**) {
     if (argc != 1) {
         std::cerr << "usage: canonical-gpu-failure-smoke (no ROM, SDK, output root, or device argument)\n";
@@ -538,6 +629,9 @@ int main(int argc, char**) {
         blocking_wait_failure();
         blocking_execute_failure();
         destructor_failure();
+#ifdef ISLE_CANONICAL_GPU_FAILURE_TEST_LINK_WRAP
+        pre_fence_ring_failure_allows_other_teardown();
+#endif
         cold_warm_success();
         cpu_finish_success();
         second_task_failure(false);

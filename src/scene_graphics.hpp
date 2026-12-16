@@ -6,6 +6,7 @@
 #include "scene_render.hpp"
 
 namespace isle::graphics { class SourcePrograms; enum class SourceProgram : std::uint32_t; }
+namespace isle::gpu { struct VulkanReceipt; }
 namespace isle::scene::graphics {
 enum class Error { none, invalid, resource, native, preparation, execution, retired };
 enum class Poll { idle, pending, completed, failed };
@@ -50,6 +51,10 @@ struct Completed {
     save::ScreenOffsets screen_offsets{};
     std::uint64_t ordinal = 0;
     explicit operator bool() const noexcept { return !rgba.empty(); }
+    // Borrowed for the same lifetime as rgba. Copy the receipt before releasing
+    // the frame; the token identifies its actual terminal within this executor.
+    const gpu::VulkanReceipt* vulkan_device = nullptr;
+    std::uint64_t gpu_token = 0;
 };
 // Invoked once under the actual completed GPU mapping, before RGBA8 copying.
 // Context outlives poll completion. Never release/move the lease or retain its

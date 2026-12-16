@@ -15,6 +15,8 @@
 #include <ship/resource/ResourceManager.h>
 #include <ship/thread/ThreadPool.h>
 
+#include "gpu_gl.hpp"
+
 #ifdef ISLE_HAS_GAME_ENGINE
 #include "intro_probe.h"
 #else
@@ -27,14 +29,16 @@ class IntroProbe;
 #include "audio_host_probe.hpp"
 #endif
 #ifdef ISLE_HAS_CANONICAL_RDP
-#include "rsp_render.hpp"
+#include "gpu_policy.hpp"
 #include "model_preview.hpp"
+#include "rsp_render.hpp"
 #endif
 
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -206,7 +210,14 @@ class ProbeHost final {
         if (finishGpu == nullptr) {
             throw std::runtime_error("OpenGL completion barrier is unavailable");
         }
+        glReceipt = isle::gpu::observe_current_gl();
         interpreter->SetNativeDimensions(320.0f, 240.0f);
+        std::cout << "HOST_GL_CONTEXT: scope=actual_lus_context; available=" << glReceipt.available
+                  << "; video_driver=" << std::quoted(glReceipt.video_driver.data())
+                  << "; vendor=" << std::quoted(glReceipt.vendor.data())
+                  << "; renderer=" << std::quoted(glReceipt.renderer.data())
+                  << "; version=" << std::quoted(glReceipt.version.data())
+                  << "; software_hint=" << glReceipt.software_hint << '\n';
         std::cout << "NONPLAYABLE "
                   << (modelMode ? "native lit-model" : introMode ? "bounded intro-asset" : "procedural host")
                   << " probe: real LUS 759b13401cd6903daa67a00a753066f791622e78; backend="
@@ -241,10 +252,11 @@ class ProbeHost final {
                               std::chrono::seconds(30 + frameLimit / 5);
         const auto interpreter = window->GetInterpreterWeak().lock();
         if (!interpreter) throw std::runtime_error("Native model presentation lost its interpreter");
-        for (std::uint32_t submitted = 0; submitted < frameLimit; ++submitted) {
+        std::uint32_t presented = 0;
+        while (presented < frameLimit) {
             finishGpu();
             for (const auto* base : model.TextureBases()) interpreter->TextureCacheDelete(base);
-            model.PrepareFrame(submitted);
+            const auto token = model.PrepareFrame(presented);
             for (;;) {
                 window->HandleEvents();
                 if (!window->IsRunning())
@@ -260,11 +272,12 @@ class ProbeHost final {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             finishGpu(); // LUS FinishRender alone is not a completion fence.
-            if (submitted == 0)
-                std::cout << "FIRST_SUCCESSFUL_RENDERER_FRAME: actual native model framebuffer submitted "
-                             "through real LUS; GL completion observed, not first-swap pixel proof.\n" << std::flush;
+            if (++presented == 1) {
+                ReportFirstPresentation("model-preview");
+                ReportCanonicalCompletion("model-preview", model.VulkanDevice(), token, presented);
+            }
         }
-        model.Report();
+        model.Report(presented);
     }
 #endif
 #ifdef ISLE_HAS_GAME_ENGINE
@@ -322,9 +335,7 @@ class ProbeHost final {
                     finishGpu(); // Pinned LUS FinishRender is empty; FullSync is not a GPU fence.
                     retire(*next, isle::host::Terminal::completed);
                     ++submitted;
-                    if (submitted == 1)
-                        std::cout << "FIRST_SUCCESSFUL_RENDERER_FRAME: immutable intro list/context rendered; "
-                                     "GL completion acknowledged, not pixel/fidelity proof.\n" << std::flush;
+                    if (submitted == 1) ReportFirstPresentation("intro");
                 } else {
                     // A declined presentation retains its exact lease and bytes.
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -357,6 +368,8 @@ class ProbeHost final {
                       << "; gpu_ready=" << requiredStats.gpu_ready << "; cpu_borrows=" << requiredStats.cpu_borrows
                       << "; real_backend_leases_retired=" << requiredStats.retirements
                       << "; visual_leases_retained=2; visual_submissions=0; required_quiescent=true.\n";
+            ReportCanonicalCompletion("required-feedback", requiredExecutor->vulkan_device(),
+                                      requiredCompletedToken, submitted);
         }
         #endif
     }
@@ -407,11 +420,8 @@ class ProbeHost final {
             gDPFullSync(out++);
             gSPEndDisplayList(out++);
             if (window->DrawAndRunGraphicsCommands(commands.data(), replacements)) {
-                ++submitted;
-                if (submitted == 1) {
-                    std::cout << "FIRST_SUCCESSFUL_RENDERER_FRAME: procedural display list submitted; "
-                                 "observe colored regions and moving cyan, not a game.\n" << std::flush;
-                }
+                finishGpu();
+                if (++submitted == 1) ReportFirstPresentation("procedural");
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -505,7 +515,26 @@ class ProbeHost final {
     }
 
   private:
+    static void ReportFirstPresentation(const char* scope) {
+        // LUS reaches SDL's swap call but does not expose its result. Count only
+        // that presentation path after glFinish, not pixel visibility or scanout.
+        std::cout << "FIRST_SUCCESSFUL_RENDERER_FRAME: scope=" << scope
+                  << "; host_presents=1; gl_complete=true; swap_or_pixel_proof=false.\n" << std::flush;
+    }
 #ifdef ISLE_HAS_CANONICAL_RDP
+    void ReportCanonicalCompletion(const char* scope, const isle::gpu::VulkanReceipt& gpu,
+                                   std::uint64_t token, std::uint32_t hostPresents) const {
+        std::cout << "HOST_CANONICAL_GPU_COMPLETED: scope=" << scope << "; canonical_token=" << token
+                  << "; host_presents=" << hostPresents << "; name=" << std::quoted(gpu.name.data())
+                  << "; driver=" << std::quoted(gpu.driver.data())
+                  << "; kind=" << isle::gpu::kind_name(gpu.kind)
+                  << "; reason=" << isle::gpu::reason_name(gpu.selection.reason)
+                  << "; ordinal_ignored=" << gpu.selection.ordinal_ignored
+                  << "; preference_unmet=" << gpu.selection.preference_unmet
+                  << "; adapter_match="
+                  << (hostPresents ? isle::gpu::match_name(isle::gpu::correlate(gpu, glReceipt)) : "not_compared")
+                  << '\n' << std::flush;
+    }
     void RetireRequired(IntroProbe& intro) {
         isle::host::RequiredRetirement retirement;
         while (intro.TakeRequiredRetirement(retirement)) {
@@ -544,7 +573,9 @@ class ProbeHost final {
             if (!requiredExecutor || !requiredWrite || requiredMemory ||
                 !requiredToken || *requiredToken != request.token)
                 throw std::logic_error("Required prepared task has no exclusive matching write lease");
-            requiredMemory = requiredExecutor->execute(std::move(requiredWrite), request.task, request.boot);
+            const auto token = requiredExecutor->begin(std::move(requiredWrite), request.task, request.boot);
+            requiredMemory = requiredExecutor->wait_completed(token);
+            requiredCompletedToken = token;
             ++requiredRspExecutions;
             if (requiredRspExecutions == 1)
                 std::cout << "REQUIRED_ACTUAL_RSP: status=" << requiredMemory.rsp_result().sp_status
@@ -566,6 +597,7 @@ class ProbeHost final {
     using GlFinish = void (*)();
 #endif
     GlFinish finishGpu = nullptr;
+    isle::gpu::GlReceipt glReceipt;
     std::shared_ptr<Ship::Context> context;
     std::shared_ptr<Ship::Config> config;
     std::shared_ptr<Ship::ConsoleVariable> variables;
@@ -583,7 +615,7 @@ class ProbeHost final {
     std::optional<isle::rsp::CanonicalExecutor> requiredExecutor;
     isle::rsp::CanonicalExecutor::PreparationLease requiredWrite;
     isle::rsp::CanonicalExecutor::MemoryLease requiredMemory;
-    std::uint64_t requiredRspExecutions = 0;
+    std::uint64_t requiredRspExecutions = 0, requiredCompletedToken = 0;
     std::optional<isle::host::RequiredToken> requiredToken;
 #endif
     bool declinePresentations = false;
@@ -602,6 +634,7 @@ constexpr std::wstring_view noInputArgument = L"--no-input";
 constexpr std::wstring_view requiredArgument = L"--required-feedback-probe";
 constexpr std::wstring_view declineArgument = L"--decline-presentations";
 constexpr std::wstring_view cpuArgument = L"--cpu-device";
+constexpr std::wstring_view vulkanArgument = L"--vulkan-device";
 constexpr std::wstring_view modelArgument = L"--model-preview";
 constexpr std::wstring_view helpArgument = L"--help";
 #else
@@ -613,6 +646,7 @@ constexpr std::string_view noInputArgument = "--no-input";
 constexpr std::string_view requiredArgument = "--required-feedback-probe";
 constexpr std::string_view declineArgument = "--decline-presentations";
 constexpr std::string_view cpuArgument = "--cpu-device";
+constexpr std::string_view vulkanArgument = "--vulkan-device";
 constexpr std::string_view modelArgument = "--model-preview";
 constexpr std::string_view helpArgument = "--help";
 #endif
@@ -624,11 +658,17 @@ struct Options {
     bool noInput = false;
     bool modelPreview = false;
     bool requiredFeedback = false, declinePresentations = false, requireCpu = false;
+#ifdef ISLE_HAS_CANONICAL_RDP
+    std::optional<isle::gpu::Pin> devicePin;
+#endif
 };
 void Usage(std::ostream& output) {
     output << "35mmisle-host-probe [--frames 1..3600] [--rom PRIVATE_ROM] [--audio] [--no-input]\n"
-              "  [--model-preview [--cpu-device]]\n"
-              "  [--required-feedback-probe --decline-presentations [--cpu-device]]\n"
+#ifdef ISLE_HAS_CANONICAL_RDP
+              "  [--model-preview | --required-feedback-probe --decline-presentations]\n"
+              "  Canonical modes only: [--cpu-device | --vulkan-device DEVICE_UUID[:DRIVER_UUID]]\n"
+              "  Vulkan UUIDs are 32 hexadecimal digits each; selection does not control SDL/OpenGL.\n"
+#endif
               "--rom: one admitted z64/v64/n64 snapshot for compiled private consumers.\n"
               "--no-input: disable controller enumeration and keyboard/button callbacks;\n"
               "real presentation remains enabled. Audio and graphics drivers are independent.\n"
@@ -701,6 +741,17 @@ Options ParseOptions(int argc, Argument* argv[]) {
             options.declinePresentations = true;
         } else if (argument == cpuArgument && !options.requireCpu) {
             options.requireCpu = true;
+        } else if (argument == vulkanArgument) {
+#ifdef ISLE_HAS_CANONICAL_RDP
+            if (options.devicePin)
+                throw std::invalid_argument("--vulkan-device may only be given once");
+            if (i + 1 < argc)
+                options.devicePin = isle::gpu::parse_pin(std::basic_string_view<Argument>(argv[++i]));
+            if (!options.devicePin)
+                throw std::invalid_argument("--vulkan-device requires DEVICE_UUID[:DRIVER_UUID] (32 hex digits each)");
+#else
+            throw std::invalid_argument("--vulkan-device requires compiled native engine/RSP/canonical RDP");
+#endif
         } else {
             throw std::invalid_argument("Unknown, repeated or incomplete host argument; use --help");
         }
@@ -714,6 +765,12 @@ Options ParseOptions(int argc, Argument* argv[]) {
         throw std::invalid_argument("--decline-presentations requires --required-feedback-probe");
     if (options.requireCpu && !options.requiredFeedback && !options.modelPreview)
         throw std::invalid_argument("--cpu-device requires --required-feedback-probe or --model-preview");
+#ifdef ISLE_HAS_CANONICAL_RDP
+    if (options.devicePin && options.requireCpu)
+        throw std::invalid_argument("--vulkan-device conflicts with --cpu-device");
+    if (options.devicePin && !options.requiredFeedback && !options.modelPreview)
+        throw std::invalid_argument("--vulkan-device requires --required-feedback-probe or --model-preview");
+#endif
 #if !defined(ISLE_HAS_GAME_ENGINE) && defined(ISLE_HAS_AUDIO_PROBE)
     if (options.rom && !options.audio) throw std::invalid_argument("This composition requires --audio with --rom");
 #endif
@@ -729,6 +786,10 @@ int Run(int argc, Argument* argv[]) {
             return std::cout ? 0 : 1;
         }
         const Options options = ParseOptions(argc, argv);
+#ifdef ISLE_HAS_CANONICAL_RDP
+        if (options.modelPreview || options.requiredFeedback)
+            isle::gpu::freeze_launch(isle::gpu::capture_launch(options.requireCpu, options.devicePin));
+#endif
         const bool inputEnabled = !options.noInput && !options.requiredFeedback;
         SdlLifetime sdl(inputEnabled);
 #if defined(ISLE_HAS_GAME_ENGINE) || defined(ISLE_HAS_AUDIO_PROBE)

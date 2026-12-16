@@ -1651,8 +1651,12 @@ Error Frame::error() const noexcept { return impl_->error; }
 const char* Frame::message() const noexcept { return impl_->message.data(); }
 Completed Frame::completed() const noexcept {
     if (!impl_->ready || busy() || impl_->retired || impl_->error != Error::none) return {};
+    // An eligible submission can reach ready only after successful mapping
+    // and readback. CPU suffixes retain that terminal; no-work draws lack one.
+    const auto gpu_token = presentation_submission();
     return {impl_->rgba, impl_->storage.width, impl_->storage.height,
-            impl_->storage.width * 4, impl_->offsets, impl_->ordinal};
+            impl_->storage.width * 4, impl_->offsets, impl_->ordinal,
+            gpu_token ? &impl_->executor.vulkan_device() : nullptr, gpu_token};
 }
 bool Frame::retire() noexcept {
     if (busy() || impl_->source_display_active) return false;

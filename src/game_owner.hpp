@@ -36,6 +36,9 @@ public:
     Owner(const Owner&) = delete;
     Owner& operator=(const Owner&) = delete;
 
+    // Main-only; clear the prior diagnostic generation before attempting even
+    // a Host creation that never reaches epoch admission.
+    void begin_host_acquisition(std::uint64_t application_epoch) noexcept;
     bool start_epoch(game_host::Host&, const std::filesystem::path& profile,
                      std::uint64_t application_epoch) noexcept;
     // Actual SDL/main operations and bounded requests; never dispatches GAME.

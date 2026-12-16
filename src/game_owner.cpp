@@ -1,6 +1,7 @@
 #include "game_owner.hpp"
 #include "game_audio_driver.hpp"
 #include "game_state.hpp"
+#include "gpu_policy.hpp"
 #include "host_progress.hpp"
 #include "post_course_replay.hpp" // Complete ReplayNativeProgress at the bind boundary.
 #include "snap_station.hpp"
@@ -10,6 +11,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <utility>
 #ifdef __linux__
@@ -22,6 +24,95 @@ void retain(std::array<char,512>& destination,const char* message) noexcept {
     if (!destination[0]) std::snprintf(destination.data(),destination.size(),"%s",
         message&&message[0]?message:"native GAME owner failed");
 }
+// Driver and error text is not structured evidence. Sanitize the public copy,
+// without treating a slash inside ordinary terminology as a path root.
+template<std::size_t N>
+void sanitize(std::array<char,N>& text) noexcept {
+    text.back()='\0';
+    const std::string_view input(text.data());
+    const auto hex=[](char c) {
+        return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');
+    };
+    const auto space=[](unsigned char c) { return c<=32; };
+    const auto separator=[](char c) { return c=='/'||c=='\\'; };
+    const auto boundary=[&](char c) {
+        return space(c)||std::string_view("=:,;[({'\"").find(c)!=std::string_view::npos;
+    };
+    const auto path_root=[&](std::string_view tail) {
+        if (tail.empty()) return false;
+        const auto c=tail.front();
+        const bool drive=(c>='a'&&c<='z')||(c>='A'&&c<='Z');
+        return (separator(c)&& (tail.size()==1||!space(tail[1]))) ||
+            (drive&&tail.size()>=3&&tail[1]==':'&&separator(tail[2])) ||
+            tail.starts_with("./")||tail.starts_with("../")||tail.starts_with("~/")||
+            tail.starts_with(".\\")||tail.starts_with("..\\")||tail.starts_with("~\\");
+    };
+    const auto matches_hex=[&](std::string_view tail,std::string_view shape) {
+        if (tail.size()<shape.size()) return false;
+        for (std::size_t j=0;j<shape.size();++j)
+            if (shape[j]=='h'?!hex(tail[j]):tail[j]!=shape[j]) return false;
+        return true;
+    };
+    std::size_t out=0;
+    const auto redact=[&](std::size_t length) {
+        constexpr std::string_view marker="[redacted]";
+        // Never expand a token: unread text and the final NUL stay in bounds.
+        if (length>=marker.size()) {
+            for (char c:marker) text[out++]=c;
+        } else {
+            while (length--) text[out++]='*';
+        }
+    };
+    bool at_boundary=true;
+    for (std::size_t i=0;i<input.size();) {
+        const auto tail=input.substr(i);
+        const auto c=static_cast<unsigned char>(tail.front());
+        const char close=c=='['?']':c=='('?')':c=='{'?'}':c=='"'||c=='\''?c:'\0';
+        if (close&&path_root(tail.substr(1))) {
+            // Quoted and bracketed paths can contain spaces. Keep the closing
+            // delimiter and the following cause, even when the path is long.
+            const auto end=input.find(close,i+1);
+            text[out++]=text[i++];
+            const auto stop=end==std::string_view::npos?input.size():end;
+            redact(stop-i);
+            i=stop;
+            at_boundary=false;
+        } else if (at_boundary&&path_root(tail)) {
+            const auto start=i++;
+            while (i<input.size()&&!space(input[i])&&
+                   std::string_view("])},;\"'").find(input[i])==std::string_view::npos) ++i;
+            redact(i-start);
+            at_boundary=false;
+        } else if (at_boundary&&(matches_hex(tail,"pci-hhhh_hh_hh_h")||
+                                matches_hex(tail,"hhhh:hh:hh.h")||matches_hex(tail,"hh:hh.h"))) {
+            const auto length=tail.starts_with("pci-")?16u:tail[4]==':'?12u:7u;
+            redact(length);
+            i+=length;
+            at_boundary=false;
+        } else if (hex(c)) {
+            const auto start=i++;
+            std::size_t digits=1;
+            while (i<input.size()&&(hex(input[i]) ||
+                   ((input[i]=='-'||input[i]==':')&&i+1<input.size()&&hex(input[i+1])))) {
+                if (hex(input[i])) ++digits;
+                ++i;
+            }
+            if (digits>=12) redact(i-start);
+            else for (auto j=start;j<i;++j) text[out++]=input[j];
+            at_boundary=false;
+        } else {
+            text[out++]=c<=32||c>=127?' ':static_cast<char>(c);
+            ++i;
+            at_boundary=boundary(c);
+        }
+    }
+    text[out]='\0';
+}
+template<std::size_t N>
+std::array<char,N> public_renderer_text(std::array<char,N> text) noexcept {
+    sanitize(text);
+    return text;
+}
 }
 struct Owner::Impl {
     using Time=std::chrono::steady_clock;
@@ -33,6 +124,12 @@ struct Owner::Impl {
         std::span<const std::byte> rgba{};
         std::uint32_t width=0,height=0;
         save::ScreenOffsets offsets{};
+        const gpu::VulkanReceipt* vulkan=nullptr; // Borrowed until display acknowledgment.
+        std::uint64_t entry=0,frame=0,gpu_token=0;
+    };
+    struct RendererFrame {
+        std::uint64_t epoch,entry,frame,serial,gpu_token;
+        std::optional<gpu::VulkanReceipt> vulkan;
     };
     const rom::Snapshot& snapshot;
     const menu::Catalog& catalog;
@@ -56,6 +153,12 @@ struct Owner::Impl {
     std::uint64_t diagnostic_image_epoch=0,diagnostic_image_entry=0,diagnostic_image_frame=0;
     std::array<char,768> diagnostic_first_error{};
     std::array<char,3072> diagnostic_text{};
+    // Main only. Host GL and paired renderer evidence are scoped to one
+    // acquisition, even if the next Host never reaches GAME admission.
+    std::uint64_t diagnostic_host_generation=0;
+    std::optional<RendererFrame> pending_renderer, completed_renderer;
+    std::optional<gpu::GlReceipt> completed_gl;
+    std::array<char,3072> diagnostic_report_text{};
     mutable std::mutex mutex;
     std::condition_variable changed;
     game_input::HostTransfer transfer;
@@ -96,9 +199,10 @@ struct Owner::Impl {
         if (!diagnostics.run_id||diagnostic_first_error[0]||!failure||!failure[0]) return;
         std::snprintf(diagnostic_first_error.data(),diagnostic_first_error.size(),
             "epoch=%llu entry=%llu update=%llu: %.512s",
-            static_cast<unsigned long long>(epoch),
+            static_cast<unsigned long long>(diagnostic_host_generation),
             static_cast<unsigned long long>(diagnostic_state.entry),
             static_cast<unsigned long long>(diagnostic_state.updates),failure);
+        sanitize(diagnostic_first_error);
         diagnostic_dirty=true;
     }
     void diagnostic_observe(application::Runtime& runtime,const host::GtlClock& clock,
@@ -137,7 +241,7 @@ struct Owner::Impl {
             "Runtime error %d | first error: %s\n"
             "Closure GAME %s / Host %s | audio fidelity UNQUALIFIED",
             diagnostics.version?diagnostics.version:"",diagnostics.revision?diagnostics.revision:"",
-            diagnostics.run_id,static_cast<unsigned long long>(epoch),
+            diagnostics.run_id,static_cast<unsigned long long>(diagnostic_host_generation),
             diagnostic_first_error[0]?"FAILED":diagnostic_joined?"CLOSED":
                 retired?"RETIRED":d.stopping?"STOPPING":d.paused?"PAUSED":"OBSERVING",
             d.entry?game_run_report::entry_name(d.operation):"between entries",
@@ -154,6 +258,56 @@ struct Owner::Impl {
         diagnostic_label_failure=diagnostic_first_error[0]!=0;
         diagnostic_dirty=false;
         return diagnostic_text.data();
+    }
+    const char* diagnostic_report() noexcept {
+        const auto* label=diagnostic_format();
+        if (!label) return nullptr;
+        const auto prefix=std::snprintf(diagnostic_report_text.data(),diagnostic_report_text.size(),"%s\n",label);
+        if (prefix<0||static_cast<std::size_t>(prefix)>=diagnostic_report_text.size())
+            return diagnostic_report_text.data();
+        auto* out=diagnostic_report_text.data()+prefix;
+        const auto capacity=diagnostic_report_text.size()-static_cast<std::size_t>(prefix);
+        if (!completed_renderer) {
+            std::snprintf(out,capacity,"Completed presentation: none in this Host generation");
+            return diagnostic_report_text.data();
+        }
+        const auto& frame=*completed_renderer;
+        const auto count=std::snprintf(out,capacity,
+            "Completed presentation: epoch %llu / entry %llu / frame %llu / offer %llu\n",
+            static_cast<unsigned long long>(frame.epoch),static_cast<unsigned long long>(frame.entry),
+            static_cast<unsigned long long>(frame.frame),static_cast<unsigned long long>(frame.serial));
+        if (count<0||static_cast<std::size_t>(count)>=capacity) return diagnostic_report_text.data();
+        out+=count;
+        const auto left=capacity-static_cast<std::size_t>(count);
+        const auto* gl=completed_gl&&completed_gl->available?&*completed_gl:nullptr;
+        const auto gl_size=gl?std::snprintf(out,left,
+            "LUS OpenGL: vendor %.95s | renderer %.95s | version %.95s | SDL %.31s | software %s\n",
+            public_renderer_text(gl->vendor).data(),public_renderer_text(gl->renderer).data(),
+            public_renderer_text(gl->version).data(),public_renderer_text(gl->video_driver).data(),
+            gl->software_hint?"hint observed":"not established"):
+            std::snprintf(out,left,"LUS OpenGL: observation unavailable\n");
+        if (gl_size<0||static_cast<std::size_t>(gl_size)>=left) return diagnostic_report_text.data();
+        out+=gl_size;
+        const auto remaining=left-static_cast<std::size_t>(gl_size);
+        if (!frame.vulkan||!frame.gpu_token) {
+            std::snprintf(out,remaining,"Canonical Vulkan: receipt unavailable\nAdapter correlation: unknown");
+            return diagnostic_report_text.data();
+        }
+        const auto& vk=*frame.vulkan;
+        const auto& selected=vk.selection;
+        std::snprintf(out,remaining,
+            "Canonical Vulkan: %.127s | driver %.95s | %s | selection %s | software %s\n"
+            "Discrete Vulkan: %s (%zu visible; rejected API %zu, queue %zu, storage8 %zu, storage16 %zu)\n"
+            "Preference unmet: %s | legacy ordinal ignored: %s | unresolved tie: %s\n"
+            "Adapter correlation: %s",
+            public_renderer_text(vk.name).data(),public_renderer_text(vk.driver).data(),
+            gpu::kind_name(vk.kind),gpu::reason_name(selected.reason),vk.kind==gpu::Kind::cpu?"yes":"no",
+            selected.visible_discrete?"visible":"not visible",selected.visible_discrete,
+            selected.rejected_discrete_api,selected.rejected_discrete_queue,
+            selected.rejected_discrete_storage8,selected.rejected_discrete_storage16,
+            selected.preference_unmet?"yes":"no",selected.ordinal_ignored?"yes":"no",
+            selected.tie_unresolved?"yes":"no",gpu::match_name(gl?gpu::correlate(vk,*gl):gpu::Match::unknown));
+        return diagnostic_report_text.data();
     }
     static void scene_retired(void* owner,application::SceneRetirementView view) {
         auto& self=*static_cast<Impl*>(owner);
@@ -275,6 +429,8 @@ struct Owner::Impl {
             const auto view=application.view();
             diagnostic_image_epoch=epoch;diagnostic_image_entry=view.entry?view.entry->serial:0;
             diagnostic_image_frame=frame.ordinal;diagnostic_dirty=true;
+            display.entry=diagnostic_image_entry;display.frame=frame.ordinal;
+            display.vulkan=frame.vulkan_device;display.gpu_token=frame.gpu_token;
         }
         if (recorder) display_identity=identity;
         display_state=DisplayState::offered;changed.notify_all();
@@ -566,6 +722,7 @@ struct Owner::Impl {
             }
         }
         if (offered.serial) {
+            pending_renderer.reset();
             if (host->error()==game_host::Error::none) {
                 bool available=!host->presentation_pending();
                 if (!available) {
@@ -575,6 +732,11 @@ struct Owner::Impl {
                 if (available&&host->configure_present(offered.width,offered.height)) {
                     const bool queued=host->queue_present(offered.rgba,offered.width,offered.height,offered.offsets);
                     if (recorder&&queued) recorder->main_queued(*offered_identity,offered.serial);
+                    if (diagnostics.run_id&&queued) {
+                        pending_renderer.emplace(RendererFrame{
+                            offered.epoch,offered.entry,offered.frame,offered.serial,offered.gpu_token,{}});
+                        if (offered.vulkan&&offered.gpu_token) pending_renderer->vulkan.emplace(*offered.vulkan);
+                    }
                 }
             }
             // Copy or explicit decline has returned. This only ends main's
@@ -587,8 +749,18 @@ struct Owner::Impl {
         }
         if (host->error()==game_host::Error::none&&host->presentation_pending()) {
             const auto presented=host->try_present();
-            if (recorder) recorder->main_presented(presented,host->presentation_pending());
-        }
+            const bool still_pending=host->presentation_pending();
+            if (recorder) recorder->main_presented(presented,still_pending);
+            if (pending_renderer) {
+                if (presented==game_host::Present::completed&&pending_renderer->epoch==diagnostic_host_generation) {
+                    completed_renderer=std::move(pending_renderer);
+                    if (const auto* observed=host->observed_renderer()) {
+                        if (!completed_gl) completed_gl.emplace(*observed);
+                    } else completed_gl.reset();
+                }
+                if (presented!=game_host::Present::declined||!still_pending) pending_renderer.reset();
+            }
+        } else pending_renderer.reset();
         observe_platform();
         std::unique_lock lock(mutex);
         changed.wait_for(lock,std::chrono::milliseconds(1),[this] {
@@ -600,6 +772,15 @@ Owner::Owner(const rom::Snapshot& snapshot,const menu::Catalog& catalog,applicat
              std::filesystem::path directory,game_run_report::Purpose purpose,Diagnostics diagnostics)
     :impl_(std::make_unique<Impl>(snapshot,catalog,config,std::move(directory),purpose,diagnostics)) {}
 Owner::~Owner() { finish(); }
+void Owner::begin_host_acquisition(std::uint64_t epoch) noexcept {
+    auto& self=*impl_;self.require_main();
+    if (!self.diagnostics.run_id) return;
+    std::lock_guard lock(self.mutex);
+    self.diagnostic_host_generation=epoch;
+    self.pending_renderer.reset();self.completed_renderer.reset();self.completed_gl.reset();
+    self.diagnostic_image_epoch=0;self.diagnostic_image_entry=0;self.diagnostic_image_frame=0;
+    self.diagnostic_state={};self.diagnostic_host_closed=false;self.diagnostic_dirty=true;
+}
 bool Owner::start_epoch(game_host::Host& host,const std::filesystem::path& profile,std::uint64_t epoch) noexcept {
     auto& self=*impl_;self.require_main();
     std::lock_guard lock(self.mutex);
@@ -613,6 +794,7 @@ bool Owner::start_epoch(game_host::Host& host,const std::filesystem::path& profi
     self.platform_running=host.running();self.stop_requested=!self.platform_running;
     self.station_actions=0;self.outcome={};self.retired=false;self.active=true;
     if (self.diagnostics.run_id) {
+        self.diagnostic_host_generation=epoch;
         self.diagnostic_state={};self.diagnostic_host_closed=false;self.diagnostic_dirty=true;
     }
     self.changed.notify_all();return true;
@@ -633,6 +815,7 @@ void Owner::observe_host_shutdown(std::uint64_t epoch,bool cancelled,const game_
     if (self.diagnostics.run_id) {
         std::lock_guard lock(self.mutex);
         self.diagnostic_host_closed=true;self.diagnostic_dirty=true;
+        self.pending_renderer.reset();
         if (!cancelled||closed.failed||!closed.owners_released||
             closed.audio!=audio::SdlAudioOutput::CloseDisposition::stream_drained)
             self.diagnostic_fail_locked("Host shutdown/cancellation/audio closure failed");
@@ -665,6 +848,6 @@ void Owner::diagnostic_failure(const char* failure) noexcept {
     std::lock_guard lock(self.mutex);self.diagnostic_fail_locked(failure);
 }
 const char* Owner::diagnostic_report() noexcept {
-    impl_->require_main();return impl_->diagnostic_format();
+    impl_->require_main();return impl_->diagnostic_report();
 }
 } // namespace isle::game_owner

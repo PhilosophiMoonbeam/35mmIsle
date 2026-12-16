@@ -109,7 +109,7 @@ struct ModelPreview::Impl {
         Require(out <= commands.data() + commands.size(), "Native model presentation command capacity exceeded");
     }
 
-    void Prepare(std::uint32_t frame) {
+    std::uint64_t Prepare(std::uint32_t frame) {
         const auto phase = frame % 20;
         const float sample = static_cast<float>(phase <= 10 ? phase : 20 - phase);
         producer->set_photo_pose(0, sample, {0, 0, 0}, 0);
@@ -126,7 +126,8 @@ struct ModelPreview::Impl {
                 "Native model preview canonical residency changed");
         const auto prepared = producer->prepare_preview(words, 1, 0,
             {color_address, depth_address, 64, 48}, lighting);
-        auto completed = executor.execute(std::move(preparation), prepared.task, prepared.boot);
+        const auto token = executor.begin(std::move(preparation), prepared.task, prepared.boot);
+        auto completed = executor.wait_completed(token);
         Require(bool(completed.rsp_result()) && completed.rsp_result().sp_status == 0x203 &&
                 completed.rsp_result().full_syncs == 1, "Native model preview RSP task did not complete");
         const auto* memory = reinterpret_cast<const std::uint32_t*>(completed.rdram().data());
@@ -157,20 +158,23 @@ struct ModelPreview::Impl {
         }
         last_digest = digest;
         ++frames;
+        return token;
     }
 };
 
 ModelPreview::ModelPreview(const isle::rom::Snapshot& snapshot, bool require_cpu_device)
     : impl_(std::make_unique<Impl>(snapshot, require_cpu_device)) {}
 ModelPreview::~ModelPreview() = default;
-void ModelPreview::PrepareFrame(std::uint32_t frame) { impl_->Prepare(frame); }
+std::uint64_t ModelPreview::PrepareFrame(std::uint32_t frame) { return impl_->Prepare(frame); }
 Gfx* ModelPreview::Commands() noexcept { return impl_->commands.data(); }
 std::array<const std::uint8_t*, 3> ModelPreview::TextureBases() const noexcept {
     return {impl_->pixels.data(), impl_->pixels.data() + tile_rows * row_bytes,
             impl_->pixels.data() + 2 * tile_rows * row_bytes};
 }
-void ModelPreview::Report() const {
+const isle::gpu::VulkanReceipt& ModelPreview::VulkanDevice() const noexcept { return impl_->executor.vulkan_device(); }
+void ModelPreview::Report(std::uint32_t host_presents) const {
     std::cout << "NATIVE_MODEL_PREVIEW_COMPLETE: actual_tasks=" << impl_->frames
+              << "; host_presents=" << host_presents
               << "; changed_adjacent_frames=" << impl_->changed_frames
               << "; first_digest=" << impl_->first_digest << "; last_digest=" << impl_->last_digest
               << "; one_persistent_allocation=true; arena_growth=0; all_canonical_leases_retired=true.\n"

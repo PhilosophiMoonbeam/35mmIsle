@@ -1,9 +1,14 @@
 #include "game_owner.hpp"
 #include "game_host.hpp"
+#include "gpu_policy.hpp"
+#ifdef __linux__
+#include "gpu_linux.hpp"
+#endif
 #include "menu_resources.hpp"
 #include "rom_snapshot.hpp"
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string_view>
 #include <limits>
 #include <utility>
@@ -28,6 +33,7 @@ using Argument=wchar_t;
 constexpr std::wstring_view help_option=L"--help",data_option=L"--data-directory";
 constexpr std::wstring_view fullscreen_option=L"--fullscreen",windowed_option=L"--windowed";
 constexpr std::wstring_view cpu_option=L"--cpu-renderer",input_option=L"--disable-input";
+constexpr std::wstring_view vulkan_option=L"--vulkan-device", option_prefix=L"--";
 constexpr std::wstring_view station_option=L"--snap-station-directory";
 constexpr std::wstring_view resources_option=L"--renderer-resources";
 constexpr std::wstring_view report_option=L"--terminal-report";
@@ -38,6 +44,7 @@ using Argument=char;
 constexpr std::string_view help_option="--help",data_option="--data-directory";
 constexpr std::string_view fullscreen_option="--fullscreen",windowed_option="--windowed";
 constexpr std::string_view cpu_option="--cpu-renderer",input_option="--disable-input";
+constexpr std::string_view vulkan_option="--vulkan-device", option_prefix="--";
 constexpr std::string_view station_option="--snap-station-directory";
 constexpr std::string_view resources_option="--renderer-resources";
 constexpr std::string_view report_option="--terminal-report";
@@ -45,7 +52,8 @@ constexpr std::string_view diagnostics_option="--diagnostics";
 constexpr std::string_view campaign_purpose="campaign",cold_boot_purpose="cold-boot";
 #endif
 void usage(std::ostream& out) {
-    out<<"Usage: 35mmisle <ROM> [--data-directory <directory>] [--cpu-renderer] [--disable-input]\n"
+    out<<"Usage: 35mmisle <ROM> [--data-directory <directory>] [--disable-input]\n"
+         "                  [--cpu-renderer | --vulkan-device DEVICE_UUID[:DRIVER_UUID]]\n"
          "                  [--fullscreen | --windowed]\n"
          "                  [--snap-station-directory <directory>]\n"
          "                  [--renderer-resources <directory>]\n"
@@ -55,6 +63,7 @@ void usage(std::ostream& out) {
          "ROM must be the exact US Pokemon Snap image; z64/v64/n64 order is recognized from content.\n"
          "The ROM is read and normalized in memory, never modified or bundled.\n"
          "--cpu-renderer requires a CPU Vulkan device for canonical rendering.\n"
+         "--vulkan-device pins the canonical Vulkan device (32 hex digits per UUID); it does not pin OpenGL.\n"
          "--disable-input disables controller acquisition for diagnostics; no controller is invented.\n"
          "--fullscreen or --windowed overrides the saved mode at startup; F11 toggles during play.\n"
          "--renderer-resources selects an explicit existing pinned shader-resource directory.\n"
@@ -88,13 +97,14 @@ bool write_diagnostics(const std::filesystem::path& directory,const char* report
         bool written=std::fprintf(file,
             "35mmisle.private-diagnostic.v1\n%s\nExit status: %d\n"
             "Passive observation only; image identity is the latest offered native frame.\n"
+            "Renderer evidence, when available, belongs to a separately identified completed presentation.\n"
             "Save generation is the boot-loaded durable generation, not current RAM or a Save ACK ledger.\n"
             "Audio fidelity is UNQUALIFIED. Playback and these labels cannot settle the known\n"
             "short-attack envelope-rate discrepancy (.9.8.7); .35 tracks missing reference evidence.\n"
             "No automatic audible-issue detector is provided.\n"
             "No telemetry, upload, ROM bytes, profile inventory or private SDK state is included.\n"
             "For a report, share the run ID, source, epoch/entry/frame or GTL update, what happened,\n"
-            "and the expected result. Review error text for private filesystem paths before sharing.\n",
+            "and the expected result. Review the report before sharing.\n",
             report,status)>=0;
         if (std::fclose(file)!=0) written=false;
 #ifdef _WIN32
@@ -120,9 +130,18 @@ int run(int argc,Argument** argv) {
     auto report_purpose=isle::game_run_report::Purpose::disabled;
     std::filesystem::path report_directory;
     bool diagnostics=false;
+    std::optional<isle::gpu::Pin> pin;
+    if (std::basic_string_view<Argument>(argv[1]).starts_with(option_prefix)) { usage(std::cerr);return 2; }
     for (int index=2;index<argc;++index) {
         const std::basic_string_view<Argument> option(argv[index]);
         if (option==cpu_option) application_config.require_cpu_renderer=true;
+        else if (option==vulkan_option) {
+            if (pin||index+1==argc||
+                !(pin=isle::gpu::parse_pin(std::basic_string_view<Argument>(argv[++index])))) {
+                std::cerr<<"--vulkan-device requires one DEVICE_UUID[:DRIVER_UUID] selector and may not be repeated.\n";
+                return 2;
+            }
+        }
         else if (option==input_option) host_config.input=isle::game_host::InputMode::diagnostic_disabled;
         else if (option==diagnostics_option) diagnostics=true;
         else if (option==fullscreen_option||option==windowed_option) {
@@ -149,9 +168,19 @@ int run(int argc,Argument** argv) {
         }
         else { usage(std::cerr);return 2; }
     }
+    if (pin&&application_config.require_cpu_renderer) {
+        std::cerr<<"--cpu-renderer and --vulkan-device cannot be combined.\n";
+        return 2;
+    }
+    host_config.observe_renderer=diagnostics;
     const auto snapshot=isle::rom::read_snapshot(std::filesystem::path(argv[1]));
     auto catalog=isle::menu::hydrate(snapshot);
     if (!catalog) { std::cerr<<"Native application resources could not be admitted.\n";return 1; }
+    auto renderer_request=isle::gpu::capture_launch(application_config.require_cpu_renderer,pin);
+#ifdef __linux__
+    isle::gpu::prepare_linux_preference(renderer_request);
+#endif
+    isle::gpu::freeze_launch(renderer_request);
     // Host storage is declared before Owner: even exceptional unwinding keeps
     // the actual platform alive while Owner services retirement and joins.
     std::unique_ptr<isle::game_host::Host> platform;
@@ -222,6 +251,7 @@ int run(int argc,Argument** argv) {
     };
     try {
         for (;;) {
+            owner.begin_host_acquisition(application_epoch);
             auto made=isle::game_host::Host::create(snapshot,host_config);
             if (!made) {
                 owner.diagnostic_failure(made.message.data());

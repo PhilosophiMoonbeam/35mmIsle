@@ -224,6 +224,30 @@ Debug root), not a `/MD` prebuilt patched at application link time. The same
 static CRT policy applies to the core Windows presets. Hosted Runtime packaging
 still inspects every AMD64 PE's imports and rejects redistributable CRT imports.
 
+### Windows GPU preference
+
+On a hybrid Windows 11 PC, open **Settings → System → Display → Graphics**.
+Add a **Desktop app** and browse to the exact extracted Runtime executable
+you launch, `<extracted Runtime>\bin\35mmisle.exe` (not the ZIP, a shortcut,
+or a different copy). Open its **Options**, choose **High performance** or
+**Power saving**, and save. Completely exit and relaunch the app for the
+change to take effect. If you move the installation, add the new executable
+path. Use **Let Windows decide** to return to automatic behavior.
+
+Without an explicit Windows preference, the product's NVIDIA and AMD exports
+request high-performance graphics on drivers that honor them. They are
+advisory: the Windows per-app choice takes precedence where supported, and
+neither it nor the exports guarantee which OpenGL/WGL device the driver uses.
+[AMD's export does not apply to Vulkan](https://gpuopen.com/learn/amdpowerxpressrequesthighperformance/).
+The canonical Vulkan renderer selects separately from compatible devices
+visible to the Vulkan loader. To require one exact device, use
+`--vulkan-device DEVICE_UUID[:DRIVER_UUID]` (32 hex digits per UUID); an
+unavailable, ambiguous or incompatible pin fails rather than selecting
+another device. This flag does not select the OpenGL/WGL presentation GPU.
+
+The hosted Windows build checks the PE exports and their values in the staged
+and extracted Runtime, not which GPU renders on an actual Windows 11 machine.
+
 ### Preview8 candidate retention
 
 The existing [native workflow](../.github/workflows/native.yml) keeps ordinary

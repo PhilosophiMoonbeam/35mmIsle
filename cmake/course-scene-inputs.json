@@ -39,13 +39,13 @@
       "sha256": "6ac71b3e99b556d564eef874de56b502b7bb67a1ac1ee7026a831ae5eccce4c6"
     },
     "src/scene_graphics.cpp": {
-      "sha256": "1820125d305bec230cc0671e73f4b664a74bb6964ec91b53441837a3a8598a58"
+      "sha256": "363df41afa205c83e911dcc9c236c25a0fc6f26bc94c39b1cfb5487ec946f7c8"
     },
     "src/scene_graphics.hpp": {
-      "sha256": "0c58e995aa4a6ea6675579a719aad258f6e438a1b42a149bf8f3ed941b678954"
+      "sha256": "7edbe8faa97cfee6b97d5d667b6792d0128a1a58b23664552274c0911f470555"
     },
     "src/rsp_render.hpp": {
-      "sha256": "d90a83dcf18e035803c2bf4c9c8bb417a318d4e13a992f5905f652eff0e221fb"
+      "sha256": "7aac5a22f165d6f51bf2b3bc0b7a56a755cfbab49d8bd9370d3be2e668ea4b40"
     },
     "tests/course_scene_rsp_smoke.cpp": {
       "sha256": "a1f5b8a60bddd86a83207c5fcb4b3265021777e468454b41421ae640bdcef45c"

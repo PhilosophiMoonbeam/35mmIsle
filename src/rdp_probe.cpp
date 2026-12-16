@@ -1,4 +1,5 @@
 #include "rdp_fixture.hpp"
+#include "gpu_vulkan.hpp"
 
 #include "context.hpp"
 #include "device.hpp"
@@ -12,23 +13,29 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace {
 namespace probe = isle::rdp_probe;
+namespace gpu = isle::gpu;
 constexpr std::string_view renderer_pin = "1cecd042b2619bc505c12bfdc713808386f2b54d";
 #ifdef _WIN32
 using Argument = wchar_t;
 constexpr std::wstring_view cpu_argument = L"--cpu-device";
+constexpr std::wstring_view device_argument = L"--vulkan-device";
 constexpr std::wstring_view raw_argument = L"--raw-out";
 constexpr std::wstring_view help_argument = L"--help";
+constexpr std::wstring_view option_prefix = L"--";
 #else
 using Argument = char;
 constexpr std::string_view cpu_argument = "--cpu-device";
+constexpr std::string_view device_argument = "--vulkan-device";
 constexpr std::string_view raw_argument = "--raw-out";
 constexpr std::string_view help_argument = "--help";
+constexpr std::string_view option_prefix = "--";
 #endif
 
 const char *stage_name(probe::StageKind kind)
@@ -109,47 +116,24 @@ void write_raw_metadata(const std::filesystem::path &directory, const probe::Fix
     output.close();
 }
 
-void initialize_context(Vulkan::Context &context, bool cpu_only)
+void report_device(const Vulkan::Context &context, const gpu::VulkanReceipt &receipt)
 {
-    if (!Vulkan::Context::init_loader(nullptr))
-        throw std::runtime_error("Vulkan loader initialization failed; no real Vulkan backend is available");
-    if (!cpu_only) {
-        if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
-            throw std::runtime_error("headless Vulkan instance/device initialization failed");
-        return;
-    }
-    // The pinned API admits an explicit VkPhysicalDevice. CPU selection is based
-    // on its real Vulkan device type, never a name, ICD filename or environment guess.
-    if (!context.init_instance(nullptr, 0))
-        throw std::runtime_error("headless Vulkan instance initialization failed");
-    std::uint32_t count = 0;
-    if (vkEnumeratePhysicalDevices(context.get_instance(), &count, nullptr) != VK_SUCCESS || count == 0)
-        throw std::runtime_error("no Vulkan physical devices were enumerated");
-    std::vector<VkPhysicalDevice> devices(count);
-    if (vkEnumeratePhysicalDevices(context.get_instance(), &count, devices.data()) != VK_SUCCESS)
-        throw std::runtime_error("Vulkan physical-device enumeration failed");
-    for (std::uint32_t index = 0; index < count; ++index) {
-        VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(devices[index], &properties);
-        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
-            if (!context.init_device(devices[index], VK_NULL_HANDLE, nullptr, 0))
-                throw std::runtime_error("selected real CPU Vulkan device could not be initialized");
-            return;
-        }
-    }
-    throw std::runtime_error("--cpu-device requested but no VK_PHYSICAL_DEVICE_TYPE_CPU device exists");
-}
-
-void report_device(const Vulkan::Context &context)
-{
-    if (context.get_gpu() == VK_NULL_HANDLE || context.get_device() == VK_NULL_HANDLE)
-        throw std::runtime_error("Vulkan initialization returned no actual physical/logical device");
-    const auto &properties = context.get_gpu_props();
     const auto &features = context.get_enabled_device_features();
-    std::cout << "vulkan_device name=" << std::quoted(properties.deviceName)
-              << " vendor_id=" << properties.vendorID << " device_id=" << properties.deviceID
-              << " type=" << properties.deviceType << " driver_version=" << properties.driverVersion
-              << " driver_id=" << features.driver_id << " api_version=" << properties.apiVersion << '\n';
+    const auto &selection = receipt.selection;
+    std::cout << "vulkan_device name=" << std::quoted(receipt.name.data())
+              << " vendor_id=" << receipt.vendor_id << " device_id=" << receipt.device_id
+              << " type=" << context.get_gpu_props().deviceType << " driver_version=" << receipt.driver_version
+              << " driver_id=" << receipt.driver_id << " api_version=" << receipt.api_version
+              << " driver=" << std::quoted(receipt.driver.data()) << " kind=" << gpu::kind_name(receipt.kind)
+              << " selection=" << gpu::reason_name(selection.reason)
+              << " visible_discrete=" << selection.visible_discrete
+              << " rejected_discrete_api=" << selection.rejected_discrete_api
+              << " rejected_discrete_queue=" << selection.rejected_discrete_queue
+              << " rejected_discrete_storage8=" << selection.rejected_discrete_storage8
+              << " rejected_discrete_storage16=" << selection.rejected_discrete_storage16
+              << " ordinal_ignored=" << selection.ordinal_ignored
+              << " preference_unmet=" << selection.preference_unmet
+              << " tie_unresolved=" << selection.tie_unresolved << '\n';
     std::cout << "vulkan_enabled_features storage_buffer_16bit=" << features.vk11_features.storageBuffer16BitAccess
               << " storage_buffer_8bit=" << features.vk12_features.storageBuffer8BitAccess
               << " shader_int16=" << features.enabled_features.shaderInt16
@@ -162,40 +146,64 @@ void report_device(const Vulkan::Context &context)
 int run(int argc, Argument **argv)
 {
     bool cpu_only = false;
+    bool help = false;
+    std::optional<gpu::Pin> pin;
     std::filesystem::path raw_directory;
     for (int index = 1; index < argc; ++index) {
         const std::basic_string_view<Argument> argument(argv[index]);
         if (argument == cpu_argument) {
+            if (cpu_only) throw std::runtime_error("repeated --cpu-device");
             cpu_only = true;
+        } else if (argument == device_argument) {
+            if (pin) throw std::runtime_error("repeated --vulkan-device");
+            if (index + 1 == argc || !(pin = gpu::parse_pin(std::basic_string_view<Argument>(argv[++index]))))
+                throw std::runtime_error("--vulkan-device requires DEVICE_UUID[:DRIVER_UUID] (32 hex digits each)");
         } else if (argument == raw_argument && index + 1 < argc && raw_directory.empty()) {
-            raw_directory = argv[++index];
-            if (raw_directory.empty())
+            const std::basic_string_view<Argument> value(argv[++index]);
+            if (value.empty() || value.starts_with(option_prefix))
                 throw std::runtime_error("--raw-out requires a nonempty new directory");
+            raw_directory = value;
         } else if (argument == help_argument) {
-            std::cout << "35mmisle-rdp-probe [--cpu-device] [--raw-out NEW_DIRECTORY]\n"
-                         "Runs only a bounded original three-stage 64x48 RDP fixture; no ROM/frame input.\n"
-                         "Raw output: three stage snapshots of the 0x27000-byte region plus raw hidden bytes and packet metadata.\n";
-            return 0;
+            help = true;
         } else {
             throw std::runtime_error("unknown or incomplete argument");
         }
     }
+    if (cpu_only && pin) throw std::runtime_error("--cpu-device conflicts with --vulkan-device");
+    if (help) {
+        std::cout << "35mmisle-rdp-probe [--cpu-device | --vulkan-device DEVICE_UUID[:DRIVER_UUID]] [--raw-out NEW_DIRECTORY]\n"
+                     "Runs only a bounded original three-stage 64x48 RDP fixture; no ROM/frame input.\n"
+                     "Raw output: three stage snapshots of the 0x27000-byte region plus raw hidden bytes and packet metadata.\n";
+        return 0;
+    }
+    if (!raw_directory.empty()) {
+        // Inspect the entry without following symlinks, even with a trailing separator.
+        // Only create_directory below acquires the destination.
+        const auto status = !raw_directory.has_filename() && raw_directory.has_relative_path()
+            ? std::filesystem::symlink_status(raw_directory.parent_path())
+            : std::filesystem::symlink_status(raw_directory);
+        if (std::filesystem::exists(status))
+            throw std::runtime_error(std::filesystem::is_directory(status)
+                ? "--raw-out directory already exists; refusing to overwrite"
+                : "--raw-out destination already exists; refusing to overwrite");
+    }
     if constexpr (std::endian::native != std::endian::little)
         throw std::runtime_error("the probe requires a little-endian host for its raw word-swapped memory contract");
+    gpu::freeze_launch(gpu::capture_launch(cpu_only, pin));
     const auto fixture = probe::make_fixture();
-    if (!raw_directory.empty()) {
-        if (!std::filesystem::create_directory(raw_directory))
-            throw std::runtime_error("--raw-out directory already exists; refusing to overwrite");
-        write_raw_metadata(raw_directory, fixture);
-    }
 
-    // Destruction is reverse construction: callbacks and Device/Context owners
-    // survive CommandProcessor's destructor, which also idles its command ring.
+    // Callbacks, dispatch binding and Device/Context owners survive the
+    // processor's destructor, which idles its command ring.
     ErrorSink errors;
+    const gpu::VulkanDispatchScope dispatch(nullptr, true);
     Vulkan::Context context;
     context.set_notification_callback([&errors](const char *message) { errors.record("vulkan", message); });
-    initialize_context(context, cpu_only);
-    report_device(context);
+    const auto receipt = gpu::initialize_vulkan(context, gpu::request_for(false));
+    report_device(context, receipt);
+    const auto wait_device = [&] {
+        if (context.get_device_table().vkDeviceWaitIdle(context.get_device()) != VK_SUCCESS)
+            throw std::runtime_error("actual Vulkan device completion failed");
+    };
     Vulkan::Device device;
     device.set_context(context);
     RDP::CommandProcessor processor(device, nullptr, 0, probe::rdram_size, probe::hidden_size,
@@ -204,6 +212,14 @@ int run(int argc, Argument **argv)
     if (!processor.device_is_supported())
         throw std::runtime_error("actual Vulkan device does not satisfy pinned paraLLEl-RDP requirements");
     processor.idle();
+    wait_device();
+    if (errors.errors())
+        throw std::runtime_error("real backend reported validation errors during cold initialization");
+    if (!raw_directory.empty()) {
+        if (!std::filesystem::create_directory(raw_directory))
+            throw std::runtime_error("--raw-out directory already exists; refusing to overwrite");
+        write_raw_metadata(raw_directory, fixture);
+    }
     auto *rdram = static_cast<std::byte *>(processor.begin_read_rdram());
     auto *hidden = static_cast<std::byte *>(processor.begin_read_hidden_rdram());
     if (!rdram || !hidden)
@@ -241,19 +257,22 @@ int run(int argc, Argument **argv)
             // idle() flushes and waits on the real command/timeline work. There
             // is no VI end_frame or host-renderer substitute for completion.
             processor.idle();
-            const auto memory = std::span(static_cast<const std::byte *>(processor.begin_read_rdram()), probe::rdram_size);
-            const auto hidden_memory = std::span(static_cast<const std::byte *>(processor.begin_read_hidden_rdram()), probe::hidden_size);
-            if (!memory.data() || !hidden_memory.data())
+            wait_device();
+            const auto *rdram_bytes = static_cast<const std::byte *>(processor.begin_read_rdram());
+            const auto *hidden_bytes = static_cast<const std::byte *>(processor.begin_read_hidden_rdram());
+            if (!rdram_bytes || !hidden_bytes)
                 throw std::runtime_error("completed backend memory mapping failed");
+            const auto memory = std::span(rdram_bytes, probe::rdram_size);
+            const auto hidden_memory = std::span(hidden_bytes, probe::hidden_size);
+            if (errors.errors() != 0)
+                throw std::runtime_error("real backend reported " + std::to_string(errors.errors()) + " validation errors");
+            probe::validate_stage(stage.kind, memory, hidden_memory);
             if (!raw_directory.empty()) {
                 write_binary(raw_directory / (std::string(name) + "-rdram.bin"),
                     memory.subspan(probe::color_base, probe::region_end - probe::color_base));
                 write_binary(raw_directory / (std::string(name) + "-hidden.bin"),
                     hidden_memory.subspan(probe::color_base / 2, (probe::region_end - probe::color_base) / 2));
             }
-            if (errors.errors() != 0)
-                throw std::runtime_error("real backend reported " + std::to_string(errors.errors()) + " validation errors");
-            probe::validate_stage(stage.kind, memory, hidden_memory);
             ++completed;
             std::cout << "stage name=" << name << " packets=" << stage.packet_count << " words=" << words
                       << " triangles=" << triangles << " fills=" << fills << " texture_rectangles=" << texture_rectangles
@@ -263,9 +282,10 @@ int run(int argc, Argument **argv)
             throw;
         }
     }
-    processor.idle();
     std::cout << "rdp_probe complete=true stages=" << completed
-              << " errors=" << errors.errors() << " independent_reference_parity=not-established\n";
+              << " errors=" << errors.errors() << " independent_reference_parity=not-established"
+              << " vulkan_kind=" << gpu::kind_name(receipt.kind)
+              << " vulkan_selection=" << gpu::reason_name(receipt.selection.reason) << '\n';
     return 0;
 }
 } // namespace

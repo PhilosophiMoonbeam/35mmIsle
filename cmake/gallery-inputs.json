@@ -675,10 +675,10 @@
       "sha256": "b2e8294b61d096588f37f8c17dfeffbf7dac8507d0f844d2bb43a8577417b7b5"
     },
     "src/scene_graphics.cpp": {
-      "sha256": "1820125d305bec230cc0671e73f4b664a74bb6964ec91b53441837a3a8598a58"
+      "sha256": "363df41afa205c83e911dcc9c236c25a0fc6f26bc94c39b1cfb5487ec946f7c8"
     },
     "src/scene_graphics.hpp": {
-      "sha256": "0c58e995aa4a6ea6675579a719aad258f6e438a1b42a149bf8f3ed941b678954"
+      "sha256": "7edbe8faa97cfee6b97d5d667b6792d0128a1a58b23664552274c0911f470555"
     },
     "src/scene_services.cpp": {
       "sha256": "bcadd42d078e43272192867d2eaf151abb1f9a83c92f6e99e0c5132e6c5ff097"

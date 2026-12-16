@@ -510,8 +510,10 @@ void boundary_diagnostic(scene::Services& services,g::Frame& frame,player::Rende
              std::to_string(int(first))+" source="+std::to_string(int(source.status))+
              " returned="+std::to_string(c_suffix.returned)).c_str());
         while(frame.busy())if(renderer.poll()==g::Poll::pending)std::this_thread::yield();
-        require(!controller.has_pending(frame)&&!frame.submission()&&!frame.completed()&&
-            renderer.drawn_frame_counter()==before,"failed logical draw retained Photo ownership or counted/presented");
+        const auto completed=frame.completed();
+        require(!controller.has_pending(frame)&&!frame.submission()&&!completed&&
+            !completed.vulkan_device&&!completed.gpu_token&&renderer.drawn_frame_counter()==before,
+            "failed logical draw retained Photo ownership, counted/presented, or exposed GPU credit");
         native(renderer.set_postprocess(false));
         require(renderer.status()==first,"boundary cleanup replaced the first error");
         return;
@@ -525,6 +527,9 @@ void boundary_diagnostic(scene::Services& services,g::Frame& frame,player::Rende
         renderer.drawn_frame_counter()==before+1&&!frame.submission()&&
         frame.presentation_submission()==receipts.back().token&&receipts.front().token==suffix.token,
         "native boundary did not complete distinct real tasks as one logical presentation");
+    const auto completed=frame.completed();
+    require(bool(completed)&&completed.vulkan_device&&completed.gpu_token&&completed.gpu_token==receipts.back().token,
+        "native boundary did not present with its exact last real task token");
     const auto label="native-boundary-"+std::to_string(post_flags)+
         (suffix_lanes?"-suffix-lanes-"+std::to_string(suffix_lanes):"");
     std::ofstream report(output/(label+".tsv"));
@@ -544,14 +549,13 @@ void boundary_diagnostic(scene::Services& services,g::Frame& frame,player::Rende
         previous=receipt.token;
     }
     require(bool(report),"native boundary receipt evidence write failed");
-    save(output/(label+".rgba8"),frame.completed().rgba);
+    save(output/(label+".rgba8"),completed.rgba);
     if(!expected_image.empty())
-        require(std::ranges::equal(frame.completed().rgba,expected_image),
+        require(std::ranges::equal(completed.rgba,expected_image),
             "native task boundary changed the composed image from the same genuine producer inputs");
     if(suffix_lanes) {
         constexpr std::array<std::array<unsigned,4>,4> colors{{
             {255,0,0,255},{0,255,0,255},{0,0,255,255},{255,255,255,255}}};
-        const auto completed=frame.completed();
         for(unsigned lane=0;lane<4;++lane) if(suffix_lanes&(1u<<lane))
             for(unsigned y=100;y<108;++y) for(unsigned x=20+lane*12;x<28+lane*12;++x)
                 for(unsigned channel=0;channel<4;++channel)
@@ -559,6 +563,13 @@ void boundary_diagnostic(scene::Services& services,g::Frame& frame,player::Rende
                         "returning C suffix or sparse/reloaded lane did not reach the actual framebuffer");
     }
     native(renderer.release_completed());
+    // Independently read the receipt from this live Frame's actual executor.
+    g::SourceGpuBinding binding;
+    require(frame.acquire_source_gpu(binding)==g::SourceGpuAcquire::admitted&&binding.executor,
+        "joined native boundary did not release the shared executor");
+    const auto* device=&binding.executor->vulkan_device();
+    require(frame.release_source_gpu(binding),"native boundary could not return the shared executor");
+    require(completed.vulkan_device==device,"native boundary presented with a foreign device receipt");
 }
 // Isolated actual producer/GPU regression: deliberately NOT SourceMain's image
 // request path and NOT a Controller preparation window. PhotoScene's genuine
@@ -676,11 +687,15 @@ void source_queue_cases(scene::Services& services,g::Frame& frame,
         require(frame.busy()&&std::bit_cast<std::uint32_t>(renderer.drawn_frame_counter())==before+1u,
             "signed source counter did not advance once after whole draw returned before GPU completion");
         const auto admitted=renderer.drawn_frame_counter();
+        const auto token=frame.submission();
         g::Poll result;do {result=renderer.poll();if(result==g::Poll::pending) std::this_thread::yield();} while(result==g::Poll::pending);
         if(result!=g::Poll::completed) std::cerr<<"source FIFO draw failed in "<<name<<": "<<renderer.message()<<'\n';
         require(result==g::Poll::completed&&rows.calls==1&&renderer.drawn_frame_counter()==admitted,
             "actual GPU completion failed or advanced the independent Source draw counter");
-        save(output/(name+".rgba8"),frame.completed().rgba);
+        const auto completed=frame.completed();
+        require(bool(completed)&&completed.vulkan_device&&token&&completed.gpu_token==token,
+            "successful source FIFO draw lost its actual GPU terminal witness");
+        save(output/(name+".rgba8"),completed.rgba);
         return controller.ticket(frame);
     };
     const auto publish_release=[&](IslePlayerPhotoTicket ticket) {
@@ -756,14 +771,17 @@ void source_queue_cases(scene::Services& services,g::Frame& frame,
         "whole no-source draw did not advance its independent counter once");
     const auto empty_counter=renderer.drawn_frame_counter();
     g::Poll empty_result;do {empty_result=renderer.poll();if(empty_result==g::Poll::pending) std::this_thread::yield();} while(empty_result==g::Poll::pending);
+    const auto skipped=frame.completed();
     require(empty_result==g::Poll::completed&&renderer.drawn_frame_counter()==empty_counter&&
         frame.task_receipts().empty()&&!frame.presentation_submission(),
         "no-source logical completion fabricated a task or advanced the draw counter");
+    require(bool(skipped)&&!skipped.vulkan_device&&!skipped.gpu_token,
+        "no-source image reused GPU credit from the previous successful draw");
     for(std::size_t n=0;n<cameras.size();++n) {
         player::Renderer::Dispatch last{};native(renderer.dispatch_metadata(cameras[n],last));
         require(last.epoch==skipped_epochs[n],"hidden camera fabricated a new Source dispatch");
     }
-    save(output/"source-no-matching-task.rgba8",frame.completed().rgba);
+    save(output/"source-no-matching-task.rgba8",skipped.rgba);
     require(controller.queued_requests()==2&&!controller.has_pending(frame)&&same(detector.computed(),prior_computed),
         "no-task logical completion reused an old receipt or consumed Detector FIFO");
     for(std::size_t n=0;n<cameras.size();++n) native(isle_game_object_set_flags(services.game,cameras[n],flags[n]));
@@ -977,10 +995,11 @@ void task2_failure_diagnostic(scene::Services& services,g::Frame& frame,player::
     g::Poll result;
     do {result=renderer.poll();if(result==g::Poll::pending)std::this_thread::yield();} while(result==g::Poll::pending);
     const auto receipts=frame.task_receipts();
-    require(result==g::Poll::failed&&frame.quiescent()&&!frame.completed()&&!frame.submission()&&
+    const auto completed=frame.completed();
+    require(result==g::Poll::failed&&frame.quiescent()&&!completed&&!frame.submission()&&
         receipts.size()==2&&suffix.calls==1&&c_suffix.returned==1&&!evidence.calls,
         ("failed native task2: rsp="+std::to_string(rsp_fault)+" poll="+std::to_string(int(result))+
-         " quiescent="+std::to_string(frame.quiescent())+" image="+std::to_string(bool(frame.completed()))+
+         " quiescent="+std::to_string(frame.quiescent())+" image="+std::to_string(bool(completed))+
          " submission="+std::to_string(bool(frame.submission()))+" receipts="+std::to_string(receipts.size())+
          " C-observer="+std::to_string(suffix.calls)+" C-returned="+std::to_string(c_suffix.returned)+
          " post="+std::to_string(evidence.calls)).c_str());
@@ -991,6 +1010,8 @@ void task2_failure_diagnostic(scene::Services& services,g::Frame& frame,player::
     require(rsp_fault?(!second.token&&!bool(second.execution)):
         (second.token==first.token+1&&bool(second.execution)&&second.execution.full_syncs==1),
         "native task2 receipt confused synchronous RSP rejection with a real failed GPU token");
+    require(!completed.vulkan_device&&!completed.gpu_token,
+        "failed native task2 exposed GPU credit from either task");
     require(!controller.has_pending(frame)&&photo_owner.quiescent()&&detector.context_available(0)&&
         detector.context_available(1)&&controller.queued_requests()==2&&
         std::bit_cast<std::uint32_t>(renderer.drawn_frame_counter())==before+(begun?1u:0u),
@@ -1276,8 +1297,11 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output,Failure fai
                     require(warmed==g::Poll::completed&&warm.triangles&&warm.rectangles,
                         "Photo reuse setup did not complete actual geometry and UI");
                     const auto ticket=controller.ticket(frame);
+                    const auto completed=frame.completed();
                     require(ticket.submission&&ticket.submission==frame.presentation_submission(),
                         "Photo reuse setup did not own its actual completed task");
+                    require(bool(completed)&&completed.vulkan_device&&completed.gpu_token==ticket.submission,
+                        "Photo reuse setup did not present its actual GPU terminal");
                     warmed_contexts[n]=ticket.context;
                     native(renderer.release_completed());
                     tick();
@@ -1303,6 +1327,9 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output,Failure fai
             if(failure==Failure::after_prefix||failure==Failure::after_seal||failure==Failure::nested_wire) {
                 require(!begun&&!frame.submission()&&frame.quiescent()&&!controller.has_pending(frame)&&photo.quiescent(),
                     "source preparation failure retained sink/ticket or fabricated a GPU submission/completion");
+                const auto completed=frame.completed();
+                require(!completed&&!completed.vulkan_device&&!completed.gpu_token,
+                    "source preparation failure exposed GPU credit from a prior draw");
                 require(failure!=Failure::after_prefix||detection.context==warmed_contexts[0],
                     "pre-submission failure did not reuse the previously completed Photo context");
                 require(failure!=Failure::nested_wire||source.status==ISLE_GAME_EXHAUSTED,"nested C GBI failure did not preserve exact exhaustion status");
@@ -1327,6 +1354,9 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output,Failure fai
                 if(failure==Failure::completed_memory||failure==Failure::removed_callback_memory) {
                     require(result==g::Poll::failed&&frame.failed_submission(actual_token)&&!controller.has_pending(frame)&&photo.quiescent(),
                         "actual completed-memory failure did not retire its exact failed ticket");
+                    const auto completed=frame.completed();
+                    require(!completed&&!completed.vulkan_device&&!completed.gpu_token,
+                        "actual completed-memory failure exposed GPU credit");
                     if(failure==Failure::completed_memory) {
                         const auto receipts=frame.task_receipts();
                         require(receipts.size()==2&&receipts[0].completed&&!receipts[0].failed&&
@@ -1347,9 +1377,12 @@ void run(rom::Snapshot& snapshot,const std::filesystem::path& output,Failure fai
                     }
                 } else {
                     require(result==g::Poll::completed&&evidence.calls==1&&evidence.triangles&&evidence.rectangles,"normal original C camera did not execute actual geometry and UI");
+                    const auto completed=frame.completed();
+                    require(bool(completed)&&completed.vulkan_device&&completed.gpu_token==actual_token,
+                        "normal original C camera did not present its actual GPU terminal");
                     const auto ticket=controller.ticket(frame);require(!detector.published().present,"source Photo published before native OM CopyInfo");
                     tick();require(detector.published().context==ticket.context,"later actual OM CopyInfo did not publish completed source Photo");
-                    save(output/"normal.rgba8",frame.completed().rgba);save(output/"normal.rgba16be",evidence.color);save(output/"normal.depth16be",evidence.depth);
+                    save(output/"normal.rgba8",completed.rgba);save(output/"normal.rgba16be",evidence.color);save(output/"normal.depth16be",evidence.depth);
                     require(evidence.contains(0xff10013fu,frame_layout.depth)&&evidence.contains(0xff10013fu,0x3b5000u+(frame.submission_context()?0x25800u:0u)),
                         "source border packets did not bind actual depth then physical color targets");
                     require(evidence.contains(0xe3000a01u,0)&&evidence.contains(0xe200001cu,0),"normal borders were not source ONE_CYCLE/NOOP packets");

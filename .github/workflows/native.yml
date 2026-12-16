@@ -300,6 +300,27 @@ jobs:
           $unpack = Join-Path $env:RUNNER_TEMP ("35mmIsle unpack 路径 " + [guid]::NewGuid().ToString('N'))
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $unpack -ErrorAction Stop
           $product = Join-Path $unpack $root
+          $stagedExe = Join-Path $packageDirectory "_CPack_Packages/win64/ZIP/$root/bin/35mmisle.exe"
+          $extractedExe = Join-Path $product 'bin/35mmisle.exe'
+          python -B tools/check_windows_gpu_exports.py $stagedExe $extractedExe
+          if ($LASTEXITCODE -ne 0) { throw "Runtime GPU export verification failed" }
+          $mt = Join-Path $env:WindowsSdkVerBinPath 'x64/mt.exe'
+          foreach ($exe in @($stagedExe, $extractedExe)) {
+            $manifest = Join-Path $unpack 'product.manifest'
+            & $mt -nologo "-inputresource:$exe;#1" "-out:$manifest"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot extract product PE manifest: $exe" }
+            [xml]$xml = Get-Content -LiteralPath $manifest -Raw -Encoding utf8
+            $ns = [System.Xml.XmlNamespaceManager]::new($xml.NameTable)
+            $ns.AddNamespace('v1', 'urn:schemas-microsoft-com:asm.v1')
+            $ns.AddNamespace('v3', 'urn:schemas-microsoft-com:asm.v3')
+            $ns.AddNamespace('cp', 'http://schemas.microsoft.com/SMI/2019/WindowsSettings')
+            $level = $xml.SelectSingleNode('/v1:assembly/v3:trustInfo/v3:security/v3:requestedPrivileges/v3:requestedExecutionLevel', $ns)
+            $codePage = $xml.SelectSingleNode('/v1:assembly/v3:application/v3:windowsSettings/cp:activeCodePage', $ns)
+            if ($level.level -cne 'asInvoker' -or $level.uiAccess -cne 'false' -or $codePage.InnerText -cne 'UTF-8') {
+              throw "Runtime PE manifest does not declare UTF-8 and asInvoker without UI elevation: $exe"
+            }
+            Remove-Item -LiteralPath $manifest -ErrorAction Stop
+          }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $visualStudio = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
           if ($LASTEXITCODE -ne 0 -or $visualStudio.Count -ne 1) { throw "Cannot locate selected Visual Studio x64 tools" }

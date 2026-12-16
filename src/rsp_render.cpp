@@ -1,4 +1,5 @@
 #include "rsp_render.hpp"
+#include "gpu_vulkan.hpp"
 
 #include "context.hpp"
 #include "device.hpp"
@@ -15,7 +16,6 @@
 #include <string>
 #include <thread>
 #include <utility>
-#include <vector>
 
 namespace isle::rsp {
 namespace {
@@ -47,31 +47,26 @@ private:
     std::string first_;
 };
 
-void initialize_context(Vulkan::Context& context, bool cpu_only) {
-    require(Vulkan::Context::init_loader(nullptr), "canonical Vulkan loader initialization failed");
-    if (!cpu_only) {
-        require(context.init_instance_and_device(nullptr, 0, nullptr, 0),
-                "canonical headless Vulkan instance/device initialization failed");
-        return;
+struct VulkanResources {
+    // Keep diagnostic callbacks alive through processor, device and context
+    // teardown, including when an executor fails during cold construction.
+    ErrorSink errors;
+    std::optional<Vulkan::Context> context{std::in_place};
+    std::optional<Vulkan::Device> device;
+    std::optional<RDP::CommandProcessor> processor;
+
+    ~VulkanResources() {
+        if (!context->get_instance()) return;
+        const gpu::VulkanDispatchScope dispatch(&*context, true);
+        processor.reset();
+        device.reset();
+        context.reset();
     }
-    require(context.init_instance(nullptr, 0), "canonical Vulkan instance initialization failed");
-    std::uint32_t count = 0;
-    require(vkEnumeratePhysicalDevices(context.get_instance(), &count, nullptr) == VK_SUCCESS && count != 0,
-            "canonical executor found no actual Vulkan physical device");
-    std::vector<VkPhysicalDevice> devices(count);
-    require(vkEnumeratePhysicalDevices(context.get_instance(), &count, devices.data()) == VK_SUCCESS,
-            "canonical Vulkan physical-device enumeration failed");
-    for (std::uint32_t index = 0; index < count; ++index) {
-        VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(devices[index], &properties);
-        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
-            require(context.init_device(devices[index], VK_NULL_HANDLE, nullptr, 0),
-                    "canonical executor could not initialize its actual CPU Vulkan device");
-            return;
-        }
+
+    bool wait_device() const {
+        return context->get_device_table().vkDeviceWaitIdle(context->get_device()) == VK_SUCCESS;
     }
-    throw std::runtime_error("canonical executor requires VK_PHYSICAL_DEVICE_TYPE_CPU but none exists");
-}
+};
 
 const char* error_name(Error error) noexcept {
     switch (error) {
@@ -99,30 +94,39 @@ const char* error_name(Error error) noexcept {
 }
 } // namespace
 
-struct CanonicalExecutor::Impl {
+struct CanonicalExecutor::Impl : VulkanResources {
     enum class GpuPhase { pending, failure_needs_owner, draining, ready };
     enum class GpuWork { none, execute, drain };
 
-    Impl(bool require_cpu, Limits requested) : limits(requested), packets(requested.packet_words) {
-        context.set_notification_callback([this](const char* message) { errors.record(message); });
-        initialize_context(context, require_cpu);
-        require(context.get_gpu() != VK_NULL_HANDLE && context.get_device() != VK_NULL_HANDLE,
-                "canonical initialization returned no actual Vulkan device");
-        errors.require_clean();
-        device.set_context(context);
-        processor.emplace(device, nullptr, 0, rdram_bytes, hidden_bytes,
-            RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT);
-        processor->set_validation_interface(&errors);
-        require(processor->device_is_supported(),
-                "canonical Vulkan device does not support pinned paraLLEl-RDP");
-        processor->idle();
-        require(vkDeviceWaitIdle(context.get_device()) == VK_SUCCESS,
-                "canonical cold device completion failed");
-        auto* memory = static_cast<std::uint32_t*>(processor->begin_read_rdram());
-        require(memory != nullptr, "canonical processor-owned RDRAM mapping failed");
-        require(reinterpret_cast<std::uintptr_t>(memory) % alignof(std::uint32_t) == 0,
-                "canonical RDRAM mapping is not word aligned");
-        words = {memory, rdram_bytes / sizeof(std::uint32_t)};
+    Impl(bool require_cpu, Limits requested)
+        : limits(requested), packets(requested.packet_words), receipt([&] {
+            context->set_notification_callback([this](const char* message) { errors.record(message); });
+            return gpu::initialize_vulkan(*context, gpu::request_for(require_cpu));
+        }()) {
+        {
+            const gpu::VulkanDispatchScope dispatch(&*context);
+            errors.require_clean();
+            device.emplace().set_context(*context);
+            try {
+                processor.emplace(*device, nullptr, 0, rdram_bytes, hidden_bytes,
+                    RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT);
+                processor->set_validation_interface(&errors);
+                require(processor->device_is_supported(),
+                        "canonical Vulkan device does not support pinned paraLLEl-RDP");
+                processor->idle();
+            } catch (...) {
+                // No RAM-borrowing JIT has been constructed yet. Tear down
+                // any initialized ring before allowing another Volk binding.
+                processor.reset();
+                throw;
+            }
+            require(wait_device(), "canonical cold device completion failed");
+            auto* memory = static_cast<std::uint32_t*>(processor->begin_read_rdram());
+            require(memory != nullptr, "canonical processor-owned RDRAM mapping failed");
+            require(reinterpret_cast<std::uintptr_t>(memory) % alignof(std::uint32_t) == 0,
+                    "canonical RDRAM mapping is not word aligned");
+            words = {memory, rdram_bytes / sizeof(std::uint32_t)};
+        }
         // The pinned processor has already initialized hidden to 0x03 once,
         // during cold construction. Never redundantly fill it from the CPU or
         // reset it on a task. Caller admission initializes task-used RDRAM.
@@ -151,7 +155,10 @@ struct CanonicalExecutor::Impl {
             if (work == GpuWork::drain) {
                 // The creating thread has already destroyed the RAM-borrowing
                 // JIT. Keep all backend dependencies alive through this drain.
-                processor.reset();
+                {
+                    const gpu::VulkanDispatchScope dispatch(&*context);
+                    processor.reset();
+                }
                 completed_rdram = completed_hidden = nullptr;
                 {
                     std::lock_guard lock(gpu_mutex);
@@ -161,16 +168,21 @@ struct CanonicalExecutor::Impl {
                 continue;
             }
             auto phase = GpuPhase::ready;
+            std::optional<gpu::VulkanDispatchScope> ring_dispatch;
             try {
                 errors.require_clean();
+                ring_dispatch.emplace(&*context);
                 // CPU preparation and the real RSP have ceased all RAM access.
                 // Packets remain immutable until completed() retires this token.
                 for (const auto& packet : packets.packets())
                     processor->enqueue_command(static_cast<unsigned>(packet.count),
                                                packets.words().data() + packet.offset);
+                // MetaSignalTimeline flushes queues and resets the pending
+                // counters (no later GPU work from MetaIdle).
                 processor->idle();
-                require(vkDeviceWaitIdle(context.get_device()) == VK_SUCCESS,
-                        "canonical Vulkan device completion failed");
+                ring_dispatch.reset();
+                // Device wait and mapping use only the committed device table.
+                require(wait_device(), "canonical Vulkan device completion failed");
                 errors.require_clean();
                 completed_rdram = static_cast<const std::byte*>(processor->begin_read_rdram());
                 completed_hidden = static_cast<const std::byte*>(processor->begin_read_hidden_rdram());
@@ -179,8 +191,15 @@ struct CanonicalExecutor::Impl {
                 errors.require_clean();
             } catch (...) {
                 gpu_failure = std::current_exception();
-                // Stop using the processor before requesting owner-side JIT
-                // retirement. Failure is not ready until the later drain job.
+                if (ring_dispatch) {
+                    // Submission can fail with packets already queued. Idle
+                    // bypasses the dump writer and waits for its coherency
+                    // marker before another executor can rebind Volk.
+                    processor->idle();
+                    ring_dispatch.reset();
+                }
+                // The owner must retire the JIT before the worker can destroy
+                // the processor that owns its RAM. Neither handoff holds Volk.
                 phase = GpuPhase::failure_needs_owner;
             }
             {
@@ -224,8 +243,8 @@ struct CanonicalExecutor::Impl {
             }
             std::unique_lock lock(gpu_mutex);
             gpu_condition.wait(lock, [this] {
-                const auto phase = gpu_phase.load(std::memory_order_acquire);
-                return phase == GpuPhase::ready || phase == GpuPhase::failure_needs_owner;
+                const auto observed = gpu_phase.load(std::memory_order_acquire);
+                return observed == GpuPhase::ready || observed == GpuPhase::failure_needs_owner;
             });
         }
     }
@@ -235,21 +254,19 @@ struct CanonicalExecutor::Impl {
         // The JIT retains the mapped RAM pointer. Destroy it BEFORE the actual
         // processor allocation, also on failure/cancellation, never afterwards.
         machine.reset();
+        const gpu::VulkanDispatchScope dispatch(&*context);
         processor.reset();
         words = {};
     }
 
-    // Reverse destruction preserves diagnostics/Vulkan dependencies through the
-    // processor's drain and destroys the RAM-borrowing machine before its owner.
+    // Derived members (especially the RAM-borrowing machine) are destroyed
+    // before VulkanResources drains its processor and destroys the context.
     const std::thread::id creator = std::this_thread::get_id();
     Limits limits;
     PacketBuffer packets;
+    const gpu::VulkanReceipt receipt;
     Result result{};
     bool result_valid = false;
-    ErrorSink errors;
-    Vulkan::Context context;
-    Vulkan::Device device;
-    std::optional<RDP::CommandProcessor> processor;
     std::optional<Machine> machine;
     std::span<std::uint32_t> words;
     bool preparing = false;
@@ -280,6 +297,11 @@ CanonicalExecutor::~CanonicalExecutor() {
         try { retire(impl_->active_token); }
         catch (...) { /* Retire already drained/poisoned; destruction cannot report a frame. */ }
     }
+}
+
+const gpu::VulkanReceipt& CanonicalExecutor::vulkan_device() const noexcept {
+    impl_->require_creator_noexcept();
+    return impl_->receipt;
 }
 
 CanonicalExecutor::PreparationLease::PreparationLease(Impl& owner) noexcept : owner_(&owner) {}
@@ -432,6 +454,7 @@ CanonicalExecutor::PreparationLease CanonicalExecutor::begin_preparation() {
     require(!state.preparing && !state.executing && !state.leased,
             "canonical memory is already preparing, executing or leased");
     require(!state.poisoned, "canonical executor is poisoned; a new cold session is required");
+    const gpu::VulkanDispatchScope dispatch(&*state.context);
     state.preparing = true;
     try {
         state.errors.require_clean();
@@ -541,8 +564,8 @@ CanonicalExecutor::MemoryLease CanonicalExecutor::wait_completed(Token token) {
     state.require_creator();
     require(token != 0 && token == state.active_token && state.executing,
             "canonical completion requires the outstanding execution token");
-    // The owner must retire the JIT before a failed worker may drain its RAM.
-    // completed() then consumes/rethrows that failure only after the real drain.
+    // The owner must retire the JIT before the worker destroys the failed
+    // processor. completed() consumes/rethrows the failure after destruction.
     state.wait_for_gpu();
     return completed(token);
 }

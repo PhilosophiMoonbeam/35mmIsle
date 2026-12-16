@@ -7,6 +7,8 @@
 #include <memory>
 #include <span>
 
+namespace isle::gpu { struct VulkanReceipt; }
+
 namespace isle::rsp {
 // One processor-owned persistent RDRAM/hidden allocation and one actual RSP
 // machine. Every operation, including lease access/move/destruction, belongs to
@@ -108,6 +110,8 @@ public:
     // Null until its actual machine returns a Result. Invalidated by the next
     // begin call; never a GPU completion fence or authority to map memory.
     const Result* attempted_result() const noexcept;
+    // Immutable selected/committed Vulkan device, not evidence of task completion.
+    const gpu::VulkanReceipt& vulkan_device() const noexcept;
     // Consume exclusive CPU-only preparation without publishing a result mapping,
     // task or receipt. All writers must end first. Flush writes and release CPU
     // ownership; preserve any prior completed task, but do not replay its callback.

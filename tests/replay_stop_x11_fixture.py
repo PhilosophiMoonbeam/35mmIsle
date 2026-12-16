@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""Standalone ROMless painter/input receiver for an owned Xvfb seat.
+
+Start `painter [--no-pid]` or `peer [--fake-pid PID]` with the seat's DISPLAY
+and XAUTHORITY. The peer has no window unless given the spoofed PID hint.
+After an XSync barrier the client emits READY <decimal XID> (0 for no window).
+
+Send one newline-terminated ASCII command at a time (128 bytes max):
+  REPAINT / CHANGE              redraw the current / switch to the other pattern
+  FOCUS / BLUR                  focus the painter / transfer focus to the root
+  MAP / UNMAP                   map / unmap without implicitly drawing or focusing
+  OVERLAY / UNOCCLUDE           cover / uncover part of the painter with a sibling
+  SHAPE / UNSHAPE               set half-width bounding shape / restore the default
+  REMAP                         change Escape's server keymap row to a function key
+  CLONE                         open and close one actual same-PID X11 connection
+  FOREIGN DOWN|UP <keycode>     send one fixture-owned XTEST key transition
+  PID <decimal PID>             replace the painter's optional PID hint
+  SYNTH <XID> <damage> <type>    send a synthetic DamageNotify to the painter XID
+  READ                          consume one real key event: KEY +code, KEY -code,
+                                or EMPTY; codes are decimal server keycodes
+  REPEAT                        return REPEAT 0 or REPEAT 1 from the server
+  CLOSE                         close the connection, then ACK and exit
+Other successful mutations return ACK after XSync. The peer accepts only CLOSE.
+EOF also closes the connection and exits, without a reply. ERROR <status> is
+terminal; no request text, auth data or image data is printed.
+"""
+
+import ctypes as C
+import os
+import re
+import sys
+from contextlib import closing
+
+
+_WIDTH, _HEIGHT = 640, 480
+_X, _Y = 80, 60
+_PALETTES = (
+    (0xD42351, 0x34B27A, 0x426BD9, 0xF4C04C),
+    (0x16454C, 0xEF7656, 0x849F28, 0x7E43B6),
+)
+_KEY_PRESS, _KEY_RELEASE = 2, 3
+_KEY_MASK = (1 << 0) | (1 << 1)
+_FOCUS_CHANGE_MASK = 1 << 21
+_REVERT_TO_PARENT = 2
+_CURRENT_TIME = 0
+_XA_CARDINAL = 6
+_PROP_MODE_REPLACE = 0
+_DAMAGE_REPORT_NONEMPTY = 3
+_SHAPE_BOUNDING = 0
+_SHAPE_SET = 0
+_UNSORTED = 0
+_XK_ESCAPE = 0xFF1B
+_MAX_LINE = 128
+
+_DPY = C.c_void_p
+_XID = C.c_ulong
+_GC = C.c_void_p
+_ERROR_HANDLER = C.CFUNCTYPE(C.c_int, _DPY, C.c_void_p)
+_IO_ERROR_HANDLER = C.CFUNCTYPE(C.c_int, _DPY)
+
+
+class _Failure(RuntimeError):
+    pass
+
+
+class _Color(C.Structure):
+    _fields_ = [
+        ("pixel", C.c_ulong),
+        ("red", C.c_ushort), ("green", C.c_ushort), ("blue", C.c_ushort),
+        ("flags", C.c_char), ("pad", C.c_char),
+    ]
+
+
+class _VisualInfo(C.Structure):
+    _fields_ = [("visual", C.c_void_p), ("id", C.c_ulong), ("screen", C.c_int),
+                ("depth", C.c_int), ("kind", C.c_int),
+                ("red", C.c_ulong), ("green", C.c_ulong), ("blue", C.c_ulong),
+                ("entries", C.c_int), ("bits_per_rgb", C.c_int)]
+
+
+class _WindowAttributes(C.Structure):
+    _fields_ = [("background", C.c_ulong), ("background_pixel", C.c_ulong),
+                ("border", C.c_ulong), ("border_pixel", C.c_ulong),
+                ("bit_gravity", C.c_int), ("win_gravity", C.c_int), ("backing_store", C.c_int),
+                ("backing_planes", C.c_ulong), ("backing_pixel", C.c_ulong),
+                ("save_under", C.c_int), ("event_mask", C.c_long), ("propagate", C.c_long),
+                ("override_redirect", C.c_int), ("colormap", C.c_ulong), ("cursor", C.c_ulong)]
+
+
+class _Rectangle(C.Structure):
+    _fields_ = [
+        ("x", C.c_short), ("y", C.c_short),
+        ("width", C.c_ushort), ("height", C.c_ushort),
+    ]
+
+
+_EVENT_HEADER = [
+    ("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int),
+    ("display", _DPY),
+]
+
+
+class _KeyEvent(C.Structure):
+    _fields_ = _EVENT_HEADER + [
+        ("window", _XID), ("root", _XID), ("subwindow", _XID), ("time", C.c_ulong),
+        ("x", C.c_int), ("y", C.c_int), ("x_root", C.c_int), ("y_root", C.c_int),
+        ("state", C.c_uint), ("keycode", C.c_uint), ("same_screen", C.c_int),
+    ]
+
+
+class _DamageEvent(C.Structure):
+    _fields_ = _EVENT_HEADER + [
+        ("drawable", _XID), ("damage", _XID), ("level", C.c_int), ("more", C.c_int),
+        ("timestamp", C.c_ulong), ("area", _Rectangle), ("geometry", _Rectangle),
+    ]
+
+
+class _Event(C.Union):
+    _fields_ = [
+        ("type", C.c_int), ("key", _KeyEvent), ("damage", _DamageEvent),
+        ("pad", C.c_long * 24),
+    ]
+
+
+class _KeyboardState(C.Structure):
+    _fields_ = [
+        ("key_click_percent", C.c_int), ("bell_percent", C.c_int),
+        ("bell_pitch", C.c_uint), ("bell_duration", C.c_uint), ("led_mask", C.c_ulong),
+        ("global_auto_repeat", C.c_int), ("auto_repeats", C.c_char * 32),
+    ]
+
+
+def _load(soname, signatures):
+    try:
+        lib = C.CDLL(soname)
+    except OSError:
+        raise _Failure("LIBRARY") from None
+    for name, result, *args in signatures:
+        symbol = getattr(lib, name)
+        symbol.restype = result
+        symbol.argtypes = args
+    return lib
+
+
+def _xlib():
+    i, u, l, ul, p = C.c_int, C.c_uint, C.c_long, C.c_ulong, C.c_void_p
+    return _load("libX11.so.6", (
+        ("XOpenDisplay", _DPY, C.c_char_p),
+        ("XCloseDisplay", i, _DPY),
+        ("XSetErrorHandler", _ERROR_HANDLER, _ERROR_HANDLER),
+        ("XSetIOErrorHandler", _IO_ERROR_HANDLER, _IO_ERROR_HANDLER),
+        ("XDefaultScreen", i, _DPY),
+        ("XDisplayWidth", i, _DPY, i),
+        ("XDisplayHeight", i, _DPY, i),
+        ("XDefaultDepth", i, _DPY, i),
+        ("XRootWindow", _XID, _DPY, i),
+        ("XBlackPixel", ul, _DPY, i),
+        ("XDefaultColormap", _XID, _DPY, i),
+        ("XDefaultVisual", p, _DPY, i),
+        ("XMatchVisualInfo", i, _DPY, i, i, i, C.POINTER(_VisualInfo)),
+        ("XCreateColormap", _XID, _DPY, _XID, p, i),
+        ("XListInstalledColormaps", C.POINTER(_XID), _DPY, _XID, C.POINTER(i)),
+        ("XCreateWindow", _XID, _DPY, _XID, i, i, u, u, u, i, u, p, ul, C.POINTER(_WindowAttributes)),
+        ("XAllocColor", i, _DPY, _XID, C.POINTER(_Color)),
+        ("XCreateSimpleWindow", _XID, _DPY, _XID, i, i, u, u, u, ul, ul),
+        ("XCreatePixmap", _XID, _DPY, _XID, u, u, u),
+        ("XCreateGC", _GC, _DPY, _XID, ul, p),
+        ("XSetGraphicsExposures", i, _DPY, _GC, i),
+        ("XFreeGC", i, _DPY, _GC),
+        ("XSetForeground", i, _DPY, _GC, ul),
+        ("XFillRectangle", i, _DPY, _XID, _GC, i, i, u, u),
+        ("XCopyArea", i, _DPY, _XID, _XID, _GC, i, i, u, u, i, i),
+        ("XMapWindow", i, _DPY, _XID),
+        ("XUnmapWindow", i, _DPY, _XID),
+        ("XDestroyWindow", i, _DPY, _XID),
+        ("XSetInputFocus", i, _DPY, _XID, i, ul),
+        ("XInternAtom", _XID, _DPY, C.c_char_p, i),
+        ("XChangeProperty", i, _DPY, _XID, _XID, _XID, i, i, p, i),
+        ("XSelectInput", i, _DPY, _XID, l),
+        ("XSendEvent", i, _DPY, _XID, i, l, C.POINTER(_Event)),
+        ("XPending", i, _DPY),
+        ("XNextEvent", i, _DPY, C.POINTER(_Event)),
+        ("XGetKeyboardControl", i, _DPY, C.POINTER(_KeyboardState)),
+        ("XKeysymToKeycode", C.c_ubyte, _DPY, ul),
+        ("XGetKeyboardMapping", C.POINTER(ul), _DPY, u, i, C.POINTER(i)),
+        ("XChangeKeyboardMapping", i, _DPY, i, i, C.POINTER(ul), i),
+        ("XFree", i, p),
+        ("XSync", i, _DPY, i),
+    ))
+
+
+@_IO_ERROR_HANDLER
+def _connection_lost(_display):
+    # Xlib requires this callback not to return. The harness observes actual EOF
+    # and a failed wait status; there cannot be an ACK after connection loss.
+    os._exit(1)
+
+
+class _Connection:
+    def __init__(self):
+        name = os.environ.get("DISPLAY", "")
+        if not re.fullmatch(r":[0-9]{1,5}(?:\.0)?", name) or not os.environ.get("XAUTHORITY"):
+            raise _Failure("DISPLAY")
+        self.x = _xlib()
+        self.failed = False
+        self.gc = None
+        self.error_handler = _ERROR_HANDLER(self._record_error)
+        self.x.XSetErrorHandler(self.error_handler)
+        self.x.XSetIOErrorHandler(_connection_lost)
+        self.dpy = self.x.XOpenDisplay(name.encode("ascii"))
+        if not self.dpy:
+            raise _Failure("CONNECT")
+
+    def _record_error(self, _display, _event):
+        self.failed = True
+        return 0
+
+    def sync(self):
+        self.x.XSync(self.dpy, False)
+        if self.failed:
+            raise _Failure("X11")
+
+    def close(self):
+        if self.gc:
+            self.x.XFreeGC(self.dpy, self.gc)
+        self.x.XCloseDisplay(self.dpy)
+        if self.failed:
+            raise _Failure("X11")
+
+
+class _Painter:
+    def __init__(self, connection, pid, mode="painter"):
+        self.connection = connection
+        self.x, self.dpy = connection.x, connection.dpy
+        screen = self.x.XDefaultScreen(self.dpy)
+        depth = self.x.XDefaultDepth(self.dpy, screen)
+        size = self.x.XDisplayWidth(self.dpy, screen), self.x.XDisplayHeight(self.dpy, screen)
+        if size != (800, 600) or depth != 24:
+            raise _Failure("SCREEN")
+        self.root = self.x.XRootWindow(self.dpy, screen)
+        self.black = self.x.XBlackPixel(self.dpy, screen)
+        if mode in ("private-truecolor", "directcolor"):
+            self.window, colormap = self._private_window(screen, mode == "directcolor")
+        else:
+            self.window = self._window(_X, _Y, _WIDTH, _HEIGHT)
+            colormap = self.x.XDefaultColormap(self.dpy, screen)
+        self.overlay = 0
+        self.damage_lib = None
+        self.shape_lib = None
+        self.test_lib = None
+        self.pattern = 0
+        self.canvas = self.x.XCreatePixmap(self.dpy, self.window, _WIDTH, _HEIGHT, depth)
+        connection.gc = self.gc = self.x.XCreateGC(self.dpy, self.canvas, 0, None)
+        if not self.gc:
+            raise _Failure("GRAPHICS")
+        self.x.XSetGraphicsExposures(self.dpy, self.gc, False)
+        self.pixels = tuple(
+            tuple(self._pixel(colormap, rgb) for rgb in palette) for palette in _PALETTES
+        )
+        if pid is not None:
+            self.set_pid(pid)
+        self.x.XSelectInput(self.dpy, self.window, _KEY_MASK)
+        self.x.XMapWindow(self.dpy, self.window)
+        self._focus(self.window)
+        self.paint()
+
+    def _private_window(self, screen, direct):
+        if direct:
+            info = _VisualInfo()
+            if not self.x.XMatchVisualInfo(self.dpy, screen, 24, 5, C.byref(info)):
+                raise _Failure("VISUAL")
+            visual = info.visual
+        else:
+            visual = self.x.XDefaultVisual(self.dpy, screen)
+        colormap = self.x.XCreateColormap(self.dpy, self.root, visual, 0)
+        attrs = _WindowAttributes(colormap=colormap)
+        window = self.x.XCreateWindow(self.dpy, self.root, _X, _Y, _WIDTH, _HEIGHT, 0,
+                                     24, 1, visual, (1 << 13) | (1 << 3), C.byref(attrs))
+        count = C.c_int()
+        installed = self.x.XListInstalledColormaps(self.dpy, window, C.byref(count))
+        if not installed:
+            raise _Failure("COLORMAP")
+        try:
+            if not 0 < count.value <= 16 or colormap in installed[:count.value]:
+                raise _Failure("COLORMAP")
+        finally:
+            self.x.XFree(installed)
+        return window, colormap
+
+    def _window(self, x, y, width, height):
+        return self.x.XCreateSimpleWindow(
+            self.dpy, self.root, x, y, width, height, 0, self.black, self.black,
+        )
+
+    def _pixel(self, colormap, rgb):
+        red, green, blue = (((rgb >> shift) & 0xFF) * 257 for shift in (16, 8, 0))
+        color = _Color(red=red, green=green, blue=blue, flags=b"\x07")
+        if not self.x.XAllocColor(self.dpy, colormap, C.byref(color)):
+            raise _Failure("COLOR")
+        return color.pixel
+
+    def _focus(self, window):
+        self.x.XSetInputFocus(self.dpy, window, _REVERT_TO_PARENT, _CURRENT_TIME)
+
+    def set_pid(self, pid):
+        atom = self.x.XInternAtom(self.dpy, b"_NET_WM_PID", False)
+        # XChangeProperty's format 32 consumes native longs, not packed uint32s.
+        value = C.c_ulong(pid)
+        self.x.XChangeProperty(
+            self.dpy, self.window, atom, _XA_CARDINAL, 32, _PROP_MODE_REPLACE, C.byref(value), 1,
+        )
+
+    def paint(self):
+        # Stage the quadrants, then publish in one real X request: a damage
+        # observer must not be able to catch an otherwise valid half-painted frame.
+        width, height = _WIDTH // 2, _HEIGHT // 2
+        for index, pixel in enumerate(self.pixels[self.pattern]):
+            self.x.XSetForeground(self.dpy, self.gc, pixel)
+            self.x.XFillRectangle(
+                self.dpy, self.canvas, self.gc, (index % 2) * width, (index // 2) * height,
+                width, height,
+            )
+        self.x.XCopyArea(self.dpy, self.canvas, self.window, self.gc, 0, 0, _WIDTH, _HEIGHT, 0, 0)
+
+    def _read(self):
+        self.connection.sync()
+        event = _Event()
+        for _ in range(64):
+            if not self.x.XPending(self.dpy):
+                return "EMPTY"
+            self.x.XNextEvent(self.dpy, C.byref(event))
+            if event.type in (_KEY_PRESS, _KEY_RELEASE):
+                if event.key.send_event or event.key.window != self.window:
+                    raise _Failure("KEY_EVENT")
+                sign = "+" if event.type == _KEY_PRESS else "-"
+                return f"KEY {sign}{event.key.keycode}"
+        raise _Failure("EVENT_LIMIT")
+
+    def _repeat(self):
+        state = _KeyboardState()
+        if not self.x.XGetKeyboardControl(self.dpy, C.byref(state)):
+            raise _Failure("KEYBOARD")
+        self.connection.sync()
+        if state.global_auto_repeat not in (0, 1):
+            raise _Failure("KEYBOARD")
+        return f"REPEAT {state.global_auto_repeat}"
+
+    def _synthetic_damage(self, window, damage, kind):
+        if window != self.window:
+            raise _Failure("COMMAND")
+        if self.damage_lib is None:
+            self.damage_lib = _load("libXdamage.so.1", ((
+                "XDamageQueryExtension", C.c_int, _DPY, C.POINTER(C.c_int), C.POINTER(C.c_int),
+            ),))
+        event_base, error_base = C.c_int(), C.c_int()
+        # Querying the extension installs libXdamage's XSendEvent converter.
+        if not self.damage_lib.XDamageQueryExtension(self.dpy, C.byref(event_base), C.byref(error_base)):
+            raise _Failure("DAMAGE")
+        if kind != event_base.value:
+            raise _Failure("COMMAND")
+        event = _Event()
+        event.damage = _DamageEvent(
+            type=kind, send_event=True, display=self.dpy, drawable=window, damage=damage,
+            level=_DAMAGE_REPORT_NONEMPTY, timestamp=1, area=_Rectangle(0, 0, _WIDTH, _HEIGHT),
+            geometry=_Rectangle(_X, _Y, _WIDTH, _HEIGHT),
+        )
+        # XSendEvent routes by the selected core mask, not by the Damage object.
+        if not self.x.XSendEvent(self.dpy, window, False, _FOCUS_CHANGE_MASK, C.byref(event)):
+            raise _Failure("DAMAGE")
+
+    def _shape(self, shaped):
+        if self.shape_lib is None:
+            i = C.c_int
+            self.shape_lib = _load("libXext.so.6", (
+                ("XShapeQueryExtension", i, _DPY, C.POINTER(i), C.POINTER(i)),
+                ("XShapeCombineRectangles", None, _DPY, _XID, i, i, i, C.POINTER(_Rectangle), i, i, i),
+                ("XShapeCombineMask", None, _DPY, _XID, i, i, i, _XID, i),
+            ))
+            event_base, error_base = i(), i()
+            if not self.shape_lib.XShapeQueryExtension(self.dpy, C.byref(event_base), C.byref(error_base)):
+                raise _Failure("SHAPE")
+        if shaped:
+            rectangle = _Rectangle(0, 0, _WIDTH // 2, _HEIGHT)
+            self.shape_lib.XShapeCombineRectangles(
+                self.dpy, self.window, _SHAPE_BOUNDING, 0, 0,
+                C.byref(rectangle), 1, _SHAPE_SET, _UNSORTED,
+            )
+        else:
+            # A None pixmap removes the client shape, unlike a full-size rectangle.
+            self.shape_lib.XShapeCombineMask(
+                self.dpy, self.window, _SHAPE_BOUNDING, 0, 0, 0, _SHAPE_SET,
+            )
+
+    def _remap(self):
+        keycode = self.x.XKeysymToKeycode(self.dpy, _XK_ESCAPE)
+        if not keycode:
+            raise _Failure("KEYBOARD")
+        width = C.c_int()
+        symbols = self.x.XGetKeyboardMapping(self.dpy, keycode, 1, C.byref(width))
+        if not symbols:
+            raise _Failure("KEYBOARD")
+        try:
+            previous = symbols[0]
+            symbols[0] = ord("a")
+            if previous == symbols[0]:
+                raise _Failure("KEYBOARD")
+            self.x.XChangeKeyboardMapping(self.dpy, keycode, width.value, symbols, 1)
+            actual_width = C.c_int()
+            actual = self.x.XGetKeyboardMapping(self.dpy, keycode, 1, C.byref(actual_width))
+            if not actual:
+                raise _Failure("KEYBOARD")
+            try:
+                if actual_width.value < 1 or actual[0] != symbols[0] or actual[0] == previous:
+                    raise _Failure("KEYBOARD")
+            finally:
+                self.x.XFree(actual)
+        finally:
+            self.x.XFree(symbols)
+
+    def _open_peer(self):
+        peer = self.x.XOpenDisplay(os.environ["DISPLAY"].encode("ascii"))
+        if not peer:
+            raise _Failure("CONNECT")
+        self.x.XSync(peer, False)
+        return peer
+
+    def _close_peer(self, peer):
+        self.x.XCloseDisplay(peer)
+
+    def command(self, parts):
+        if parts == [b"READ"]:
+            return self._read()
+        if parts == [b"REPEAT"]:
+            return self._repeat()
+        if parts == [b"REPAINT"]:
+            self.paint()
+        elif parts == [b"CHANGE"]:
+            self.pattern ^= 1
+            self.paint()
+        elif parts == [b"FOCUS"]:
+            self._focus(self.window)
+        elif parts == [b"BLUR"]:
+            self._focus(self.root)
+        elif parts == [b"MAP"]:
+            self.x.XMapWindow(self.dpy, self.window)
+        elif parts == [b"UNMAP"]:
+            self.x.XUnmapWindow(self.dpy, self.window)
+        elif parts == [b"OVERLAY"] and not self.overlay:
+            self.overlay = self._window(_X + 16, _Y + 16, 64, 64)
+            self.x.XMapWindow(self.dpy, self.overlay)
+        elif parts == [b"UNOCCLUDE"] and self.overlay:
+            self.x.XDestroyWindow(self.dpy, self.overlay)
+            self.overlay = 0
+        elif parts == [b"SHAPE"]:
+            self._shape(True)
+        elif parts == [b"UNSHAPE"]:
+            self._shape(False)
+        elif parts == [b"REMAP"]:
+            self._remap()
+        elif parts == [b"CLONE"]:
+            self._close_peer(self._open_peer())
+        elif len(parts) == 3 and parts[0] == b"FOREIGN" and parts[1] in (b"DOWN", b"UP"):
+            code = _decimal(parts[2], 255)
+            if code < 8:
+                raise _Failure("KEYBOARD")
+            if self.test_lib is None:
+                self.test_lib = _load("libXtst.so.6", (
+                    ("XTestFakeKeyEvent", C.c_int, _DPY, C.c_uint, C.c_int, C.c_ulong),
+                ))
+            if not self.test_lib.XTestFakeKeyEvent(self.dpy, code, parts[1] == b"DOWN", 0):
+                raise _Failure("KEYBOARD")
+        elif len(parts) == 2 and parts[0] == b"PID":
+            self.set_pid(_decimal(parts[1], 0x7FFFFFFF))
+        elif len(parts) == 4 and parts[0] == b"SYNTH":
+            self._synthetic_damage(
+                _decimal(parts[1], 0xFFFFFFFF), _decimal(parts[2], 0xFFFFFFFF),
+                _decimal(parts[3], 127),
+            )
+        else:
+            raise _Failure("COMMAND")
+        self.connection.sync()
+        return "ACK"
+
+
+def _decimal(raw, limit):
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 10:
+        raise _Failure("COMMAND")
+    number = int(raw)
+    if not 0 < number <= limit:
+        raise _Failure("COMMAND")
+    return number
+
+
+def _arguments(args):
+    if args == ["painter"]:
+        return "painter", os.getpid()
+    if args == ["painter", "--private-truecolor"]:
+        return "private-truecolor", os.getpid()
+    if args == ["painter", "--directcolor"]:
+        return "directcolor", os.getpid()
+    if args == ["painter", "--two-connections"]:
+        return "double", os.getpid()
+    if args == ["painter", "--no-pid"]:
+        return "painter", None
+    if args == ["peer"]:
+        return "peer", None
+    if len(args) == 3 and args[:2] == ["peer", "--fake-pid"]:
+        return "peer", _decimal(args[2], 0x7FFFFFFF)
+    raise _Failure("ARGUMENTS")
+
+
+def _serve(window, painter):
+    print(f"READY {window}", flush=True)
+    while True:
+        line = sys.stdin.buffer.readline(_MAX_LINE + 1)
+        if not line:
+            return False
+        if len(line) > _MAX_LINE or not line.endswith(b"\n") or not line.isascii():
+            raise _Failure("COMMAND")
+        parts = line.split()
+        if parts == [b"CLOSE"]:
+            return True
+        if painter is None:
+            raise _Failure("COMMAND")
+        print(painter.command(parts), flush=True)
+
+
+def main():
+    try:
+        mode, pid = _arguments(sys.argv[1:])
+        with closing(_Connection()) as connection:
+            painter = _Painter(connection, pid, mode) if mode != "peer" or pid is not None else None
+            extra = painter._open_peer() if mode == "double" and painter is not None else None
+            try:
+                connection.sync()
+                closed_on_request = _serve(
+                    painter.window if painter is not None else 0,
+                    painter if mode != "peer" else None,
+                )
+            finally:
+                if extra is not None and painter is not None:
+                    painter._close_peer(extra)
+        if closed_on_request:
+            print("ACK", flush=True)
+        return 0
+    except _Failure as exc:
+        print(f"ERROR {exc}", flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

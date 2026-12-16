@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""ROMless falsifiers for the isolated replay-stop seat (Linux with Xvfb).
+
+Run through tools/verification_workspace.py with the reviewed Xvfb SHA-256.
+No inherited display, game, controller data, mock X11, or network service.
+"""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import resource
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from replay_stop_operator import Operator, OperatorError
+from replay_stop_seat import ProcessIdentity, Seat, SeatError
+from replay_stop_watchdog import WatchdogError, run_guarded
+from replay_stop_x11 import Observer
+
+
+FIXTURE = Path(__file__).with_name("replay_stop_x11_fixture.py")
+WINDOW = (640, 480)
+COLORS_A = (0xD42351, 0x34B27A, 0x426BD9, 0xF4C04C)
+COLORS_B = (0x16454C, 0xEF7656, 0x849F28, 0x7E43B6)
+XVFB = Path("/usr/bin/Xvfb")
+XVFB_SHA = ""
+
+
+class Peer:
+    """One real independent client with bounded text replies and owned wait."""
+
+    def __init__(self, environment, *args):
+        self.child = subprocess.Popen(
+            [sys.executable, "-B", FIXTURE, *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+        )
+        assert self.child.stdin is not None and self.child.stdout is not None
+        self.input = self.child.stdin
+        self.output = self.child.stdout
+        self.pending = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, *_):
+        self.input.close()
+        try:
+            status = self.child.wait(timeout=3)
+        finally:
+            self.output.close()
+        if kind is None and status != 0:
+            raise AssertionError(f"X11 fixture exited {status}")
+
+    def read(self):
+        fd = self.output.fileno()
+        limit = time.monotonic() + 2
+        while self.pending.find(b"\n") < 0:
+            remaining = limit - time.monotonic()
+            if remaining <= 0 or not select.select((fd,), (), (), remaining)[0]:
+                raise AssertionError("X11 fixture did not reply")
+            block = os.read(fd, 128)
+            if not block:
+                raise AssertionError("X11 fixture exited before replying")
+            self.pending.extend(block)
+            if len(self.pending) > 256:
+                raise AssertionError("unbounded X11 fixture reply")
+        line, separator, rest = self.pending.partition(b"\n")
+        assert separator
+        self.pending = rest
+        return line.decode("ascii")
+
+    def request(self, message):
+        self.input.write(message.encode("ascii") + b"\n")
+        self.input.flush()
+        return self.read()
+
+    @property
+    def identity(self):
+        return ProcessIdentity.capture(self.child.pid)
+
+
+class ReplayStopSeatTests(unittest.TestCase):
+    @contextmanager
+    def seat(self):
+        root = Path(os.environ["ISLE_VERIFICATION_WORKSPACE"]).resolve(strict=True)
+        if root != Path.cwd():
+            raise AssertionError("start the test through verification_workspace.py")
+        with tempfile.TemporaryDirectory(prefix="replay-seat-", dir=root) as temp:
+            work = Path(temp)
+            endpoint = before = None
+            seat = Seat(work, XVFB, XVFB_SHA)
+            try:
+                with seat:
+                    env = {"PATH": "/usr/bin:/bin", "HOME": temp, "LC_ALL": "C", **seat.child_environment()}
+                    endpoint = Path(f"/tmp/.X11-unix/X{seat.display[1:]}")
+                    before = endpoint.lstat()
+                    yield seat, work, env
+            finally:
+                if endpoint is not None and before is not None:
+                    self.assertFalse(seat.authority.exists(), "the owned cookie survived the server wait")
+                    try:
+                        after = endpoint.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        self.assertNotEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino),
+                                            "the owned socket survived reaping")
+
+    @contextmanager
+    def painter(self, env, *args):
+        with Peer(env, "painter", *args) as child:
+            greeting = child.read().split()
+            self.assertEqual(greeting[0], "READY")
+            self.assertGreater(int(greeting[1]), 0)
+            yield child, int(greeting[1])
+
+    def observer(self, seat, child, *, target_connections=1):
+        return Observer(seat.display, seat.authority, seat.identity, child.identity, seat.check_audit,
+                        target_connections=target_connections)
+
+    def pixels(self, image, colors):
+        width, height = WINDOW
+        self.assertEqual(len(image), width * height * 3)
+        for (x, y), color in zip(((100, 100), (480, 100), (100, 340), (480, 340)), colors):
+            i = (y * width + x) * 3
+            self.assertEqual(image[i:i + 3], color.to_bytes(3, "big"))
+
+    def test_auth_idle_changed_and_same_pixel_repaint(self):
+        with self.seat() as (seat, work, env), self.painter(env, "--no-pid") as (child, _):
+            no_cookie = work / "empty-authority"
+            no_cookie.touch(mode=0o600)
+            rejected = subprocess.run(
+                [sys.executable, "-B", FIXTURE, "peer"], input=b"", timeout=2,
+                capture_output=True, env={**env, "XAUTHORITY": str(no_cookie)},
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertNotIn(b"READY", rejected.stdout)
+            with self.observer(seat, child) as x11:
+                x11.arm()
+                with self.assertRaises(TimeoutError):
+                    x11.collect()
+                x11.arm()
+                self.assertEqual(child.request("REPAINT"), "ACK")
+                first = x11.collect()
+                self.pixels(first, COLORS_A)
+                x11.arm()
+                self.assertEqual(child.request("CHANGE"), "ACK")
+                changed = x11.collect()
+                self.pixels(changed, COLORS_B)
+                self.assertNotEqual(first, changed)
+                x11.arm()
+                self.assertEqual(child.request("REPAINT"), "ACK")
+                self.assertEqual(x11.collect(), changed)
+
+    def test_exact_two_target_connections_and_no_post_lock_clone(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--two-connections") as (child, _):
+            # The wrong expected count must fail even if both sockets belong
+            # to the right process. Use independent sessions for the positive.
+            with self.assertRaisesRegex(SeatError, "unexpected X11 client count"):
+                with self.observer(seat, child):
+                    self.fail("a second connection was not predeclared")
+        with self.assertRaisesRegex(SeatError, "extra successful X11 connection"):
+            with self.seat() as (seat, _, env), self.painter(env, "--two-connections") as (child, _):
+                with self.observer(seat, child, target_connections=2) as x11:
+                    x11.arm()
+                    self.assertEqual(child.request("REPAINT"), "ACK")
+                    self.pixels(x11.collect(), COLORS_A)
+                    self.assertEqual(child.request("CLONE"), "ACK")
+                    x11.arm()
+
+    def test_private_rgb888_colormap_is_exact_but_directcolor_is_not_trusted(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--private-truecolor") as (child, _):
+            with self.observer(seat, child) as x11:
+                x11.arm()
+                self.assertEqual(child.request("REPAINT"), "ACK")
+                self.pixels(x11.collect(), COLORS_A)
+        with self.seat() as (seat, _, env), self.painter(env, "--directcolor") as (child, _):
+            with self.assertRaisesRegex(SeatError, "require compatible RGB888 TrueColor visuals"):
+                with self.observer(seat, child):
+                    self.fail("a writable DirectColor component map was admitted")
+
+    def test_matching_synthetic_damage_is_not_fresh(self):
+        with self.seat() as (seat, _, env), self.painter(env) as (child, xid):
+            with self.observer(seat, child) as x11:
+                x11.arm()
+                self.assertEqual(child.request(f"SYNTH {xid} {x11.damage} {x11.damage_event_type}"), "ACK")
+                with self.assertRaises((SeatError, TimeoutError)):
+                    x11.collect(0.15)
+
+    def test_matching_pid_hint_does_not_authorize_wrong_window_owner(self):
+        with self.seat() as (seat, _, env):
+            with subprocess.Popen(
+                [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            ) as selected:
+                assert selected.stdin is not None
+                try:
+                    identity = ProcessIdentity.capture(selected.pid)
+                    with Peer(env, "peer", "--fake-pid", str(identity.pid)) as outsider:
+                        self.assertNotEqual(outsider.read(), "READY 0")
+                        with self.assertRaises(SeatError):
+                            with Observer(seat.display, seat.authority, seat.identity, identity, seat.check_audit):
+                                self.fail("a spoofed window owner was admitted")
+                finally:
+                    selected.stdin.close()
+
+    def test_authority_in_place_change_rejects_new_use(self):
+        with self.seat() as (seat, _, _):
+            with seat.authority.open("r+b") as authority:
+                authority.write(b"\x00")
+                authority.flush()
+                os.fsync(authority.fileno())
+            with self.assertRaisesRegex(SeatError, "authority"):
+                seat.child_environment()
+
+    def test_short_lived_authenticated_client_is_not_invisible_to_census(self):
+        with self.assertRaisesRegex(SeatError, "extra successful X11 connection"):
+            with self.seat() as (seat, _, env), self.painter(env) as (child, _):
+                with self.observer(seat, child) as x11:
+                    with Peer(env, "peer") as unwanted:
+                        self.assertEqual(unwanted.read(), "READY 0")
+                    # After the other client is reaped, XRes alone can no
+                    # longer distinguish the client sets. The audit must.
+                    x11.arm()
+
+    def test_restored_focus_overlay_and_conflicting_owner_hint_fail_closed(self):
+        for mutations in (("BLUR", "FOCUS"), ("OVERLAY", "UNOCCLUDE"), ("UNMAP", "MAP"),
+                          ("SHAPE", "UNSHAPE"), ("REMAP",), (f"PID {os.getpid()}",)):
+            with self.subTest(mutations=mutations):
+                with self.seat() as (seat, _, env), self.painter(env) as (child, _):
+                    with self.observer(seat, child) as x11:
+                        for action in mutations:
+                            self.assertEqual(child.request(action), "ACK")
+                        with self.assertRaises(SeatError):
+                            x11.arm()
+
+    def test_unmap_after_final_operation_is_not_a_healthy_close(self):
+        with self.seat() as (seat, _, env), self.painter(env) as (child, _):
+            initial_repeat = child.request("REPEAT")
+            with self.assertRaises(SeatError):
+                with self.observer(seat, child) as x11:
+                    self.assertEqual(x11.keymap(), frozenset())
+                    self.assertEqual(child.request("UNMAP"), "ACK")
+            self.assertEqual(child.request("REPEAT"), initial_repeat)
+
+    def test_input_neutrality_and_stale_capture_refusal(self):
+        with self.seat() as (seat, work, env), self.painter(env) as (child, _):
+            initial_repeat = child.request("REPEAT")
+            self.assertIn(initial_repeat, ("REPEAT 0", "REPEAT 1"))
+            with self.observer(seat, child) as x11:
+                self.assertEqual(child.request("REPEAT"), "REPEAT 0")
+                code = x11.keycode(ord("a"))
+                journal = work / "actions.jsonl"
+                with Operator(x11, journal, {"a": ord("a")}) as operator:
+                    operator.arm()
+                    self.assertEqual(child.request("REPAINT"), "ACK")
+                    first, _ = operator.collect()
+                    operator.arm()
+                    self.assertEqual(child.request("CHANGE"), "ACK")
+                    current, image = operator.collect()
+                    self.pixels(image, COLORS_B)
+                    with self.assertRaisesRegex(OperatorError, "stale_capture"):
+                        operator.keydown(1, first, "a")
+                    self.assertEqual(child.request("READ"), "EMPTY")
+                    operator.keydown(2, current, "a")
+                    self.assertEqual(child.request("READ"), f"KEY +{code}")
+                    self.assertEqual(x11.keymap(), frozenset((code,)))
+                self.assertEqual(child.request("READ"), f"KEY -{code}")
+                self.assertEqual(x11.keymap(), frozenset())
+                rows = [json.loads(line) for line in journal.read_text().splitlines()]
+                commands = [(r["event"], r["command_id"]) for r in rows if "command_id" in r]
+                self.assertEqual(commands, [("no_input", 1), ("intent", 2), ("observed", 2)])
+                self.assertEqual(rows[-1]["event"], "neutralized")
+                self.assertEqual(rows[-1]["held"], [])
+                self.assertEqual(rows[-1]["uncertain"], [])
+            self.assertEqual(child.request("REPEAT"), initial_repeat)
+
+    def test_malformed_capture_id_is_terminal_without_input(self):
+        with self.seat() as (seat, work, env), self.painter(env) as (child, _):
+            with self.observer(seat, child) as x11:
+                with Operator(x11, work / "bad-action.jsonl", {"a": ord("a")}) as operator:
+                    operator.arm()
+                    self.assertEqual(child.request("REPAINT"), "ACK")
+                    ready, _ = operator.collect()
+                    with self.assertRaisesRegex(OperatorError, "invalid capture ID"):
+                        operator.keydown(1, True, "a")
+                    with self.assertRaisesRegex(OperatorError, "operator is not active"):
+                        operator.keydown(2, ready, "a")
+                    self.assertEqual(child.request("READ"), "EMPTY")
+
+    def test_rejected_transition_never_releases_foreign_key(self):
+        with self.seat() as (seat, work, env), self.painter(env) as (child, _):
+            with self.observer(seat, child) as x11:
+                code = x11.keycode(ord("a"))
+                operator = Operator(x11, work / "foreign-key.jsonl", {"a": ord("a")})
+                try:
+                    with self.assertRaisesRegex(OperatorError, "unresolved keycodes"):
+                        with operator:
+                            operator.arm()
+                            self.assertEqual(child.request("REPAINT"), "ACK")
+                            current, _ = operator.collect()
+                            # Settle Xvfb's first-XTEST device notification
+                            # before the separate client holds the next key.
+                            operator.keydown(1, current, "a")
+                            self.assertEqual(child.request("READ"), f"KEY +{code}")
+                            operator.keyup(2, "a")
+                            self.assertEqual(child.request("READ"), f"KEY -{code}")
+                            self.assertEqual(child.request(f"FOREIGN DOWN {code}"), "ACK")
+                            self.assertEqual(child.request("READ"), f"KEY +{code}")
+                            with self.assertRaisesRegex(SeatError, "expected held keys"):
+                                operator.keydown(3, current, "a")
+                    self.assertEqual(child.request("READ"), "EMPTY")
+                finally:
+                    self.assertEqual(child.request(f"FOREIGN UP {code}"), "ACK")
+                self.assertEqual(child.request("READ"), f"KEY -{code}")
+
+    def test_stalled_xserver_uses_real_watchdog_and_reaps_owned_seat(self):
+        root = Path(os.environ["ISLE_VERIFICATION_WORKSPACE"])
+        with tempfile.TemporaryDirectory(prefix="timed-seat-", dir=root) as temp:
+            stamp = Path(temp) / "server.json"
+            # Only enough slots for the supervisor's three reserves, pipe,
+            # pidfd and exact filesystem endpoint plus its lock.
+            fd_limit = len(os.listdir("/proc/self/fd")) - 1 + 7
+            limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (fd_limit, limits[1]))
+                with self.assertRaisesRegex(WatchdogError, "guarded call timeout"):
+                    run_guarded([sys.executable, "-B", __file__, "--xvfb", str(XVFB),
+                                 "--xvfb-sha256", XVFB_SHA, "--stalled-server", str(stamp)], timeout=16)
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+            mark = json.loads(stamp.read_text())
+            for pid in (mark["first_pid"], mark["worker_pid"], mark["server_pid"], mark["painter_pid"]):
+                self.assertFalse(Path(f"/proc/{pid}").exists(), "a timed-out owned process survived reaping")
+            for path, device, inode in mark["endpoints"]:
+                try:
+                    live = Path(path).lstat()
+                except FileNotFoundError:
+                    continue
+                self.assertNotEqual((live.st_dev, live.st_ino), (device, inode),
+                                    "a timed-out seat left its X11 endpoint")
+
+    def test_failed_journal_cannot_prevent_a_real_key_release(self):
+        with self.seat() as (seat, work, env), self.painter(env) as (child, _):
+            with self.observer(seat, child) as x11:
+                journal = work / "failing-actions.jsonl"
+                code = x11.keycode(ord("a"))
+                limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+                handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                try:
+                    with self.assertRaisesRegex(OperatorError, "neutralized, but the journal is not durable"):
+                        with Operator(x11, journal, {"a": ord("a")}) as operator:
+                            operator.arm()
+                            self.assertEqual(child.request("REPAINT"), "ACK")
+                            ready, _ = operator.collect()
+                            operator.keydown(1, ready, "a")
+                            self.assertEqual(child.request("READ"), f"KEY +{code}")
+                            resource.setrlimit(resource.RLIMIT_FSIZE, (journal.stat().st_size, limits[1]))
+                finally:
+                    resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+                    signal.signal(signal.SIGXFSZ, handler)
+                self.assertEqual(child.request("READ"), f"KEY -{code}")
+                self.assertEqual(x11.keymap(), frozenset())
+
+
+def stall_owned_server(stamp):
+    # Constrain only the supervisor; the fixture must reach a real XSync.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    working = 128 if hard == resource.RLIM_INFINITY else min(128, hard)
+    if soft < working:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (working, hard))
+    with Seat(stamp.parent, XVFB, XVFB_SHA) as departed:
+        # The independent watchdog has already pinned this seat before ready.
+        first_pid = departed.identity.pid
+    if not departed.retired or departed.wait_status != 0:
+        raise AssertionError("first seat did not retire before the guarded stall")
+    with Seat(stamp.parent, XVFB, XVFB_SHA) as seat:
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(stamp.parent), "LC_ALL": "C", **seat.child_environment()}
+        with Peer(env, "painter") as child:
+            if not child.read().startswith("READY "):
+                raise AssertionError("independent painter failed")
+            with Observer(seat.display, seat.authority, seat.identity, child.identity, seat.check_audit) as x11:
+                number = seat.display[1:]
+                endpoints = []
+                for path in (Path(f"/tmp/.X11-unix/X{number}"), Path(f"/tmp/.X{number}-lock")):
+                    if path.exists():
+                        info = path.lstat()
+                        endpoints.append((str(path), info.st_dev, info.st_ino))
+                stamp.write_text(json.dumps(dict(worker_pid=os.getpid(), server_pid=seat.identity.pid,
+                                                 first_pid=first_pid, painter_pid=child.child.pid,
+                                                 endpoints=endpoints)))
+                fd = os.pidfd_open(seat.identity.pid)
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                    x11.arm()  # Actual XSync against the independently stopped owned server.
+                finally:
+                    os.close(fd)
+                raise AssertionError("stopped Xvfb unexpectedly serviced a synchronous call")
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser(description=__doc__, add_help=False)
+    args.add_argument("--xvfb", type=Path, default=XVFB)
+    args.add_argument("--xvfb-sha256", required=True)
+    args.add_argument("--guarded-worker", action="store_true", help=argparse.SUPPRESS)
+    args.add_argument("--stalled-server", type=Path, help=argparse.SUPPRESS)
+    settings, test_args = args.parse_known_args()
+    XVFB, XVFB_SHA = settings.xvfb, settings.xvfb_sha256
+    if settings.stalled_server:
+        stall_owned_server(settings.stalled_server)
+    if not settings.guarded_worker:
+        sys.exit(run_guarded([sys.executable, "-B", *sys.argv, "--guarded-worker"]))
+    unittest.main(argv=[sys.argv[0], *test_args])

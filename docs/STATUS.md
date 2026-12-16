@@ -39,8 +39,10 @@ The published preview 9 archives are unchanged. In the current source build,
 GAME services one borrowed SDL stream independently of main's video and input
 work; main still opens and closes the stream. The complete local Clang
 ASan/UBSan CPU CTest suite passed **65/65**. A separate rendered ASan experiment
-with corrected Mesa reported **112 bytes** attributed by the process's own
-loader mapping to `libgallium` (`bd_35mmIsle-b3o`); it was not clean.
+with the topology-only Mesa correction reported **112 bytes** attributed by
+the process's own loader mapping to `libgallium` (`bd_35mmIsle-b3o`). The
+separate arena correction passed a focused rendered `native2-music` run with
+the rebuilt private provider and unsuppressed ASan/UBSan/LSan (`bd_35mmIsle-mda.7.7`).
 
 The source-built stock GNU product passed the F11, CLI fullscreen and restart
 checks on Xvfb with Openbox, including **1280×720** fullscreen with **160 px**

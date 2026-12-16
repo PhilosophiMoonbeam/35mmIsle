@@ -59,9 +59,13 @@ before Driver/RSP/RAM. Stream drain does not measure DAC timing.
   accepted **22,288** SDL dummy frames through drain and observed **1,405
   non-silent frames** from the actual title cue (song `0x19`) before stop,
   with no platform service on main while GAME ran.
-  A separate rendered ASan experiment using corrected Mesa reported
-  **112 bytes** in allocation callers mapped to `libgallium` in that same
-  process (`bd_35mmIsle-b3o`). This was not a clean rendered sanitizer run.
+  A separate rendered ASan experiment using the topology-only Mesa correction
+  reported **112 bytes** in `libgallium` (`bd_35mmIsle-b3o`). With the additional
+  executable-arena fix, the private-provider `native2-music` case restored
+  song 6, accepted **640** frames after synthesis, and retired the native,
+  Input, RSP, SDL and Host owners. The process exited 0 with unsuppressed
+  ASan/UBSan/LSan and loader-confirmed provider finalization
+  (`bd_35mmIsle-mda.7.7`); this was not a full-course or physical-device check.
 - The private catalog run executed **4,742 actual RSP tasks** across all
   **37** entries: 36 playable songs produced nonzero PCM; authored quiet
   Cave song `0x16` stayed silent even though physical notes were scheduled.

@@ -208,6 +208,18 @@ once-only publication remain unchanged. No application accesses Mesa-private
 pointers; no driver is retained to hide lost roots. This is an optional private
 validation provider, not a new default dependency or a system-package change.
 
+For the separate executable-arena leak, apply
+[`mesa-rtasm-idle-arena.patch`](../../cmake/patches/mesa-rtasm-idle-arena.patch)
+after the five Ubuntu patches and the topology patch. The original arena
+retained two 56-byte allocations after unload. The corrected allocator keeps
+live code mapped and releases the arena when its final block is returned.
+Both free orders and an oversized first allocation reproduced the old leak
+and exited cleanly with the correction. The separately rebuilt provider
+passed the actual `native2-music` X11/EGL run under unsuppressed Clang
+ASan/UBSan/LSan: all three private providers initialized and finalized, song 6
+restored, and all owners retired. This does not qualify other rendered paths,
+physical audio, or the shipped default Mesa provider.
+
 Real Own EGL/Vulkan work verifies multiple users, co-residence, both close
 orders, unload/reload and actual provider mapping removal before fatal,
 unsuppressed leak checks. The first Vulkan-first case retains its failed

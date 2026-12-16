@@ -1,0 +1,74 @@
+--- a/src/gallium/auxiliary/rtasm/rtasm_execmem.c
++++ b/src/gallium/auxiliary/rtasm/rtasm_execmem.c
+@@ -70,17 +70,41 @@
+ static int
+ init_heap(void)
+ {
+-   if (!exec_heap)
+-      exec_heap = u_mmInit( 0, EXEC_HEAP_SIZE );
++   if (exec_heap)
++      return 1;
+ 
+-   if (!exec_mem)
+-      exec_mem = (unsigned char *) mmap(NULL, EXEC_HEAP_SIZE,
+-         PROT_EXEC | PROT_READ | PROT_WRITE,
+-         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   struct mem_block *heap = u_mmInit(0, EXEC_HEAP_SIZE);
++   if (!heap)
++      return 0;
+ 
+-   return (exec_mem != MAP_FAILED);
++   unsigned char *mem = mmap(NULL, EXEC_HEAP_SIZE,
++      PROT_EXEC | PROT_READ | PROT_WRITE,
++      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   if (mem == MAP_FAILED) {
++      u_mmDestroy(heap);
++      return 0;
++   }
++
++   exec_mem = mem;
++   exec_heap = heap;
++   return 1;
+ }
+ 
++/* Called under exec_mutex. Other contexts can still own executable blocks. */
++static void
++release_idle_heap(void)
++{
++   const struct mem_block *block = exec_heap->next;
++   if (block == exec_heap || block->next != exec_heap || !block->free ||
++       block->ofs != 0 || block->size != EXEC_HEAP_SIZE)
++      return;
++
++   if (munmap(exec_mem, EXEC_HEAP_SIZE) == 0) {
++      u_mmDestroy(exec_heap);
++      exec_heap = NULL;
++      exec_mem = NULL;
++   }
++}
+ 
+ void *
+ rtasm_exec_malloc(size_t size)
+@@ -100,8 +124,10 @@
+ 
+    if (block)
+       addr = exec_mem + block->ofs;
+-   else
++   else {
++      release_idle_heap();
+       debug_printf("rtasm_exec_malloc failed\n");
++   }
+ 
+ bail:
+    simple_mtx_unlock(&exec_mutex);
+@@ -118,8 +144,8 @@
+    if (exec_heap) {
+       struct mem_block *block = u_mmFindBlock(exec_heap, (unsigned char *)addr - exec_mem);
+ 
+-      if (block)
+-         u_mmFreeMem(block);
++      if (block && u_mmFreeMem(block) == 0)
++         release_idle_heap();
+    }
+ 
+    simple_mtx_unlock(&exec_mutex);

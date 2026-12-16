@@ -1,6 +1,7 @@
 #include "game_audio.hpp"
 #include "actual_audio_driver.hpp"
 #include "audio_effects_internal.hpp"
+#include "audio_fixture.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -148,6 +149,172 @@ std::size_t differences_before_stop(const Run& first, const Run& second) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < samples; ++i) count += first.samples[i] != second.samples[i];
     return count;
+}
+
+// Raw AudioService tasks use the admitted RSP borrower but return PCM directly
+// to the service consumer rather than going through the GAME scheduler.
+a::PcmView execute_service_task(a::AudioService& service, isle::private_audio::Execution& execution,
+                                const a::TaskView& built) {
+    require(isle::private_audio::Execution::ready(&execution, service.rdram_words()),
+            "direct audio task lost its RSP borrower");
+    const isle::rsp::Task rsp_task{2, 0, 0x107000, 0x100, 0x3d980, 0x1000, 0x44ba0, 0x800,
+        0, 0, 0, 0, built.command_address, built.command_bytes, 0, 0};
+    a::PcmView pcm;
+    isle::rsp::Result terminal;
+    try {
+        terminal = execution.machine->execute(rsp_task, execution.snapshot.canonical().subspan(0xb70, 0x100), {10000000, 0});
+    } catch (...) {
+        service.complete(built.token, false, pcm);
+        throw;
+    }
+    const bool success = bool(terminal) && terminal.sp_status == 0x203 && terminal.packets == 0 &&
+        terminal.packet_words == 0 && terminal.full_syncs == 0 && terminal.dma_reads != 0 && terminal.dma_writes != 0;
+    const auto completed = service.complete(built.token, success, pcm);
+    require(success && completed == a::Error::none, "direct audio task did not reach its checked RSP terminal");
+    return pcm;
+}
+
+int service_rollback(const isle::rom::Snapshot& snapshot) {
+    namespace f = isle::audio_test;
+    namespace s = a::sfx;
+    using Service = a::AudioService;
+    using Execution = isle::private_audio::Execution;
+    constexpr unsigned voices = 2, rejected_frames = 1024, frames = 16, rate = 32006;
+    constexpr std::uint32_t history_bytes = 32, resample_offset = 0x40;
+
+    // The same authored one-sample infinite loop as command_failure_rolls_back_clients.
+    f::Fixture fixture;
+    f::put32(*fixture.bank, 128, 1);
+    (*fixture.table)[1] = std::byte{0x77};
+    const auto bank = fixture.decode();
+    require(bool(bank), "authored rollback bank did not hydrate");
+    const std::array banks{bank.asset};
+    const auto coefficients = f::coefficients();
+    const auto make = [&] { return Service::create(banks, {rate, voices}, coefficients, {a::effects::Routing::direct}); };
+    auto recovered = make(), control = make();
+    require(bool(recovered) && bool(control), "paired rollback services did not initialize");
+    Execution recovered_rsp{snapshot, nullptr, {}}, control_rsp{snapshot, nullptr, {}};
+    require(Execution::initialize(&recovered_rsp, recovered.service->rdram_words()) &&
+            Execution::initialize(&control_rsp, control.service->rdram_words()),
+            "paired rollback RSP borrowers did not initialize");
+
+    struct FirstTask {
+        a::TaskView view;
+        std::array<std::uint16_t, voices> slots;
+    };
+    const auto first_task = [&](Service& service, bool reject_first) {
+        s::Config config;
+        config.max_sounds = voices;
+        config.first_due = a::RawSampleTime{0};
+        a::PlayerId id;
+        require(service.add_sound_player(config, id), "rollback SoundPlayer registration failed");
+        auto player = service.player(id);
+        a::SoundId sound;
+        require(service.sound_id(f::selected(bank.asset), sound), "rollback authored sound unavailable");
+        s::Parameters parameters;
+        parameters.pitch = 65535.0f / 32768.0f;
+        std::array<s::SoundHandle, voices> handles;
+        for (auto& handle : handles)
+            require(player.stage_start(sound, parameters, handle), "short-loop start staging failed");
+        require(player.stage(), "short-loop starts did not publish");
+
+        if (reject_first) {
+            a::TaskView failed;
+            require(service.build({1, 0, rejected_frames}, failed) == a::Error::command_capacity &&
+                    failed.token == a::TaskToken{} && failed.command_bytes == 0 && !service.has_lease(),
+                    "1024-frame short-loop overflow published work for a terminal");
+            require(service.synth().control_frontier().value == 0, "failed build moved the control frontier");
+            for (const auto handle : handles) {
+                s::Status status;
+                require(player.status(handle, status) == a::Error::none && !status.bound,
+                        "failed build did not preserve an unbound playback");
+            }
+        }
+
+        // Identical controls in both legs; only recovery attempted the failed build.
+        for (const auto handle : handles)
+            require(player.stage_pitch(handle, 1.0f), "retry pitch staging failed");
+        require(player.stage(), "retry pitches did not publish");
+        FirstTask built;
+        require(service.build({1, 0, frames}, built.view), "first 16-frame rollback task did not build");
+        const auto& view = built.view;
+        require(view.token.owner != 0 && view.token.serial == 1 && view.service_id == 1 &&
+                view.frame_count == frames && view.synthesis_rate == rate && service.has_lease(),
+                "first 16-frame task did not own the expected service, serial or executing lease");
+        require(view.command_address == Service::command_address && view.command_bytes != 0 &&
+                view.command_bytes % 8 == 0 && view.command_bytes <= Service::command_limit - view.command_address &&
+                view.pcm_address == Service::pcm_address, "invalid first 16-frame command or PCM extent");
+        for (std::size_t i = 0; i < handles.size(); ++i) {
+            s::Status status;
+            a::BindingInfo binding;
+            require(player.status(handles[i], status) == a::Error::none && status.active && status.bound &&
+                    service.synth().binding(status.voice, binding) == a::Error::none &&
+                    binding.bound && binding.physical_slot < voices, "first 16-frame task lost a physical binding");
+            built.slots[i] = binding.physical_slot;
+        }
+        require(built.slots[0] != built.slots[1], "short-loop playbacks did not bind distinct voices");
+        return built;
+    };
+    const auto retry = first_task(*recovered.service, true);
+    const auto clean = first_task(*control.service, false);
+    require(retry.view.token.owner != clean.view.token.owner, "paired services shared a task owner");
+    require(retry.slots == clean.slots, "rollback changed the playbacks' physical bindings");
+
+    const auto exact = [](const auto& actual, const auto& expected, const char* extent) {
+        const auto mismatch = std::ranges::mismatch(actual, expected);
+        if (mismatch.in1 != actual.end() || mismatch.in2 != expected.end())
+            throw std::runtime_error(std::string(extent) + " first differs at index " +
+                                     std::to_string(mismatch.in1 - actual.begin()));
+    };
+    const auto words = [](const Service& service, std::uint32_t address, std::uint32_t bytes) {
+        return service.rdram_words().subspan(address / 4u, bytes / 4u);
+    };
+    const auto acmd = words(*recovered.service, retry.view.command_address, retry.view.command_bytes);
+    exact(acmd, words(*control.service, clean.view.command_address, clean.view.command_bytes), "Acmd word");
+    for (const auto slot : retry.slots) {
+        const auto state = Service::state_address + slot * Service::state_stride;
+        bool looped = false;
+        for (std::size_t i = 0; i < acmd.size(); i += 2) {
+            if (acmd[i] != 0x01020000u || acmd[i + 1] != state) continue;
+            require(i >= 2 && acmd[i - 2] == 0x0f000000u, "loop ADPCM command lost its immediately preceding SETLOOP");
+            looped = true;
+        }
+        require(looped, "first actual task did not loop both physical voices");
+    }
+
+    const auto execute = [](Service& service, Execution& execution, const a::TaskView& task) {
+        std::int16_t left, right;
+        const a::PcmView before_terminal{task.token, task.pcm_address, task.frame_count, task.synthesis_rate};
+        require(service.read_pcm(before_terminal, 0, left, right) == a::Error::stale_task,
+                "executing task exposed PCM before the actual terminal");
+        const auto pcm = execute_service_task(service, execution, task);
+        require(pcm.token == task.token && service.has_lease(), "actual terminal did not transfer the task to its PCM owner");
+        return pcm;
+    };
+    const auto recovered_view = execute(*recovered.service, recovered_rsp, retry.view);
+    const auto control_view = execute(*control.service, control_rsp, clean.view);
+    std::array<std::int16_t, frames * 2> recovered_pcm, control_pcm;
+    require(recovered.service->copy_pcm(recovered_view, recovered_pcm), "recovered terminal PCM copy failed");
+    require(control.service->copy_pcm(control_view, control_pcm), "control terminal PCM copy failed");
+    exact(recovered_pcm, control_pcm, "PCM sample");
+    for (const auto slot : retry.slots) {
+        const auto base = Service::state_address + slot * Service::state_stride;
+        exact(words(*recovered.service, base, history_bytes), words(*control.service, base, history_bytes),
+              "ADPCM32 history word");
+        exact(words(*recovered.service, base + resample_offset, history_bytes),
+              words(*control.service, base + resample_offset, history_bytes), "RS32 state word");
+    }
+
+    require(recovered.service->release(recovered_view.token), "recovered terminal PCM release failed");
+    require(control.service->release(control_view.token), "control terminal PCM release failed");
+    require(!recovered.service->has_lease() && !control.service->has_lease(), "paired PCM releases left a live lease");
+
+    std::cout << "actual_service_rollback=passed rejected_frames=" << rejected_frames
+        << " rejected_terminals=0 first_frames=" << frames << " bound_voices=" << voices
+        << " acmd_bytes=" << retry.view.command_bytes << " pcm_bytes=" << std::span(recovered_pcm).size_bytes()
+        << " adpcm_bytes=" << voices * history_bytes << " rs_bytes=" << voices * history_bytes
+        << " actual_terminals=2 pcm_releases=2 original_parity=not_claimed\n";
+    return EXIT_SUCCESS;
 }
 
 constexpr std::uint32_t silent_variant = 0x16;
@@ -725,14 +892,7 @@ private:
         }
 
         poison_pcm(reference, built);
-        const isle::rsp::Task rsp_task{2, 0, 0x107000, 0x100, 0x3d980, 0x1000, 0x44ba0, 0x800,
-            0, 0, 0, 0, built.command_address, built.command_bytes, 0, 0};
-        const auto terminal = execution.machine->execute(rsp_task, snapshot.canonical().subspan(0xb70, 0x100), {10000000, 0});
-        const bool success = bool(terminal) && terminal.sp_status == 0x203 && terminal.packets == 0 &&
-            terminal.packet_words == 0 && terminal.full_syncs == 0 && terminal.dma_reads != 0 && terminal.dma_writes != 0;
-        a::PcmView reference_view;
-        const auto completed = reference.complete(built.token, success, reference_view);
-        require(success && completed == a::Error::none, "Native cold reference did not reach its checked RSP terminal");
+        const auto reference_view = execute_service_task(reference, execution, built);
         std::array<std::int16_t, a::AudioService::max_frames * 2> pristine;
         const auto reference_pcm = std::span(pristine).first(built.frame_count * 2u);
         require(reference.copy_pcm(reference_view, reference_pcm), "Native cold reference terminal PCM could not be read");
@@ -910,10 +1070,11 @@ int main(int argc, char* argv[]) {
 #endif
     try {
         require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM "
-            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset}");
+            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback}");
         const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
-        auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
         const auto mode = std::filesystem::path(argv[2]);
+        if (mode == "--service-rollback") return service_rollback(snapshot);
+        auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
         if (mode == "--all-songs") return all_songs(snapshot, hydrated.resources);
         if (mode == "--native-stall-reset") return native_stall_reset(snapshot, hydrated.resources);
         const auto numeric = poles(mode);

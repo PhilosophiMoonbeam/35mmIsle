@@ -150,6 +150,16 @@ int wet_bus_retirement(const isle::rom::Snapshot& snapshot) {
         }), "outer pull omitted a shared bus fragment or final output");
     };
 
+    // Bounded Native ABI MIX calibration: both gains matched the same rule on
+    // disjoint signed vectors (including negative ties and saturation).
+    const auto mix_sample = [](std::int32_t dst, std::int32_t src, std::int32_t gain) {
+        const auto biased = std::int64_t{32767} * dst + std::int64_t{gain} * src + 16384;
+        return std::clamp<std::int64_t>(biased >> 15, -32768, 32767);
+    };
+    const auto bus_sample = [](std::span<const std::uint32_t> words, std::size_t frame) {
+        const auto bits = (words[frame / 2] >> (frame % 2 == 0 ? 16 : 0)) & 0xffffu;
+        return bits < 0x8000u ? static_cast<std::int32_t>(bits) : static_cast<std::int32_t>(bits) - 65536;
+    };
     using Pcm = std::array<std::int16_t, frames * 2>;
     const auto nonzero = [](const auto& range) { return std::ranges::any_of(range, [](auto v) { return v != 0; }); };
     std::array<std::uint32_t, bytes / 4> previous_send{};
@@ -222,12 +232,25 @@ int wet_bus_retirement(const isle::rom::Snapshot& snapshot) {
         const auto written = rdram_region(*services[mixed], send_address, bytes);
         require(nonzero(written) == send && !nonzero(rdram_region(*services[dry_only], ring, 2 * bytes)),
                 "shared ring send did not contain only the authored wet input");
+
+        // Non-return pulls match the entire direct contrast. On return pulls,
+        // predict independently from the aged ring and pre-return dry plane;
+        // the first Q15 mix starts at zero, then the new value feeds both sides.
+        if (!tail) {
+            require_exact(pcm[mixed], pcm[dry_only], "no-return stereo PCM sample");
+        } else {
+            const auto dry_left = plane(dry_only, 0);
+            for (std::size_t frame = 0; frame < frames; ++frame) {
+                const auto wet = static_cast<std::int32_t>(mix_sample(0, bus_sample(previous_send, frame), return_gain));
+                const auto expected_left = mix_sample(bus_sample(dry_left, frame), wet, 0x7fff);
+                const auto expected_right = mix_sample(0, wet, 0x7fff);
+                if (pcm[mixed][frame * 2] != expected_left || pcm[mixed][frame * 2 + 1] != expected_right)
+                    throw std::runtime_error("calibrated stereo return differs at pull " + std::to_string(id) +
+                        " frame " + std::to_string(frame));
+            }
+        }
         std::ranges::copy(written, previous_send.begin());
 
-        // Without a delayed return the full PCM is an exact dry-only contrast.
-        // With a return, the hard-right PCM is isolated but the left sample has
-        // two inputs. Assert its change, not a guessed addition/rounding rule.
-        if (!tail) require_exact(pcm[mixed], pcm[dry_only], "no-return stereo PCM sample");
         std::array<bool, 2> dry_signal{}, left_changed{}, right_signal{};
         bool different_tail = false;
         for (std::size_t frame = 0; frame < frames; ++frame) {
@@ -252,6 +275,7 @@ int wet_bus_retirement(const isle::rom::Snapshot& snapshot) {
     std::cout << "actual_wet_bus_retirement=passed frames_per_task=" << frames << " tasks_per_arm=" << tasks
         << " actual_terminals=" << terminals << " pcm_releases=" << terminals
         << " pre_return_dry_left=exact_5_pulls no_return_stereo_pcm=exact_4_pulls"
-        << " delayed_stereo_returns=2 numeric_mixed_pcm_or_original_parity=not_claimed\n";
+        << " delayed_stereo_returns=2 exact_calibrated_post_ring_stereo_samples=" << 4 * frames
+        << " upstream_waveform_or_original_parity=not_claimed\n";
     return EXIT_SUCCESS;
 }

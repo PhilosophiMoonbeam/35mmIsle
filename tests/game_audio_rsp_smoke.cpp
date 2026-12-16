@@ -473,6 +473,9 @@ int csp_rollback(const isle::rom::Snapshot& snapshot) {
 
 #include "audio_rsp_finite_adpcm.hpp"
 #include "audio_rsp_wet_bus.hpp"
+#include "audio_rsp_displacement.hpp"
+#include "audio_rsp_deferred_free.hpp"
+#include "audio_rsp_finite_sfx.hpp"
 
 constexpr std::uint32_t silent_variant = 0x16;
 
@@ -1228,13 +1231,17 @@ int main(int argc, char* argv[]) {
     try {
         require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM "
             "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback"
-            "|--csp-rollback|--finite-adpcm|--wet-bus-retirement}");
+            "|--csp-rollback|--finite-adpcm|--wet-bus-retirement|--synth-displacement"
+            "|--synth-deferred-free|--finite-sfx-endpoint}");
         const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
         const auto mode = std::filesystem::path(argv[2]);
         if (mode == "--service-rollback") return service_rollback(snapshot);
         if (mode == "--csp-rollback") return csp_rollback(snapshot);
         if (mode == "--finite-adpcm") return finite_adpcm(snapshot);
         if (mode == "--wet-bus-retirement") return wet_bus_retirement(snapshot);
+        if (mode == "--synth-displacement") return synth_displacement(snapshot);
+        if (mode == "--synth-deferred-free") return synth_deferred_free(snapshot);
+        if (mode == "--finite-sfx-endpoint") return finite_sfx_endpoint(snapshot);
         auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
         if (mode == "--all-songs") return all_songs(snapshot, hydrated.resources);
         if (mode == "--native-stall-reset") return native_stall_reset(snapshot, hydrated.resources);

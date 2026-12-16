@@ -39,6 +39,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <string>
+#include <string_view>
 #endif
 
 #if defined(ISLE_TEST_LINUX_X64) || defined(ISLE_TEST_WIN_X64)
@@ -259,6 +261,118 @@ void report_stack(const char* stage, const StackObservation& stack) {
     std::cout << " overflow=not-exercised\n";
 }
 
+#if defined(ISLE_TEST_WIN_STACK)
+constexpr char overflow_child_arg[] = "--process-stack-overflow-child";
+constexpr UINT overflow_observed_exit = 0x49534c45; // Not a raw exception exit status.
+constexpr DWORD overflow_timeout_ms = 5000;
+
+__declspec(noinline) bool touch_stack_frames(unsigned depth, isle::Yield* yield, bool* at_wait) {
+    // Touch small frames as the stack grows, and read them on return so the
+    // recursive call cannot be converted to a tail call.
+    volatile unsigned char frame[256];
+    const auto index = depth % 128;
+    const auto value = static_cast<unsigned char>(depth);
+    frame[index] = value;
+    frame[index + 128] = static_cast<unsigned char>(~value);
+    bool intact = true;
+    if (depth != 0) {
+        intact = touch_stack_frames(depth - 1, yield, at_wait);
+    } else if (yield) {
+        *at_wait = true;
+        yield->wait(2);
+        *at_wait = false;
+    }
+    return intact && frame[index] == value &&
+        frame[index + 128] == static_cast<unsigned char>(~value);
+}
+
+// Keep SEH in a worker-only function with no C++ objects requiring unwinding.
+__declspec(noinline) void exhaust_worker_stack() {
+    __try {
+        (void)touch_stack_frames(1u << 20, nullptr, nullptr);
+    } __except (GetExceptionCode() == EXCEPTION_STACK_OVERFLOW
+                    ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        // The guard moves as the stack grows. Do not try to recover or run
+        // cleanup on this thread after exhausting the child's stack.
+        TerminateProcess(GetCurrentProcess(), overflow_observed_exit);
+    }
+}
+
+int stack_overflow_child() {
+    SetErrorMode(SEM_NOGPFAULTERRORBOX);
+    const auto owner = std::this_thread::get_id();
+    bool at_wait = false;
+    bool may_exhaust = false;
+    isle::Process process([&](isle::Yield& yield) {
+        const auto stack = observe_stack();
+        report_stack("overflow-worker-entry", stack);
+        check(stack.thread != owner && stack.guard_bytes != 0,
+              "overflow worker has a separate stack with an adjacent committed PAGE_GUARD");
+        constexpr unsigned control_depth = 8;
+        check(touch_stack_frames(control_depth, &yield, &at_wait),
+              "bounded worker frames retain their values across wait and resume");
+        if (failures != 0 || !may_exhaust) {
+            return;
+        }
+        std::cout << std::flush;
+        exhaust_worker_stack();
+        check(false, "worker stack exhaustion returned without handling EXCEPTION_STACK_OVERFLOW");
+    });
+
+    check(process.resume() == State::waiting && at_wait,
+          "bounded worker frames are live during a genuine wait");
+    check(process.resume() == State::waiting && at_wait,
+          "first tick leaves the bounded worker frames parked");
+    if (failures == 0) {
+        may_exhaust = true;
+        process.resume();
+    }
+    return 1; // Only the worker's exact SEH handler may report success.
+}
+
+void isolated_worker_stack_overflow() {
+    std::wstring executable(32768, L'\0');
+    const auto capacity = static_cast<DWORD>(executable.size());
+    const auto length = GetModuleFileNameW(nullptr, executable.data(), capacity);
+    if (length == 0 || length >= capacity) {
+        check(false, "resolve Unicode executable path for overflow child");
+        return;
+    }
+    executable.resize(length);
+    // The explicit application path selects the executable. Keep argv[0]
+    // ASCII so the child's narrow CRT argument parser need not parse its path.
+    std::wstring command = L"process-tests ";
+    command.append(overflow_child_arg, overflow_child_arg + sizeof(overflow_child_arg) - 1);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        0, nullptr, nullptr, &startup, &child)) {
+        check(false, "launch isolated overflow child without inheriting handles");
+        return;
+    }
+    CloseHandle(child.hThread);
+    const DWORD wait = WaitForSingleObject(child.hProcess, overflow_timeout_ms);
+    if (wait == WAIT_OBJECT_0) {
+        DWORD exit_code = 0;
+        const bool read_exit = GetExitCodeProcess(child.hProcess, &exit_code) != 0;
+        check(read_exit && exit_code == overflow_observed_exit,
+              "isolated worker must handle exactly EXCEPTION_STACK_OVERFLOW");
+        if (read_exit) {
+            std::cout << "process-stack stage=isolated-worker overflow="
+                      << (exit_code == overflow_observed_exit ? "EXCEPTION_STACK_OVERFLOW" : "not-observed")
+                      << " child_exit=0x" << std::hex << exit_code << std::dec << '\n';
+        }
+    } else {
+        check(false, wait == WAIT_TIMEOUT ? "overflow child exceeded five seconds" : "waiting for overflow child failed");
+        TerminateProcess(child.hProcess, 1);
+        check(WaitForSingleObject(child.hProcess, overflow_timeout_ms) == WAIT_OBJECT_0,
+              "overflow child exits after termination");
+    }
+    CloseHandle(child.hProcess);
+}
+#endif
+
 void nested_wait(isle::Yield& yield, int& outer, int& step, int& live, int& destroyed,
                  std::array<StackObservation, 2>& worker) {
     Lifetime lifetime(live, destroyed);
@@ -324,6 +438,9 @@ void exact_waits_and_nested_locals() {
           "the worker resumes within the same native stack extent");
     check(owner_parked.high <= worker[0].extent_low || worker[0].high <= owner_parked.extent_low,
           "the live owner and parked worker have disjoint native stack extents");
+#endif
+#if defined(ISLE_TEST_WIN_STACK)
+    isolated_worker_stack_overflow();
 #endif
 }
 
@@ -820,8 +937,17 @@ void floating_point_isolation() {
 
 } // namespace
 
+#if defined(ISLE_TEST_WIN_STACK)
+int main(int argc, char** argv) {
+#else
 int main() {
+#endif
     try {
+#if defined(ISLE_TEST_WIN_STACK)
+        if (argc == 2 && std::string_view(argv[1]) == overflow_child_arg) {
+            return stack_overflow_child();
+        }
+#endif
         entry_zero_and_return();
         exact_waits_and_nested_locals();
         self_finish();

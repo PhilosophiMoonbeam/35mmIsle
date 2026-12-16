@@ -152,7 +152,15 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel 2
       - name: Run synthetic tests (including Release)
-        run: ctest --preset ${{ matrix.preset }}
+        shell: pwsh
+        run: |
+          ctest --preset ${{ matrix.preset }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipts = Select-String -Path 'build/${{ matrix.preset }}/Testing/Temporary/LastTest.log' -Pattern '^process-(stack|fp) '
+          $receipts | ForEach-Object { $_.Line }
+          if ($receipts.Line -cnotcontains 'process-stack stage=isolated-worker overflow=EXCEPTION_STACK_OVERFLOW child_exit=0x49534c45') {
+            throw "Missing exact native worker overflow receipt"
+          }
       - name: Exercise both CLIs and a Unicode input path
         shell: pwsh
         run: |
@@ -255,7 +263,14 @@ jobs:
       - name: Build actual application and post-course interface consumers without ROMs
         run: cmake --build --preset windows-host-release --target 35mmisle-application-runtime-rom-smoke native-host-failure-rom-smoke post-course-interfaces-rom-smoke post-course-component-rom-smoke --parallel 2
       - name: Run all ROMless CPU CTests
-        run: ctest --preset windows-host-release
+        run: |
+          ctest --preset windows-host-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipts = Select-String -Path 'build/windows-host-release/Testing/Temporary/LastTest.log' -Pattern '^process-(stack|fp) '
+          $receipts | ForEach-Object { $_.Line }
+          if ($receipts.Line -cnotcontains 'process-stack stage=isolated-worker overflow=EXCEPTION_STACK_OVERFLOW child_exit=0x49534c45') {
+            throw "Missing exact native worker overflow receipt"
+          }
       - name: Exercise help without graphics, audio devices or ROMs
         run: |
           foreach ($name in @('rom', 'host-probe', 'audio-probe', 'rsp-probe', 'rdp-probe')) {

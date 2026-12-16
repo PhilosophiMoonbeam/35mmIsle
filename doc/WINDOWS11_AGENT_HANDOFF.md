@@ -16,7 +16,7 @@ Before making changes, obtain one activation record containing:
 - The human responsible for desktop/device observation and eventual hearing/fidelity checks.
 - If automation is selected later: the separate **private validation repository**, independently reviewed workflow commit/ref, runner identity and one approved job. Do not create repositories, register runners or retrieve tokens before that approval.
 
-Read the selected checkout's `AGENTS.md`, [BUILDING](../docs/BUILDING.md), [RUNNING](../docs/RUNNING.md), [ADMISSION](../docs/development/ADMISSION.md), [VALIDATION](../docs/planning/VALIDATION.md) and [LICENSING](../docs/planning/LICENSING.md). Use Beads issue `bd_35mmIsle-v4u.15.1` for Windows runtime acceptance. If its authorized database/tooling is unavailable, return evidence to the orchestrator; do not initialize a competing tracker, import JSONL or invent issue completion.
+Read the selected checkout's `AGENTS.md`, [BUILDING](../docs/BUILDING.md), [RUNNING](../docs/RUNNING.md), [ADMISSION](../docs/development/ADMISSION.md), [VALIDATION](../docs/planning/VALIDATION.md) and [LICENSING](../docs/planning/LICENSING.md). Use the live Windows qualification leaf `bd_35mmIsle-mda.7.5`; `bd_35mmIsle-v4u.15.1` is historical. If the authorized tracker is unavailable, return evidence to the orchestrator; do not initialize a competing tracker, import JSONL or invent issue completion.
 
 Do not alter Linux sessions, profiles, ownership receipts or deadlines. Do not disable security controls, TLS verification or validation checks. Installer elevation, commits, pushes and remote changes need their own activated authority. A build or host-readiness pass does not close the Windows runtime issue or publication gates R1/R2.
 
@@ -34,7 +34,7 @@ Never recursively clean the user's profile, source checkout, lawful ROM, existin
 
 ## 3. Prepare the reviewed local checkout
 
-Required tools: PowerShell 7; Git; Python 3.9+ available as `python`; Visual Studio 2022 with C++ x64 tools and a Windows SDK; CMake 3.24+, or **3.27+** for the private runtime relink kit. Install only approved missing components from their official distributions. The preparation script selects the actual VS2022 developer environment; do not invent SDK/library paths or substitute a different generator/toolset.
+Required tools: PowerShell 7; Git; Python 3.9+ available as `python`; Visual Studio 2022 with C++ x64 tools and a Windows SDK; and the CMake version in the reviewed checkout's build contract. Install only approved missing components from their official distributions. The preparation script selects the actual VS2022 developer environment; do not invent SDK/library paths or substitute a different generator/toolset.
 
 Choose the workspace and approved commit through the activation record. In the following PowerShell session, set `$Workspace` and `$SourceCommit` to those approved values, then run:
 
@@ -67,18 +67,11 @@ Stop on dirty/unowned/wrong-pin inputs; never use `reset --hard`, `clean`, force
 
 ## 4. ROM-free compiler readiness
 
-Run preparation, configuration and build in the **same PowerShell 7 session**. Do not put preparation in a child `pwsh -File` process and assume its environment returns. These are the current [Windows host recipe](../.github/workflows/native.yml) and [dependency contract](../docs/BUILDING.md#windows-static-runtime-host-dependencies):
+Run the reviewed checkout's [Windows static-runtime recipe](../docs/BUILDING.md#windows-static-runtime-host-dependencies) in the **same PowerShell 7 session**. Bind the prepared vcpkg and sealed LLVM roots to approved storage, use the selected VS2022 x64/static-CRT profile, and stop on any failed preparation, configure, build, or CPU test. Do not put preparation in a child `pwsh -File` process and assume its environment returns.
+
+Then exercise the scoped consumers:
 
 ```powershell
-./tools/prepare_windows_host.ps1 -Root (Join-Path $Workspace 'dependencies/vcpkg')
-if (-not $?) { throw 'Frozen Windows dependency preparation failed' }
-cmake --preset windows-host-release -DISLE_BUILD_RUNTIME_RELINK_KIT=ON
-if ($LASTEXITCODE -ne 0) { throw 'Host configure failed' }
-cmake --build --preset windows-host-release --parallel 2
-if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
-ctest --preset windows-host-release
-if ($LASTEXITCODE -ne 0) { throw 'Host CPU tests failed' }
-
 cmake --build --preset windows-host-release --target `
     35mmisle-application-runtime-rom-smoke post-course-interfaces-rom-smoke post-course-component-rom-smoke --parallel 2
 if ($LASTEXITCODE -ne 0) { throw 'Application/interface consumer build failed' }
@@ -90,11 +83,11 @@ foreach ($Name in @('rom', 'host-probe', 'audio-probe', 'rsp-probe', 'rdp-probe'
 if ($LASTEXITCODE -ne 0) { throw 'Product help failed' }
 ```
 
-Also execute the complete explicit consumer-target build in the selected workflow's `windows-host` job; currently it contains 31 additional targets. They are opt-in, not implied by the default build. Names containing `rom-smoke` do not mean a ROM was executed. Record actual test counts, selected versions and exit codes; do not copy historical counts.
+Also execute the complete explicit consumer-target build in the selected [workflow's](../.github/workflows/native.yml) `windows-host` job. These targets are opt-in, not implied by the default build. Names containing `rom-smoke` do not mean a ROM was executed. Record actual test counts, selected versions and exit codes; do not copy historical counts.
 
 Preserve the frozen vcpkg source/registry/tool, executable size/SHA-256 checks, static CRT, canonical LF inputs, pinned LUS export and notice/patch checks. No floating bootstrap, overlays, automatic upstream vcpkg, binary-cache substitution, scripting/TCC, MPQ or DLL-loading shortcut. Existing wrong-pin dependencies must reject, not be silently replaced.
 
-The relink-kit option requires CMake 3.27+. If its production is outside the activation scope, omit that option. If approved, build `runtime-relink-kit` and follow its generated `RELINK-INSTRUCTIONS.txt`; do not improvise a replacement-library proof. Runtime archives, prepared sources and kits remain private. Existing hosted Server 2022 CI is compiler/package evidence, not Windows 11 execution.
+Do not use the retired relink-kit recipe for the current LLVM runtime. Existing hosted Server 2022 CI is compiler/package evidence, not Windows 11 execution.
 
 ## 5. Separate desktop and private-ROM qualification
 
@@ -204,7 +197,7 @@ On success, failure, cancellation or interruption, retain actual process/runner 
 
 Preserve necessary diagnostics in approved restricted storage, with purpose/size/expiry; review secrets before any transfer. Remove session-owned credentials, work directories and disposable downloads only after actual inactivity and canonical-path/ownership checks. Keep compatible required caches and unique work. Report retained private paths to the owner privately. Do not treat deregistration as credential erasure or wipe the user's ROM/saves to make cleanup appear successful.
 
-Return an allowlisted summary to the Linux orchestrator: approved source/workflow revisions; Windows edition/build and OS/process architecture; selected tool/compiler/SDK/renderer versions; exact commands and exit codes; actual CTest counts; candidate SHA-256; exercised stage; actual wait/normal-exit and runner-deregistration facts; bounded failures; private evidence identifiers; retained-resource purpose/expiry; untested limits. Exclude tokens, usernames, machine names, absolute private paths, serials and raw logs/payloads. Report physical desktop/audio/hearing/fidelity only when actually observed and authorized. Host readiness alone leaves `bd_35mmIsle-v4u.15.1` blocked.
+Return an allowlisted summary to the Linux orchestrator: approved source/workflow revisions; Windows edition/build and OS/process architecture; selected tool/compiler/SDK/renderer versions; exact commands and exit codes; actual CTest counts; candidate SHA-256; exercised stage; actual wait/normal-exit and runner-deregistration facts; bounded failures; private evidence identifiers; retained-resource purpose/expiry; untested limits. Exclude tokens, usernames, machine names, absolute private paths, serials and raw logs/payloads. Report physical desktop/audio/hearing/fidelity only when actually observed and authorized. Host readiness alone does not satisfy `bd_35mmIsle-mda.7.5`.
 
 ## Authoring-validation limit
 

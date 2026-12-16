@@ -23,20 +23,8 @@ void check(bool ok, std::string_view message) {
 constexpr std::uint16_t linear_public_volume(std::uint16_t value) {
     return static_cast<std::uint16_t>((std::uint32_t{value} * value) >> 15);
 }
-a::SequenceFile sequence_bytes(std::span<const unsigned> track, std::uint32_t division = 48) {
-    const auto payload = 68 + track.size();
-    auto bytes = std::make_shared<a::Bytes>(12 + payload + (payload & 1u));
-    (*bytes)[0] = std::byte{'S'}; (*bytes)[1] = std::byte{'1'};
-    f::put16(*bytes, 2, 1); f::put32(*bytes, 4, 12);
-    f::put32(*bytes, 8, static_cast<std::uint32_t>(68 + track.size()));
-    f::put32(*bytes, 12, 68); f::put32(*bytes, 12 + 64, division);
-    std::size_t at = 12 + 68;
-    for (auto byte : track) (*bytes)[at++] = std::byte(byte);
-    return a::hydrate_sequences(bytes).asset;
-}
-a::SequenceFile sequence(std::initializer_list<unsigned> track, std::uint32_t division = 48) {
-    return sequence_bytes({track.begin(), track.size()}, division);
-}
+using f::sequence;
+using f::sequence_bytes;
 a::ServiceResult service(const a::BankFile& bank, std::uint16_t logical = 42) {
     const std::array owners{bank};
     return a::AudioService::create(owners, {32006, 22, logical}, f::coefficients(), {a::effects::Routing::direct});
@@ -123,11 +111,7 @@ void staged_lifecycle_and_lease() {
 void failure_rolls_back_reader_and_controls() {
     f::Fixture fixture;
     const auto bank = fixture.decode();
-    const auto good_song = sequence({0, 0xb0, 21, 64, 0, 0xb0, 16, 99,
-                                     0, 0x90, 60, 100, 10, 100, 0xff, 0x2f});
-    // The later client starts a note and then fails to read a truncated program
-    // change. By then the earlier client has also advanced and rendered.
-    const auto bad_song = sequence({0, 0x90, 60, 100, 10, 0, 0xc0});
+    const auto [good_song, bad_song] = f::csp_rollback_sequences();
     auto made = service(bank.asset); if (!made) return;
     auto& audio = *made.service;
     a::PlayerId good_id{}, bad_id{};

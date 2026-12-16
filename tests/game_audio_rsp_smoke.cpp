@@ -151,12 +151,37 @@ std::size_t differences_before_stop(const Run& first, const Run& second) {
     return count;
 }
 
+template<class Range, class Expected>
+void require_exact(const Range& actual, const Expected& expected, const char* extent) {
+    const auto mismatch = std::ranges::mismatch(actual, expected);
+    if (mismatch.in1 != actual.end() || mismatch.in2 != expected.end())
+        throw std::runtime_error(std::string(extent) + " first differs at index " +
+                                 std::to_string(mismatch.in1 - actual.begin()));
+}
+std::span<const std::uint32_t> rdram_region(const a::AudioService& service, std::uint32_t address, std::uint32_t bytes) {
+    return service.rdram_words().subspan(address / 4u, bytes / 4u);
+}
+void require_owned_service_task(const a::AudioService& service, const a::TaskView& view,
+                                std::uint64_t id, std::uint32_t frames, std::uint32_t rate) {
+    using Service = a::AudioService;
+    require(view.token.owner != 0 && view.token.serial == id && view.service_id == id &&
+            view.frame_count == frames && view.synthesis_rate == rate && service.has_lease(),
+            "direct task did not own the expected service, serial or executing lease");
+    require(view.command_address == Service::command_address && view.command_bytes != 0 &&
+            view.command_bytes % 8 == 0 && view.command_bytes <= Service::command_limit - view.command_address &&
+            view.pcm_address == Service::pcm_address, "invalid direct command or PCM extent");
+}
+
 // Raw AudioService tasks use the admitted RSP borrower but return PCM directly
 // to the service consumer rather than going through the GAME scheduler.
 a::PcmView execute_service_task(a::AudioService& service, isle::private_audio::Execution& execution,
                                 const a::TaskView& built) {
     require(isle::private_audio::Execution::ready(&execution, service.rdram_words()),
             "direct audio task lost its RSP borrower");
+    std::int16_t left, right;
+    const a::PcmView before_terminal{built.token, built.pcm_address, built.frame_count, built.synthesis_rate};
+    require(service.read_pcm(before_terminal, 0, left, right) == a::Error::stale_task,
+            "executing task exposed PCM before the actual terminal");
     const isle::rsp::Task rsp_task{2, 0, 0x107000, 0x100, 0x3d980, 0x1000, 0x44ba0, 0x800,
         0, 0, 0, 0, built.command_address, built.command_bytes, 0, 0};
     a::PcmView pcm;
@@ -171,6 +196,9 @@ a::PcmView execute_service_task(a::AudioService& service, isle::private_audio::E
         terminal.packet_words == 0 && terminal.full_syncs == 0 && terminal.dma_reads != 0 && terminal.dma_writes != 0;
     const auto completed = service.complete(built.token, success, pcm);
     require(success && completed == a::Error::none, "direct audio task did not reach its checked RSP terminal");
+    require(pcm.token == built.token && pcm.address == built.pcm_address &&
+            pcm.frame_count == built.frame_count && pcm.synthesis_rate == built.synthesis_rate && service.has_lease(),
+            "actual terminal did not transfer the task to its PCM owner");
     return pcm;
 }
 
@@ -238,12 +266,7 @@ int service_rollback(const isle::rom::Snapshot& snapshot) {
         FirstTask built;
         require(service.build({1, 0, frames}, built.view), "first 16-frame rollback task did not build");
         const auto& view = built.view;
-        require(view.token.owner != 0 && view.token.serial == 1 && view.service_id == 1 &&
-                view.frame_count == frames && view.synthesis_rate == rate && service.has_lease(),
-                "first 16-frame task did not own the expected service, serial or executing lease");
-        require(view.command_address == Service::command_address && view.command_bytes != 0 &&
-                view.command_bytes % 8 == 0 && view.command_bytes <= Service::command_limit - view.command_address &&
-                view.pcm_address == Service::pcm_address, "invalid first 16-frame command or PCM extent");
+        require_owned_service_task(service, view, 1, frames, rate);
         for (std::size_t i = 0; i < handles.size(); ++i) {
             s::Status status;
             a::BindingInfo binding;
@@ -260,17 +283,8 @@ int service_rollback(const isle::rom::Snapshot& snapshot) {
     require(retry.view.token.owner != clean.view.token.owner, "paired services shared a task owner");
     require(retry.slots == clean.slots, "rollback changed the playbacks' physical bindings");
 
-    const auto exact = [](const auto& actual, const auto& expected, const char* extent) {
-        const auto mismatch = std::ranges::mismatch(actual, expected);
-        if (mismatch.in1 != actual.end() || mismatch.in2 != expected.end())
-            throw std::runtime_error(std::string(extent) + " first differs at index " +
-                                     std::to_string(mismatch.in1 - actual.begin()));
-    };
-    const auto words = [](const Service& service, std::uint32_t address, std::uint32_t bytes) {
-        return service.rdram_words().subspan(address / 4u, bytes / 4u);
-    };
-    const auto acmd = words(*recovered.service, retry.view.command_address, retry.view.command_bytes);
-    exact(acmd, words(*control.service, clean.view.command_address, clean.view.command_bytes), "Acmd word");
+    const auto acmd = rdram_region(*recovered.service, retry.view.command_address, retry.view.command_bytes);
+    require_exact(acmd, rdram_region(*control.service, clean.view.command_address, clean.view.command_bytes), "Acmd word");
     for (const auto slot : retry.slots) {
         const auto state = Service::state_address + slot * Service::state_stride;
         bool looped = false;
@@ -282,27 +296,18 @@ int service_rollback(const isle::rom::Snapshot& snapshot) {
         require(looped, "first actual task did not loop both physical voices");
     }
 
-    const auto execute = [](Service& service, Execution& execution, const a::TaskView& task) {
-        std::int16_t left, right;
-        const a::PcmView before_terminal{task.token, task.pcm_address, task.frame_count, task.synthesis_rate};
-        require(service.read_pcm(before_terminal, 0, left, right) == a::Error::stale_task,
-                "executing task exposed PCM before the actual terminal");
-        const auto pcm = execute_service_task(service, execution, task);
-        require(pcm.token == task.token && service.has_lease(), "actual terminal did not transfer the task to its PCM owner");
-        return pcm;
-    };
-    const auto recovered_view = execute(*recovered.service, recovered_rsp, retry.view);
-    const auto control_view = execute(*control.service, control_rsp, clean.view);
+    const auto recovered_view = execute_service_task(*recovered.service, recovered_rsp, retry.view);
+    const auto control_view = execute_service_task(*control.service, control_rsp, clean.view);
     std::array<std::int16_t, frames * 2> recovered_pcm, control_pcm;
     require(recovered.service->copy_pcm(recovered_view, recovered_pcm), "recovered terminal PCM copy failed");
     require(control.service->copy_pcm(control_view, control_pcm), "control terminal PCM copy failed");
-    exact(recovered_pcm, control_pcm, "PCM sample");
+    require_exact(recovered_pcm, control_pcm, "PCM sample");
     for (const auto slot : retry.slots) {
         const auto base = Service::state_address + slot * Service::state_stride;
-        exact(words(*recovered.service, base, history_bytes), words(*control.service, base, history_bytes),
-              "ADPCM32 history word");
-        exact(words(*recovered.service, base + resample_offset, history_bytes),
-              words(*control.service, base + resample_offset, history_bytes), "RS32 state word");
+        require_exact(rdram_region(*recovered.service, base, history_bytes), rdram_region(*control.service, base, history_bytes),
+                      "ADPCM32 history word");
+        require_exact(rdram_region(*recovered.service, base + resample_offset, history_bytes),
+                      rdram_region(*control.service, base + resample_offset, history_bytes), "RS32 state word");
     }
 
     require(recovered.service->release(recovered_view.token), "recovered terminal PCM release failed");
@@ -314,6 +319,155 @@ int service_rollback(const isle::rom::Snapshot& snapshot) {
         << " acmd_bytes=" << retry.view.command_bytes << " pcm_bytes=" << std::span(recovered_pcm).size_bytes()
         << " adpcm_bytes=" << voices * history_bytes << " rs_bytes=" << voices * history_bytes
         << " actual_terminals=2 pcm_releases=2 original_parity=not_claimed\n";
+    return EXIT_SUCCESS;
+}
+
+int csp_rollback(const isle::rom::Snapshot& snapshot) {
+    namespace f = isle::audio_test;
+    namespace csp = a::csp;
+    using Service = a::AudioService;
+    using Execution = isle::private_audio::Execution;
+    constexpr unsigned frames = 16, malformed_due = 32, rejected_frames = 64, rate = 32006, voices = 2;
+    constexpr std::uint32_t adpcm_bytes = 32, resample_offset = 0x40;
+    constexpr std::size_t recovered = 0, cold = 1;
+
+    f::Fixture fixture;
+    // Two distinct audible ADPCM blocks, so the second task must advance history.
+    for (std::size_t block = 0; block < 2; ++block) {
+        const auto start = fixture.table->data() + block * 9;
+        *start = std::byte{0x90};
+        std::fill_n(start + 1, 8, block == 0 ? std::byte{0x77} : std::byte{0x99});
+    }
+    const auto bank = fixture.decode();
+    require(bool(bank), "authored CSP rollback bank did not hydrate");
+    const auto [good_song, bad_song] = f::csp_rollback_sequences();
+    const std::array banks{bank.asset};
+    const auto coefficients = f::coefficients();
+    const auto make = [&] { return Service::create(banks, {rate, voices}, coefficients, {a::effects::Routing::direct}); };
+    auto recovered_service = make(), cold_service = make();
+    require(bool(recovered_service) && bool(cold_service), "paired CSP rollback services did not initialize");
+    const std::array services{recovered_service.service.get(), cold_service.service.get()};
+    std::array<Execution, 2> rsp{Execution{snapshot, nullptr, {}}, Execution{snapshot, nullptr, {}}};
+
+    const auto register_players = [&](Service& service) {
+        a::PlayerId good_id, bad_id;
+        require(service.add_sequence_player({bank.asset, 0, good_song}, good_id), "good CSP registration failed");
+        require(service.add_sequence_player({.bank = bank.asset, .sequences = bad_song,
+                    .first_due = a::RawSampleTime{malformed_due}}, bad_id), "malformed CSP registration failed");
+        std::array players{service.sequence_player(good_id), service.sequence_player(bad_id)};
+        for (auto& player : players) {
+            require(player.stage_sequence(0), "CSP bind staging failed");
+            require(player.stage_play(), "CSP play staging failed");
+            require(player.stage(), "CSP controls did not publish");
+        }
+        return players;
+    };
+    const std::array players{register_players(*services[recovered]), register_players(*services[cold])};
+    for (std::size_t arm = 0; arm < services.size(); ++arm)
+        require(Execution::initialize(&rsp[arm], services[arm]->rdram_words()), "paired CSP RSP borrower initialization failed");
+
+    const auto unbound = [](const csp::Status& status) {
+        return status.playback == csp::Playback::stopped && !status.bound && status.active_notes == 0 &&
+               status.bound_notes == 0 && status.scheduled_events == 0;
+    };
+    const auto check_state = [&](std::size_t arm, unsigned frontier) {
+        csp::Status good, bad;
+        csp::ChannelStatus channel;
+        require(services[arm]->synth().control_frontier().value == frontier, "CSP rollback moved the frontier");
+        require(players[arm][0].status(good), "good CSP status unavailable");
+        require(players[arm][0].channel_status(0, channel), "good CSP channel status unavailable");
+        require(players[arm][1].status(bad), "malformed CSP status unavailable");
+        require(unbound(bad), "malformed callback escaped rollback or ran at the frame-32 endpoint");
+        if (frontier == 0) {
+            require(unbound(good) && channel.gain_scale == 120 && channel.priority == 0 && services[arm]->voices_retired(),
+                    "rejected CSP task leaked controls, calendar state or physical voice ownership");
+        } else {
+            require(good.playback == csp::Playback::playing && good.bound && !good.ended &&
+                    good.active_notes == 1 && good.bound_notes == 1 && good.scheduled_events == 1 &&
+                    channel.gain_scale == 64 && channel.priority == 99,
+                    "CC21 then CC16 did not reach the single bound good note and its pending duration-off");
+        }
+    };
+    // Both long builds let the good CSP render before the bad CSP's Note On
+    // and malformed lookahead. Only the recovered arm attempts this window.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        a::TaskView rejected;
+        require(services[recovered]->build({1, 0, rejected_frames}, rejected) == a::Error::invalid_resource &&
+                rejected.token == a::TaskToken{} && rejected.command_bytes == 0 && !services[recovered]->has_lease(),
+                "malformed CSP build did not reject without publishing work for a terminal");
+        check_state(recovered, 0);
+    }
+
+    std::array<a::TaskView, 2> tasks;
+    std::array<std::uint64_t, 2> owners{};
+    std::uint32_t state_address = 0, first_adpcm_word = 0, total_acmd_bytes = 0;
+    unsigned terminals = 0, releases = 0;
+    for (std::uint64_t id = 1; id <= 2; ++id) {
+        const bool first = id == 1;
+        for (std::size_t arm = 0; arm < services.size(); ++arm) {
+            auto& service = *services[arm];
+            auto& task = tasks[arm];
+            require(service.build({id, 0, frames}, task), "consecutive CSP rollback task did not build");
+            require_owned_service_task(service, task, id, frames, rate);
+            if (first) owners[arm] = task.token.owner;
+            require(task.token.owner == owners[arm], "CSP continuation changed the task owner");
+            check_state(arm, static_cast<unsigned>(id) * frames);
+        }
+        require(owners[recovered] != owners[cold], "paired CSP services shared a task owner");
+
+        const auto acmd = rdram_region(*services[recovered], tasks[recovered].command_address, tasks[recovered].command_bytes);
+        require_exact(acmd, rdram_region(*services[cold], tasks[cold].command_address, tasks[cold].command_bytes), "CSP Acmd word");
+        total_acmd_bytes += tasks[recovered].command_bytes;
+        unsigned resamples = 0;
+        for (std::size_t i = 0; i < acmd.size(); i += 2) {
+            if (acmd[i] >> 24 != 0x05) continue;
+            const auto address = acmd[i + 1];
+            const auto base = Service::state_address + resample_offset;
+            require((acmd[i] & 0x00ff0000u) == (first ? 0x00010000u : 0u) &&
+                    address >= base && address < base + voices * Service::state_stride &&
+                    (address - base) % Service::state_stride == 0,
+                    "CSP task did not initialize then continue a physical voice resampler");
+            if (first) state_address = address - resample_offset;
+            require(address == state_address + resample_offset, "CSP continuation changed the physical history slot");
+            ++resamples;
+        }
+        require(resamples == 1, "CSP task did not render exactly one good voice");
+
+        std::array<a::PcmView, 2> views;
+        std::array<std::array<std::int16_t, frames * 2>, 2> pcm;
+        for (std::size_t arm = 0; arm < services.size(); ++arm) {
+            auto& service = *services[arm];
+            views[arm] = execute_service_task(service, rsp[arm], tasks[arm]);
+            ++terminals;
+            require(service.copy_pcm(views[arm], pcm[arm]), "owned CSP terminal PCM copy failed");
+        }
+        require_exact(pcm[recovered], pcm[cold], "CSP PCM sample");
+        require(std::ranges::any_of(pcm[recovered], [](auto sample) { return sample != 0; }), "good CSP PCM was silent");
+        const auto adpcm = rdram_region(*services[recovered], state_address, adpcm_bytes);
+        require_exact(adpcm, rdram_region(*services[cold], state_address, adpcm_bytes), "CSP ADPCM32 history word");
+        if (first) {
+            first_adpcm_word = adpcm.front();
+            require(first_adpcm_word != 0, "first CSP task did not write audible ADPCM history");
+        } else {
+            require(adpcm.front() != first_adpcm_word, "CSP continuation did not advance ADPCM history");
+        }
+        const auto rs = rdram_region(*services[recovered], state_address + resample_offset, 12);
+        const auto cold_rs = rdram_region(*services[cold], state_address + resample_offset, 12);
+        // Four history samples and one BE16 phase; exclude the unused halfword.
+        require_exact(rs.first(2), cold_rs.first(2), "CSP resampler history word");
+        require((rs[2] >> 16) == (cold_rs[2] >> 16), "CSP resampler phase differs");
+
+        for (std::size_t arm = 0; arm < services.size(); ++arm) {
+            require(services[arm]->release(views[arm].token), "owned CSP terminal PCM release failed");
+            require(!services[arm]->has_lease(), "CSP terminal PCM release left a live lease");
+            ++releases;
+        }
+    }
+    std::cout << "actual_csp_rollback=passed rejected_builds=2 rejected_terminals=0"
+        << " frames_per_task=" << frames << " tasks_per_arm=2 malformed_deferred_at=" << malformed_due
+        << " acmd_bytes_per_arm=" << total_acmd_bytes << " pcm_bytes_per_arm=" << 2 * frames * 4
+        << " exact_voice_state=ADPCM32+RS10 actual_terminals=" << terminals
+        << " pcm_releases=" << releases << " original_parity=not_claimed\n";
     return EXIT_SUCCESS;
 }
 
@@ -1070,10 +1224,11 @@ int main(int argc, char* argv[]) {
 #endif
     try {
         require(argc == 3, "usage: game-audio-rsp-smoke PRIVATE_ROM "
-            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback}");
+            "{PRIVATE_114_BYTE_STARTUP_POLE_INPUT|--all-songs|--native-stall-reset|--service-rollback|--csp-rollback}");
         const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
         const auto mode = std::filesystem::path(argv[2]);
         if (mode == "--service-rollback") return service_rollback(snapshot);
+        if (mode == "--csp-rollback") return csp_rollback(snapshot);
         auto hydrated = g::hydrate(snapshot); require(bool(hydrated), "actual ROM startup audio hydration failed");
         if (mode == "--all-songs") return all_songs(snapshot, hydrated.resources);
         if (mode == "--native-stall-reset") return native_stall_reset(snapshot, hydrated.resources);

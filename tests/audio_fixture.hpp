@@ -1,7 +1,9 @@
 #ifndef ISLE_TEST_AUDIO_FIXTURE_HPP
 #define ISLE_TEST_AUDIO_FIXTURE_HPP
+#include "35mmisle/audio_sequence.hpp"
 #include "35mmisle/audio_synth.hpp"
 #include <cmath>
+#include <initializer_list>
 namespace isle::audio_test {
 inline void put16(audio::Bytes& bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = std::byte(value >> 8); bytes[offset + 1] = std::byte(value & 255);
@@ -9,6 +11,24 @@ inline void put16(audio::Bytes& bytes, std::size_t offset, std::uint16_t value) 
 inline void put32(audio::Bytes& bytes, std::size_t offset, std::uint32_t value) {
     put16(bytes, offset, static_cast<std::uint16_t>(value >> 16));
     put16(bytes, offset + 2, static_cast<std::uint16_t>(value));
+}
+inline audio::SequenceFile sequence_bytes(std::span<const unsigned> track, std::uint32_t division = 48) {
+    const auto payload = 68 + track.size();
+    auto bytes = std::make_shared<audio::Bytes>(12 + payload + (payload & 1u));
+    (*bytes)[0] = std::byte{'S'}; (*bytes)[1] = std::byte{'1'};
+    put16(*bytes, 2, 1); put32(*bytes, 4, 12);
+    put32(*bytes, 8, static_cast<std::uint32_t>(payload));
+    put32(*bytes, 12, 68); put32(*bytes, 12 + 64, division);
+    std::size_t at = 12 + 68;
+    for (auto byte : track) (*bytes)[at++] = std::byte(byte);
+    return audio::hydrate_sequences(bytes).asset;
+}
+inline audio::SequenceFile sequence(std::initializer_list<unsigned> track, std::uint32_t division = 48) {
+    return sequence_bytes({track.begin(), track.size()}, division);
+}
+inline std::array<audio::SequenceFile, 2> csp_rollback_sequences() {
+    return {sequence({0, 0xb0, 21, 64, 0, 0xb0, 16, 99, 0, 0x90, 60, 100, 10, 100, 0xff, 0x2f}),
+            sequence({0, 0x90, 60, 100, 10, 0, 0xc0})}; // Note On, then truncated program change.
 }
 // Authored B1 wire graph, no original payload or SDK implementation.
 struct Fixture {

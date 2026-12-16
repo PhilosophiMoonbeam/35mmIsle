@@ -3,11 +3,27 @@
 
 #include <array>
 #include <atomic>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <thread>
+
+#if (defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))) || \
+    (defined(__linux__) && defined(__x86_64__) && defined(__LP64__))
+#define ISLE_TEST_HIGH_ADDRESS 1
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+#else
+#define ISLE_TEST_HIGH_ADDRESS 0
+#endif
 
 namespace {
 
@@ -130,9 +146,52 @@ void arguments_and_owner_context() {
           "invalid-context calls leave a real ready callback untouched");
 }
 
+#if ISLE_TEST_HIGH_ADDRESS
+bool above_wire_limit(const void* address) {
+    return reinterpret_cast<std::uintptr_t>(address) > UINT32_MAX;
+}
+#endif
+
+using FixtureOwner = std::unique_ptr<IsleCFixture, void (*)(IsleCFixture*)>;
+
+FixtureOwner nested_wait_fixture() {
+    FixtureOwner fixture{new IsleCFixture{}, [](IsleCFixture* address) { delete address; }};
+#if ISLE_TEST_HIGH_ADDRESS
+    // Preserve the real compiled-C entry when the ordinary heap happens to be low.
+    if (!above_wire_limit(fixture.get())) {
+#if defined(_WIN32)
+        void* storage = VirtualAlloc(nullptr, sizeof(IsleCFixture),
+                                     MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
+        auto release = [](IsleCFixture* address) { VirtualFree(address, 0, MEM_RELEASE); };
+#else
+        // A hint never replaces an existing mapping; only the returned address counts.
+        auto* hint = reinterpret_cast<void*>(std::uintptr_t{1} << 33);
+        void* storage = mmap(hint, sizeof(IsleCFixture), PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (storage == MAP_FAILED) {
+            storage = nullptr;
+        }
+        auto release = [](IsleCFixture* address) { munmap(address, sizeof(IsleCFixture)); };
+#endif
+        if (!above_wire_limit(storage)) {
+            if (storage != nullptr) {
+                release(static_cast<IsleCFixture*>(storage));
+            }
+            throw std::runtime_error("cannot obtain real high-address compiled-C callback storage");
+        }
+        return {std::construct_at(static_cast<IsleCFixture*>(storage)), release};
+    }
+#endif
+    return fixture;
+}
+
 void compiled_c_nested_waits() {
+    const auto storage = nested_wait_fixture();
     Domain domain;
-    IsleCFixture fixture{};
+    auto& fixture = *storage;
+#if ISLE_TEST_HIGH_ADDRESS
+    check(above_wire_limit(&fixture), "compiled-C callback must enter with a real high user pointer");
+#endif
     create(domain, fixture, isle_c_fixture_nested);
     check(state(fixture.self) == ISLE_CONT_READY && fixture.entries == 0,
           "compiled-C callback is parked before its first dispatch");
@@ -518,6 +577,19 @@ int main() {
         std::cerr << failures << " continuation checks failed\n";
         return 1;
     }
+    constexpr auto int_bits = sizeof(int) * CHAR_BIT;
+    constexpr auto long_bits = sizeof(long) * CHAR_BIT;
+    constexpr auto long_long_bits = sizeof(long long) * CHAR_BIT;
+    constexpr auto pointer_bits = sizeof(void*) * CHAR_BIT;
+    const char* abi = int_bits == 32 && pointer_bits == 64 && long_bits == 64 ? "LP64" :
+        int_bits == 32 && pointer_bits == 64 && long_bits == 32 && long_long_bits == 64 ? "LLP64" : "other";
+    std::cout << "Continuation ABI: " << abi << " (int=" << int_bits << ", long=" << long_bits
+              << ", long long=" << long_long_bits << ", pointer=" << pointer_bits
+              << ", size_t=" << sizeof(std::size_t) * CHAR_BIT
+              << ", uintptr_t=" << sizeof(std::uintptr_t) * CHAR_BIT << " bits); "
+              << (ISLE_TEST_HIGH_ADDRESS ? "compiled-C user above UINT32_MAX survived domain waits and writes"
+                                         : "high-address requirement not applicable on this platform")
+              << '\n';
     std::cout << "continuation checks passed\n";
     return 0;
 }

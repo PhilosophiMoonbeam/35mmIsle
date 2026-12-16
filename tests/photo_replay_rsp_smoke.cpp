@@ -140,11 +140,24 @@ int run(const fs::path& rom,const fs::path& root) {
     std::size_t changed=0;for(std::size_t i=0;i<subject.size();++i)changed+=subject[i]!=terrain[i];
     require(changed>0,"real selected subject contributed no canonical pixels");
     h.prepare(0,true);require(h.replay->begin(h.request()),h.replay->error());
-    require(h.replay->poll().signal==pg::ReplaySignal::pending && h.replay->gpu_busy() && h.frame->busy() && !h.frame->submission(),
-        "genuine replay submission did not retain independent admission/token");
+    const auto submit_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(120);
+    for(;;) {
+        require(h.replay->poll().signal==pg::ReplaySignal::pending,"preview ended before an accepted cancellation submission");
+        if(h.replay->preview_submission_pending())break;
+        require(std::chrono::steady_clock::now()<submit_deadline,"actual cancellation preview submission timed out");
+        std::this_thread::yield();
+    }
+    require(h.frame->busy() && !h.frame->submission(),"replay submission did not retain independent Frame admission");
     h.replay->cancel();const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(120);
-    while(!h.replay->retire()){require(std::chrono::steady_clock::now()<deadline,"actual cancellation GPU/native drain timed out");std::this_thread::yield();}
+    for(;;) {
+        const auto step=h.replay->poll();
+        if(step.signal==pg::ReplaySignal::cancelled)break;
+        require(step.signal==pg::ReplaySignal::pending,"submitted preview did not cancel without publishing a result");
+        require(std::chrono::steady_clock::now()<deadline,"actual cancellation GPU/native drain timed out");
+        std::this_thread::yield();
+    }
     require(h.frame->quiescent() && !h.replay->gpu_busy() && !h.replay->busy(),"cancelled request retained GPU/native work");
+    require(!h.replay->begin(h.request()),"cancelled replay admitted another preview");
     IsleGameCounts counts{};native(isle_game_counts(h.storage.game(),&counts));
     require(counts.objects==0 && counts.processes==0 && counts.models==0 && counts.cameras==0,"actual replay native owners failed joined retirement");
     std::cout<<"actual_recorded_preview_all7_subject_pixels_and_submitted_cancellation=passed subject_differing_bytes="<<changed

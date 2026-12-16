@@ -1,3 +1,14 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+#define ISLE_TEST_WIN_X64 1
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602 // GetCurrentThreadStackLimits
+#endif
+#endif
+
 #include "35mmisle/process.hpp"
 
 #include <array>
@@ -12,8 +23,33 @@
 #include <stdexcept>
 #include <thread>
 
+#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#define ISLE_TEST_LINUX_X64 1
+#include <cerrno>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#endif
+
+#if defined(ISLE_TEST_WIN_X64) && _WIN32_WINNT >= 0x0602
+#define ISLE_TEST_WIN_STACK 1
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#if defined(ISLE_TEST_LINUX_X64) || defined(ISLE_TEST_WIN_X64)
+#define ISLE_TEST_X64_FP 1
+#include <xmmintrin.h>
+#endif
+
 #if defined(_MSC_VER)
 #pragma fenv_access(on)
+#elif defined(__clang__) && defined(ISLE_TEST_LINUX_X64)
+#pragma STDC FENV_ACCESS ON
 #endif
 
 namespace {
@@ -68,12 +104,170 @@ void entry_zero_and_return() {
     check(rejected, "missing callback fails construction explicitly");
 }
 
-void nested_wait(isle::Yield& yield, int& outer, int& step, int& live, int& destroyed) {
+struct StackObservation {
+    std::thread::id thread{};
+    std::uintptr_t sp = 0;
+    std::uintptr_t low = 0;
+    std::uintptr_t high = 0;
+    std::uintptr_t extent_low = 0;
+    const char* guard = "unavailable";
+    std::size_t guard_bytes = 0;
+#if defined(ISLE_TEST_LINUX_X64)
+    std::size_t pthread_guard_bytes = 0;
+#elif defined(ISLE_TEST_WIN_STACK)
+    std::size_t active_rw_bytes = 0;
+#endif
+
+    bool contains_sp() const { return low < sp && sp < high; }
+};
+
+#if defined(ISLE_TEST_LINUX_X64)
+ssize_t read_own_stack_byte(std::uintptr_t address) {
+    char scratch = 0;
+    const iovec destination{&scratch, 1};
+    const iovec source{reinterpret_cast<void*>(address), 1};
+    return process_vm_readv(getpid(), &destination, 1, &source, 1, 0);
+}
+
+void observe_pthread_guard(StackObservation& stack) {
+    const auto size = stack.pthread_guard_bytes;
+    if (size == 0) {
+        // In particular, the initial thread doesn't report a pthread guard.
+        stack.guard = "not-reported-by-pthread";
+        return;
+    }
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        stack.guard = "page-size-unavailable";
+        return;
+    }
+    const auto page = static_cast<std::size_t>(page_size);
+    if (stack.low < size || stack.low % page != 0 || size % page != 0 || size / page > 64) {
+        stack.guard = "outside-probe-bounds";
+        return;
+    }
+
+    // glibc's downward-growing pthread extent excludes its guard. Validate
+    // the readable side, then distinguish mapped-but-unreadable guard pages
+    // from holes without dereferencing them or reading a process map.
+    if (read_own_stack_byte(stack.low) != 1) {
+        stack.guard = "read-control-unavailable";
+        return;
+    }
+    for (auto address = stack.low - size; address < stack.low; address += page) {
+        unsigned char residency = 0;
+        if (mincore(reinterpret_cast<void*>(address), page, &residency) != 0) {
+            stack.guard = "mapping-unconfirmed";
+            return;
+        }
+        const auto result = read_own_stack_byte(address);
+        if (result == 1) {
+            stack.guard = "readable";
+            check(false, "a mapped page attributed to the pthread guard is not readable");
+            return;
+        }
+        if (result != -1 || errno != EFAULT) {
+            stack.guard = "protection-unconfirmed";
+            return;
+        }
+        stack.guard_bytes += page;
+    }
+    stack.guard = "mapped-unreadable";
+}
+#endif
+
+StackObservation observe_stack() {
+    StackObservation stack;
+    stack.thread = std::this_thread::get_id();
+#if defined(ISLE_TEST_LINUX_X64)
+    // Read the register, not a local that ASan may place on its fake stack.
+    __asm__ volatile("mov %%rsp, %0" : "=r"(stack.sp));
+    pthread_attr_t attributes{};
+    if (pthread_getattr_np(pthread_self(), &attributes) != 0) {
+        return stack;
+    }
+    void* low = nullptr;
+    std::size_t size = 0;
+    const int bounds = pthread_attr_getstack(&attributes, &low, &size);
+    const int guard = pthread_attr_getguardsize(&attributes, &stack.pthread_guard_bytes);
+    pthread_attr_destroy(&attributes);
+    if (bounds == 0) {
+        stack.low = stack.extent_low = reinterpret_cast<std::uintptr_t>(low);
+        stack.high = stack.low + size;
+        if (stack.contains_sp() && guard == 0) {
+            observe_pthread_guard(stack);
+        }
+    }
+#elif defined(ISLE_TEST_WIN_STACK)
+    CONTEXT context{};
+    RtlCaptureContext(&context); // RSP of this caller, after the call returns.
+    stack.sp = context.Rsp;
+    GetCurrentThreadStackLimits(&stack.low, &stack.high);
+    MEMORY_BASIC_INFORMATION region{};
+    if (!stack.contains_sp() || VirtualQuery(reinterpret_cast<void*>(stack.sp), &region, sizeof(region)) == 0) {
+        return stack;
+    }
+
+    // Query forward from the reservation base, not from RSP (where the
+    // query could describe only the suffix of the current region).
+    const void* const allocation = region.AllocationBase;
+    stack.extent_low = reinterpret_cast<std::uintptr_t>(allocation);
+    std::size_t preceding_guard = 0;
+    auto address = stack.extent_low;
+    for (int regions = 0; regions < 64 && address <= stack.sp; ++regions) {
+        if (VirtualQuery(reinterpret_cast<void*>(address), &region, sizeof(region)) == 0 ||
+            region.AllocationBase != allocation || region.RegionSize == 0) {
+            break;
+        }
+        const auto end = address + region.RegionSize;
+        if (stack.sp < end) {
+            if (region.State == MEM_COMMIT && (region.Protect & PAGE_GUARD) == 0 &&
+                (region.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0) {
+                stack.active_rw_bytes = region.RegionSize;
+                stack.guard_bytes = preceding_guard;
+                stack.guard = preceding_guard != 0 ? "page-guard" : "page-guard-not-observed";
+            }
+            break;
+        }
+        preceding_guard = region.State == MEM_COMMIT && (region.Protect & PAGE_GUARD) != 0
+            ? region.RegionSize : 0;
+        address = end;
+    }
+#endif
+    return stack;
+}
+
+void report_stack(const char* stage, const StackObservation& stack) {
+    std::cout << "process-stack stage=" << stage;
+#if defined(ISLE_TEST_LINUX_X64) || defined(ISLE_TEST_WIN_STACK)
+    check(stack.contains_sp() && stack.sp % 16 == 0,
+          "live stack pointer is inside its thread extent and ABI-aligned in the call frame");
+    std::cout << " extent_bytes=" << (stack.extent_low < stack.high ? stack.high - stack.extent_low : 0)
+              << " below_rsp_bytes=" << (stack.contains_sp() ? stack.sp - stack.low : 0)
+              << " rsp_mod16=" << stack.sp % 16
+              << " guard=" << stack.guard << " observed_guard_bytes=" << stack.guard_bytes;
+#if defined(ISLE_TEST_LINUX_X64)
+    std::cout << " pthread_guard_bytes=" << stack.pthread_guard_bytes;
+#else
+    check(stack.active_rw_bytes != 0, "live Windows stack pointer is in a committed read-write region");
+    std::cout << " active_rw_region_bytes=" << stack.active_rw_bytes;
+#endif
+#else
+    (void)stack;
+    std::cout << " bounds=unavailable guard=unavailable";
+#endif
+    std::cout << " overflow=not-exercised\n";
+}
+
+void nested_wait(isle::Yield& yield, int& outer, int& step, int& live, int& destroyed,
+                 std::array<StackObservation, 2>& worker) {
     Lifetime lifetime(live, destroyed);
     int inner = 23;
     const auto* const address = &inner;
+    worker[0] = observe_stack();
     step = 2;
     yield.wait(3);
+    worker[1] = observe_stack();
     check(inner == 23 && &inner == address && outer == 11,
           "nested stack values and addresses survive a multi-iteration wait");
     inner += outer;
@@ -89,24 +283,48 @@ void exact_waits_and_nested_locals() {
     int calls = 0;
     int live = 0;
     int destroyed = 0;
+    std::atomic<int> thread_exits{0};
+    std::array<StackObservation, 2> worker{};
     isle::Process process([&](isle::Yield& yield) {
+        thread_local ThreadExit exit{thread_exits};
         ++calls;
         Lifetime lifetime(live, destroyed);
         int outer = 11;
         const auto* const address = &outer;
         step = 1;
-        nested_wait(yield, outer, step, live, destroyed);
+        nested_wait(yield, outer, step, live, destroyed, worker);
         check(&outer == address && outer == 34, "outer stack frame survives nested suspension");
         step = 5;
     });
+    const auto owner_before = observe_stack();
     check(process.resume() == State::waiting && step == 2, "first iteration enters nested wait");
+    const auto owner_parked = observe_stack();
     check(live == 2 && destroyed == 0, "suspension retains both automatic lifetimes");
     check(process.resume() == State::waiting && step == 2, "wait three stays parked after one iteration");
     check(process.resume() == State::waiting && step == 2, "wait three stays parked after two iterations");
+    check(thread_exits.load(std::memory_order_relaxed) == 0, "the countdown has not retired the live worker");
     check(process.resume() == State::waiting && step == 3,
-          "wait three resumes exactly on the third subsequent scheduled iteration");
+          "third scheduled iteration resumes the nested stack and reaches its second wait");
+    const auto owner_after_wait = observe_stack();
+    check(thread_exits.load(std::memory_order_relaxed) == 0, "resuming to a second wait does not retire the worker");
     check(process.resume() == State::completed && step == 5, "default wait resumes after one iteration");
     check(calls == 1 && live == 0 && destroyed == 2, "callback is entered once and returns through both frames");
+    check(thread_exits.load(std::memory_order_relaxed) == 1, "normal completion joins through thread-local destruction");
+
+    report_stack("owner-before-wait", owner_before);
+    report_stack("worker-before-wait", worker[0]);
+    report_stack("owner-while-parked", owner_parked);
+    report_stack("worker-after-wait", worker[1]);
+    report_stack("owner-after-wait", owner_after_wait);
+    check(owner_before.thread == owner_parked.thread && owner_before.thread == owner_after_wait.thread &&
+              worker[0].thread != owner_parked.thread && worker[0].thread == worker[1].thread,
+          "nested wait resumes on the same native worker, separate from the owner");
+#if defined(ISLE_TEST_LINUX_X64) || defined(ISLE_TEST_WIN_STACK)
+    check(worker[0].extent_low == worker[1].extent_low && worker[0].high == worker[1].high,
+          "the worker resumes within the same native stack extent");
+    check(owner_parked.high <= worker[0].extent_low || worker[0].high <= owner_parked.extent_low,
+          "the live owner and parked worker have disjoint native stack extents");
+#endif
 }
 
 void finish_nested(isle::Yield& yield, int& live, int& destroyed) {
@@ -462,51 +680,142 @@ void owner_action_exception_transport() {
 struct EnvironmentRestore {
     std::fenv_t environment{};
     bool captured = std::fegetenv(&environment) == 0;
+#if defined(ISLE_TEST_X64_FP)
+    unsigned mxcsr = _mm_getcsr();
+#endif
     ~EnvironmentRestore() {
         if (captured) {
             std::fesetenv(&environment);
         }
+#if defined(ISLE_TEST_X64_FP)
+        _mm_setcsr(mxcsr);
+#endif
     }
 };
+
+#if defined(ISLE_TEST_X64_FP)
+constexpr unsigned mxcsr_ftz = 0x8000;
+constexpr unsigned mxcsr_default_controls = 0x1f80;
+#endif
+
+void set_flush_to_zero(bool enabled) {
+#if defined(ISLE_TEST_X64_FP)
+    _mm_setcsr((_mm_getcsr() & ~mxcsr_ftz) | (enabled ? mxcsr_ftz : 0u));
+#else
+    (void)enabled;
+#endif
+}
+
+void raise_fp_flag(int flag) {
+#if defined(ISLE_TEST_X64_FP)
+    // Use real binary32 division so the raw MXCSR flag is attributable to
+    // SSE, independently of where the CRT implements feraiseexcept.
+    volatile float numerator = flag == FE_INVALID ? 0.0f : 1.0f;
+    volatile float zero = 0.0f;
+    volatile float quotient = numerator / zero;
+    (void)quotient;
+#else
+    check(std::feraiseexcept(flag) == 0, "test can raise an FP exception flag");
+#endif
+}
+
+void observe_fp(const char* stage, int rounding, int flags, bool ftz) {
+    // The halfway sums set FE_INEXACT. Save the incoming flags and restore
+    // the environment so this probe doesn't seed the next handoff.
+    EnvironmentRestore restore;
+    check(restore.captured, "FP observation can preserve the incoming environment");
+    const int actual_rounding = std::fegetround();
+    const int actual_flags = std::fetestexcept(FE_ALL_EXCEPT);
+    check(actual_rounding == rounding && actual_flags == flags, stage);
+#if defined(ISLE_TEST_X64_FP)
+    const unsigned rounding_bits = rounding == FE_TONEAREST ? 0u : rounding == FE_DOWNWARD ? 1u
+                                 : rounding == FE_UPWARD ? 2u : 3u;
+    const unsigned mxcsr_flags = flags == FE_INVALID ? 0x01u : flags == FE_DIVBYZERO ? 0x04u : 0u;
+    check(restore.mxcsr == (mxcsr_default_controls | (rounding_bits << 13) |
+                            (ftz ? mxcsr_ftz : 0u) | mxcsr_flags),
+          "raw MXCSR has the expected exception flags/masks, rounding, DAZ and FTZ");
+#else
+    (void)ftz;
+#endif
+#if defined(ISLE_TEST_LINUX_X64)
+    unsigned short control = 0;
+    unsigned short status = 0;
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    __asm__ volatile("fnstsw %0" : "=m"(status));
+    check((control & 0x0f3fu) == (0x033fu | (rounding_bits << 10)) && (status & 0x007fu) == 0,
+          "raw x87 rounding, extended precision, exception masks and clean status match");
+#endif
+
+    const char* arithmetic = "unavailable";
+    if constexpr (std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24) {
+        volatile float even = 1.0f;
+        volatile float odd = 0x1.000002p0f;
+        volatile float negative_even = -1.0f;
+        volatile float halfway = 0x1p-24f;
+        volatile float even_sum = even + halfway;
+        volatile float odd_sum = odd + halfway;
+        volatile float negative_sum = negative_even - halfway;
+        // Even/odd ties above +1 distinguish nearest/even from truncation;
+        // the negative tie distinguishes down from toward zero.
+        const bool effective = even_sum == (rounding == FE_UPWARD ? 0x1.000002p0f : 1.0f) &&
+            odd_sum == (rounding == FE_UPWARD || rounding == FE_TONEAREST ? 0x1.000004p0f : 0x1.000002p0f) &&
+            negative_sum == (rounding == FE_DOWNWARD ? -0x1.000002p0f : -1.0f);
+        const bool inexact = std::fetestexcept(FE_ALL_EXCEPT) == (flags | FE_INEXACT);
+        check(effective && inexact, "live binary32 halfway arithmetic uses the observed rounding and preserves sticky flags");
+        arithmetic = effective && inexact ? "pass" : "fail";
+    }
+
+    std::cout << "process-fp stage=" << stage << " fenv_round=" << actual_rounding
+              << " fenv_flags=0x" << std::hex << actual_flags;
+#if defined(ISLE_TEST_X64_FP)
+    std::cout << " mxcsr=0x" << restore.mxcsr;
+#else
+    std::cout << " mxcsr=unavailable";
+#endif
+#if defined(ISLE_TEST_LINUX_X64)
+    std::cout << " x87_control=0x" << control << " x87_status=0x" << status;
+#else
+    std::cout << " x87=unavailable";
+#endif
+    std::cout << std::dec << " binary32_halfway=" << arithmetic << '\n';
+}
 
 void floating_point_isolation() {
     EnvironmentRestore restore;
     check(restore.captured, "owner FP environment can be preserved for test cleanup");
     check(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(FE_DOWNWARD) == 0,
           "owner installs a nondefault initial rounding mode");
-    check(std::feraiseexcept(FE_INVALID) == 0, "owner installs its initial exception flag");
+    set_flush_to_zero(true);
+    raise_fp_flag(FE_INVALID);
+    observe_fp("owner-before-construction", FE_DOWNWARD, FE_INVALID, true);
     isle::Process process([&](isle::Yield& yield) {
-        check(std::fegetround() == FE_TONEAREST, "worker explicitly starts with default rounding, not creator rounding");
-        check(std::fetestexcept(FE_ALL_EXCEPT) == 0, "worker explicitly starts with default exception flags");
+        observe_fp("worker-entry", FE_TONEAREST, 0, false);
         check(std::fesetround(FE_TOWARDZERO) == 0, "worker changes its private rounding mode");
-        check(std::feraiseexcept(FE_DIVBYZERO) == 0, "worker changes its private exception flags");
+        set_flush_to_zero(true);
+        raise_fp_flag(FE_DIVBYZERO);
+        observe_fp("worker-before-owner-action", FE_TOWARDZERO, FE_DIVBYZERO, true);
         yield.on_owner(+[](void*) {
-            check(std::fegetround() == FE_UPWARD && std::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID,
-                  "owner action uses the owner's FP environment, not the worker's");
+            observe_fp("owner-action-before-wait", FE_UPWARD, FE_INVALID, false);
+            check(std::fesetround(FE_TONEAREST) == 0, "owner action changes its own rounding mode");
         }, nullptr);
-        check(std::fegetround() == FE_TOWARDZERO && std::fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO,
-              "owner rendezvous leaves the worker's private FP environment unchanged");
+        observe_fp("worker-after-owner-action", FE_TOWARDZERO, FE_DIVBYZERO, true);
         yield.wait(2);
-        check(std::fegetround() == FE_TOWARDZERO, "worker rounding survives multi-iteration suspension");
-        check(std::fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO, "worker flags survive suspension without owner contamination");
+        observe_fp("worker-after-wait", FE_TOWARDZERO, FE_DIVBYZERO, true);
         yield.on_owner(+[](void*) {
-            check(std::fegetround() == FE_DOWNWARD && std::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID,
-                  "later owner service sees owner FP changes made while the worker was parked");
+            observe_fp("owner-action-after-wait", FE_DOWNWARD, FE_INVALID, false);
         }, nullptr);
-        check(std::fegetround() == FE_TOWARDZERO && std::fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO,
-              "later owner service preserves suspended worker FP state too");
+        observe_fp("worker-after-second-owner-action", FE_TOWARDZERO, FE_DIVBYZERO, true);
     });
     check(std::fesetround(FE_UPWARD) == 0, "owner can change rounding after process construction");
+    set_flush_to_zero(false);
     check(process.resume() == State::waiting, "FP fixture genuinely suspends");
-    check(std::fegetround() == FE_UPWARD && std::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID,
-          "callback FP changes cannot alter owner control or status");
+    observe_fp("owner-while-worker-parked", FE_TONEAREST, FE_INVALID, false);
     check(std::feclearexcept(FE_ALL_EXCEPT) == 0 && std::fesetround(FE_DOWNWARD) == 0,
           "owner changes its environment while worker is parked");
-    check(std::feraiseexcept(FE_INVALID) == 0, "owner retains a distinct exception history");
+    raise_fp_flag(FE_INVALID);
     check(process.resume() == State::waiting, "FP wait countdown consumes one scheduled iteration");
     check(process.resume() == State::completed, "FP worker resumes on exact second iteration");
-    check(std::fegetround() == FE_DOWNWARD && std::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID,
-          "FP restoration remains isolated after worker completion and join");
+    observe_fp("owner-after-join", FE_DOWNWARD, FE_INVALID, false);
 }
 
 } // namespace

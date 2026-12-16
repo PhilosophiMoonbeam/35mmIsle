@@ -274,7 +274,9 @@ struct Fixture {
             if (!current || current.value.size() != f.wire.size() || !std::equal(current.value.begin(),current.value.end(),f.wire.begin()))
                 return ISLE_GAME_INVALID_STATE;
         }
-        if (f.probe.stage == -1 && f.pipeline && f.pipeline->gpu_busy()) {
+        if (f.probe.stage == -1 && !f.probe.cancelled_submitted) {
+            // The stop probe services Host after preview_begin; it does not poll Replay again.
+            if (!f.pipeline->preview_submission_pending()) return ISLE_GAME_INVALID_STATE;
             f.probe.cancelled_submitted = 1;
             f.progress.request_stop();
         }

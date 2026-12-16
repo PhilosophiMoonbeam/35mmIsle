@@ -4,7 +4,9 @@
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <latch>
 #include <memory>
@@ -12,6 +14,18 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+
+#if (defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))) || \
+    (defined(__linux__) && defined(__x86_64__) && defined(__LP64__))
+#define ISLE_TEST_HIGH_ADDRESS 1
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+#else
+#define ISLE_TEST_HIGH_ADDRESS 0
+#endif
 
 namespace {
 
@@ -256,11 +270,57 @@ void close_wakes_all_blocked_consumers() {
     check(queue.state().waiting_pops == 0, "all closed consumer waits must end");
 }
 
+using WaiterPayload = std::unique_ptr<int, void (*)(int*)>;
+
+WaiterPayload waiter_payload(int value) {
+    return {new int(value), [](int* item) { delete item; }};
+}
+
+#if ISLE_TEST_HIGH_ADDRESS
+bool above_wire_limit(const void* address) {
+    return reinterpret_cast<std::uintptr_t>(address) > UINT32_MAX;
+}
+#endif
+
+WaiterPayload producer_wait_payload() {
+    auto item = waiter_payload(2);
+#if ISLE_TEST_HIGH_ADDRESS
+    // Heap placement alone does not guarantee a high address, notably on Windows.
+    if (!above_wire_limit(item.get())) {
+#if defined(_WIN32)
+        void* storage = VirtualAlloc(nullptr, sizeof(int), MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN,
+                                     PAGE_READWRITE);
+        auto release = [](int* address) { VirtualFree(address, 0, MEM_RELEASE); };
+#else
+        // A hint never replaces an existing mapping; only the returned address counts.
+        auto* hint = reinterpret_cast<void*>(std::uintptr_t{1} << 33);
+        void* storage = mmap(hint, sizeof(int), PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (storage == MAP_FAILED) {
+            storage = nullptr;
+        }
+        auto release = [](int* address) { munmap(address, sizeof(int)); };
+#endif
+        if (!above_wire_limit(storage)) {
+            if (storage != nullptr) {
+                release(static_cast<int*>(storage));
+            }
+            throw std::runtime_error("cannot obtain a real high-address queue payload");
+        }
+        return {std::construct_at(static_cast<int*>(storage), *item), release};
+    }
+#endif
+    return item;
+}
+
 void admission_and_release_wake_waiters() {
-    MessageQueue<std::unique_ptr<int>> queue(1);
-    auto first = std::make_unique<int>(1);
-    auto second = std::make_unique<int>(2);
+    MessageQueue<WaiterPayload> queue(1);
+    auto first = waiter_payload(1);
+    auto second = producer_wait_payload();
     auto* second_owner = second.get();
+#if ISLE_TEST_HIGH_ADDRESS
+    check(above_wire_limit(second_owner), "producer must enter with a real high-address owner");
+#endif
     check(queue.push(std::move(first)) == QueueResult::accepted, "initial ownership must enter queue");
     QueueResult producer_result = QueueResult::empty;
     std::latch producer_entered(1);
@@ -272,6 +332,7 @@ void admission_and_release_wake_waiters() {
     });
     producer_entered.wait();
     wait_for_waiters(queue, 1, 0);
+    check(second.get() == second_owner, "blocked producer must retain its exact owner until admission");
     auto first_out = queue.pop();
     producer_finished.wait();
     producer.join();
@@ -280,10 +341,16 @@ void admission_and_release_wake_waiters() {
                   *first_out.payload && **first_out.payload == 1,
           "space release must deliver the preceding owned message");
     check(producer_result == QueueResult::accepted && !second && second_out.payload &&
-                  second_out.payload->get() == second_owner,
-          "space release must wake a producer and actually transfer its ownership");
+                  second_out.payload->get() == second_owner && **second_out.payload == 2,
+          "space release must wake a producer and return its exact owned payload");
+#if ISLE_TEST_HIGH_ADDRESS
+    check(second_out.payload && above_wire_limit(second_out.payload->get()),
+          "dequeue must return the real high-address owner across the producer wait");
+#endif
 
-    std::optional<QueuePop<std::unique_ptr<int>>> consumed;
+    auto third = waiter_payload(3);
+    auto* third_owner = third.get();
+    std::optional<QueuePop<WaiterPayload>> consumed;
     std::latch consumer_entered(1);
     std::latch consumer_finished(1);
     std::thread consumer([&] {
@@ -293,8 +360,6 @@ void admission_and_release_wake_waiters() {
     });
     consumer_entered.wait();
     wait_for_waiters(queue, 0, 1);
-    auto third = std::make_unique<int>(3);
-    auto* third_owner = third.get();
     check(queue.push(std::move(third)) == QueueResult::accepted,
           "consumer wake must come from a real accepted ownership transfer");
     consumer_finished.wait();
@@ -491,6 +556,19 @@ int main() {
         std::cerr << failures << " owned queue behavioral check(s) failed.\n";
         return 1;
     }
+    constexpr auto int_bits = sizeof(int) * CHAR_BIT;
+    constexpr auto long_bits = sizeof(long) * CHAR_BIT;
+    constexpr auto long_long_bits = sizeof(long long) * CHAR_BIT;
+    constexpr auto pointer_bits = sizeof(void*) * CHAR_BIT;
+    const char* abi = int_bits == 32 && pointer_bits == 64 && long_bits == 64 ? "LP64" :
+        int_bits == 32 && pointer_bits == 64 && long_bits == 32 && long_long_bits == 64 ? "LLP64" : "other";
+    std::cout << "Queue ABI: " << abi << " (int=" << int_bits << ", long=" << long_bits
+              << ", long long=" << long_long_bits << ", pointer=" << pointer_bits
+              << ", size_t=" << sizeof(std::size_t) * CHAR_BIT
+              << ", uintptr_t=" << sizeof(std::uintptr_t) * CHAR_BIT << " bits); "
+              << (ISLE_TEST_HIGH_ADDRESS ? "owner above UINT32_MAX survived blocked push and pop"
+                                         : "high-address requirement not applicable on this platform")
+              << '\n';
     std::cout << "Owned queue behavioral checks passed; admission is not task completion or N64 scheduler fidelity.\n";
     return 0;
 }

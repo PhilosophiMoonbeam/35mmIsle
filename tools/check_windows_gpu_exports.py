@@ -7,7 +7,7 @@ import struct
 from pathlib import Path
 
 
-# PE name pointers are sorted lexically. Include the terminator in each check.
+# Include the terminator so that a longer name cannot satisfy either export.
 EXPORT_NAMES = (b'AmdPowerXpressRequestHighPerformance\0', b'NvOptimusEnablement\0')
 
 
@@ -63,7 +63,8 @@ def check_exports(image):
     # Offsets 20..39 of IMAGE_EXPORT_DIRECTORY: EAT count, name count,
     # and RVAs of the address, name-pointer, and name-ordinal tables.
     addresses, names, eat, pointers, ordinals = struct.unpack_from('<IIIII', image, directory + 20)
-    require(addresses == names == len(EXPORT_NAMES), 'expected exactly two named GPU exports')
+    require(addresses >= len(EXPORT_NAMES) and names >= len(EXPORT_NAMES),
+            'missing GPU exports: fewer than two export addresses or names')
 
     def table_offset(rva, count):
         require(export_rva <= rva and rva + count <= export_rva + export_size,
@@ -73,13 +74,25 @@ def check_exports(image):
     eat_offset = table_offset(eat, addresses * 4)
     name_offset = table_offset(pointers, names * 4)
     ordinal_offset = table_offset(ordinals, names * 2)
+    # Static dependencies can also export symbols from the executable. Resolve
+    # the two required names through their ordinal table, not the PE's count.
+    expected = set(EXPORT_NAMES)
+    name_sizes = {len(name) for name in expected}
     seen_ordinals = set()
     seen_values = set()
-    for index, name in enumerate(EXPORT_NAMES):
+    for index in range(names):
         name_rva, = struct.unpack_from('<I', image, name_offset + index * 4)
-        start = table_offset(name_rva, len(name))
+        start = table_offset(name_rva, 1)
+        end = image.find(b'\0', start, directory + export_size)
+        require(end >= start, 'unterminated PE export name')
+        if end + 1 - start not in name_sizes:
+            continue
+        name = image[start:end + 1]
+        if name not in EXPORT_NAMES:
+            continue
         label = name[:-1].decode('ascii')
-        require(image[start:start + len(name)] == name, f'missing exact export name {label}')
+        require(name in expected, f'duplicate GPU export {label}')
+        expected.remove(name)
         ordinal, = struct.unpack_from('<H', image, ordinal_offset + index * 2)
         require(ordinal < addresses and ordinal not in seen_ordinals, f'invalid ordinal for {label}')
         seen_ordinals.add(ordinal)
@@ -90,6 +103,9 @@ def check_exports(image):
         seen_values.add(target)
         value, = struct.unpack_from('<I', image, backed_offset(target, 4, data=True))
         require(value == 1, f'{label} must contain DWORD 1 (found {value})')
+    if expected:
+        missing = ', '.join(name[:-1].decode('ascii') for name in sorted(expected))
+        raise ValueError(f'missing exact GPU export name: {missing}')
 
 
 def main():

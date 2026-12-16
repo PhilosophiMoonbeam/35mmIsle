@@ -13,7 +13,7 @@ Before making changes, obtain one activation record containing:
 - The approved real Windows 11 x64 machine and logged-in desktop user. Windows Server, Wine, a VM substitute and ARM64 x64 emulation do not satisfy this target.
 - The **reviewed full application commit**, authorized operations, private workspace, resource ceilings and retention. A syntactically valid SHA is not approval; do not select floating `main` yourself.
 - The lawful ROM's private local location, only when private-ROM work is separately activated. Do not search the owner's disks for ROMs or credentials.
-- The human responsible for desktop/device observation and eventual hearing/fidelity checks.
+- The agent or resource assigned to desktop/device verification, and an authorized, consenting observer where actual hearing is required. Use the available permitted observer; do not assume the project owner has to run the check or witness it.
 - If automation is selected later: the separate **private validation repository**, independently reviewed workflow commit/ref, runner identity and one approved job. Do not create repositories, register runners or retrieve tokens before that approval.
 
 Read the selected checkout's `AGENTS.md`, [BUILDING](../docs/BUILDING.md), [RUNNING](../docs/RUNNING.md), [ADMISSION](../docs/development/ADMISSION.md), [VALIDATION](../docs/planning/VALIDATION.md) and [LICENSING](../docs/planning/LICENSING.md). Use the live Windows qualification leaf `bd_35mmIsle-mda.7.5`; `bd_35mmIsle-v4u.15.1` is historical. If the authorized tracker is unavailable, return evidence to the orchestrator; do not initialize a competing tracker, import JSONL or invent issue completion.

@@ -26,6 +26,16 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__) && defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
+#include <fcntl.h>
+#include <poll.h>
+#endif
+#endif
+
+#if defined(__linux__) && defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
+extern "C" ssize_t __real_write(int fd, const void* bytes, std::size_t size);
+extern "C" int __real_fsync(int fd);
+extern "C" int __real_renameat(int from_fd, const char* from, int to_fd, const char* to);
 #endif
 
 namespace s = isle::save;
@@ -499,7 +509,295 @@ void real_short_write_and_retry() {
           "post-error retry cold-loads complete generation two with old current generation still intact");
 }
 #endif
+
+#if defined(__linux__) && defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
+enum class SaveCut : char {
+    before_write = 'w', after_write = 'W',
+    before_temp_fsync = 'f', after_temp_fsync = 'F',
+    before_rename = 'r', after_rename_before_directory_fsync = 'R',
+    after_directory_fsync = 'D', after_ack = 'A',
+};
+
+// Armed only around the owned child's Store::commit. Link wrapping is local
+// to this executable: no change to the real calls, their results, or Store.
+struct SaveObservation {
+    SaveCut cut;
+    int signal;
+    struct stat directory{};
+    struct stat temporary{};
+    std::size_t written = 0;
+    bool found_temporary = false;
+    bool renamed_temporary = false;
+};
+SaveObservation* save_observation = nullptr;
+
+bool same_inode(const struct stat& a, const struct stat& b) noexcept {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+bool observe_descriptor(int fd, struct stat& info) noexcept {
+    const int saved_errno = errno;
+    const int result = fstat(fd, &info);
+    errno = saved_errno;
+    return result == 0;
+}
+
+bool describes(int fd, const struct stat& expected) noexcept {
+    struct stat info{};
+    return observe_descriptor(fd, info) && same_inode(info, expected);
+}
+
+bool names_temporary(int fd, const char* name, const struct stat& expected) noexcept {
+    struct stat info{};
+    const int saved_errno = errno;
+    const int result = fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW);
+    errno = saved_errno;
+    return result == 0 && same_inode(info, expected);
+}
+
+[[noreturn]] void signal_and_hold(int signal, char marker) noexcept {
+    ssize_t sent;
+    do { sent = __real_write(signal, &marker, 1); } while (sent < 0 && errno == EINTR);
+    if (sent != 1) _exit(21);
+    // No resume path: even if the parent is descheduled, Store cannot run
+    // past the boundary or report a result before process termination.
+    for (;;) pause();
+}
+
+void stop_save_at(SaveCut cut) noexcept {
+    if (save_observation->cut == cut)
+        signal_and_hold(save_observation->signal, static_cast<char>(cut));
+}
+
+[[noreturn]] void write_interrupted_save(const fs::path& directory, s::ImageView next,
+                                         SaveCut cut, int signal) noexcept {
+    try {
+        auto writer = s::Store::open(directory);
+        SaveObservation observation{cut, signal};
+        if (!writer || !writer.load.writable() || writer.load.snapshot.generation() != 2 ||
+            stat(directory.c_str(), &observation.directory) != 0)
+            _exit(22);
+        save_observation = &observation;
+        const auto result = writer.store.commit(next, 2);
+        save_observation = nullptr;
+        const bool acknowledged = result.outcome == s::CommitOutcome::published && result.generation == 3 &&
+            result.durability == s::Durability::linux_file_and_directory_synced && !result.error &&
+            !result.cleanup_error;
+        signal_and_hold(signal, acknowledged ? static_cast<char>(SaveCut::after_ack) : 'E');
+    } catch (...) {
+        _exit(23); // Never unwind the parent's owned fixture in the forked process.
+    }
+}
+
+class SaveWriterChild {
+public:
+    SaveWriterChild(pid_t child, int signal) noexcept : child_(child), signal_(signal) {}
+    SaveWriterChild(const SaveWriterChild&) = delete;
+    SaveWriterChild& operator=(const SaveWriterChild&) = delete;
+    ~SaveWriterChild() {
+        if (child_ > 0) (void)kill_and_reap();
+        ::close(signal_);
+    }
+
+    char wait_for_boundary() const noexcept {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) return '\0';
+            pollfd ready{signal_, POLLIN, 0};
+            const int result = poll(&ready, 1, static_cast<int>(remaining));
+            if (result < 0 && errno == EINTR) continue;
+            if (result <= 0 || !(ready.revents & POLLIN)) return '\0';
+            char marker = '\0';
+            const auto read_count = ::read(signal_, &marker, 1);
+            if (read_count < 0 && errno == EINTR) continue;
+            return read_count == 1 ? marker : '\0';
+        }
+    }
+
+    bool kill_and_reap() noexcept {
+        const auto child = std::exchange(child_, -1);
+        const bool killed = kill(child, SIGKILL) == 0;
+        int status = 0;
+        // Reap only after forced termination, including on timeout or an
+        // exception. Never wait for the intentionally parked writer to exit.
+        pid_t waited;
+        do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+        return killed && waited == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+    }
+
+private:
+    pid_t child_;
+    int signal_;
+};
+
+void interrupted_writer_recovers_whole_generations() {
+    struct Case {
+        SaveCut cut;
+        std::string_view name;
+        bool installed;
+    };
+    constexpr Case cases[] = {
+        {SaveCut::before_write, "before-first-save-write", false},
+        {SaveCut::after_write, "after-complete-save-write", false},
+        {SaveCut::before_temp_fsync, "before-temporary-fsync", false},
+        {SaveCut::after_temp_fsync, "after-temporary-fsync", false},
+        {SaveCut::before_rename, "before-inactive-slot-replacement", false},
+        {SaveCut::after_rename_before_directory_fsync, "after-replacement-before-directory-fsync", true},
+        {SaveCut::after_directory_fsync, "after-directory-fsync-before-ack", true},
+        {SaveCut::after_ack, "after-linux-save-ack", true},
+    };
+    Profile profile;
+    const auto inactive = image(90, std::byte{0x19});
+    const auto current = image(91, std::byte{0x36});
+    const auto next = image(92, std::byte{0x73});
+    const auto inactive_file = envelope(inactive, 1);
+    const auto current_file = envelope(current, 2);
+    const auto next_file = envelope(next, 3);
+    const auto next_view = view(next);
+    for (const auto& test : cases) {
+        const auto expect = [&](bool okay, std::string_view meaning) {
+            if (!okay) check(false, std::string(test.name) + ": " + std::string(meaning));
+        };
+        const auto directory = profile.root / test.name;
+        fs::create_directory(directory);
+        {
+            auto seed = s::Store::open(directory);
+            const bool seeded = seed && seed.store.commit(view(inactive), 0).outcome == s::CommitOutcome::published &&
+                seed.store.commit(view(current), 1).outcome == s::CommitOutcome::published;
+            expect(seeded, "seed a committed current and a distinct inactive generation");
+            if (!seeded) continue;
+        } // Do not inherit a live Store or its lock across fork.
+
+        const auto lock = directory / "save.lock";
+        struct stat lock_before{};
+        const bool locked_fixture = stat(lock.c_str(), &lock_before) == 0;
+        expect(locked_fixture, "seed has a stable lock inode");
+        if (!locked_fixture) continue;
+
+        int signal[2];
+        if (pipe(signal) != 0) { expect(false, "create boundary handshake pipe"); continue; }
+        const auto pid = fork();
+        if (pid == 0) {
+            ::close(signal[0]);
+            write_interrupted_save(directory, next_view, test.cut, signal[1]);
+        }
+        ::close(signal[1]);
+        if (pid < 0) { ::close(signal[0]); expect(false, "fork independent save writer"); continue; }
+        SaveWriterChild child(pid, signal[0]);
+
+        const char marker = child.wait_for_boundary();
+        const bool reached = marker == static_cast<char>(test.cut);
+        expect(reached, marker == static_cast<char>(SaveCut::after_ack)
+            ? "Store acknowledged without reaching the selected boundary"
+            : marker == 'E' ? "Store returned without a valid Linux acknowledgment"
+                            : "writer did not signal the selected boundary within the deadline");
+        if (reached) {
+            auto busy = s::Store::open(directory);
+            expect(!busy && busy.error.code == s::StoreErrc::lock_busy &&
+                   busy.error.phase == s::StorePhase::acquire_lock,
+                   "an independent Store cannot hydrate while the interrupted writer owns the lock");
+        }
+        const bool killed = child.kill_and_reap();
+        expect(killed, "writer was killed at its checkpoint and reaped without Store destructors");
+        if (!reached || !killed) continue;
+
+        struct stat lock_after{};
+        expect(stat(lock.c_str(), &lock_after) == 0 && same_inode(lock_before, lock_after),
+               "writer death did not replace or remove the stable lock file");
+        auto reopened = s::Store::open(directory);
+        const auto generation = test.installed ? 3u : 2u;
+        expect(reopened && reopened.load.snapshot.generation() == generation &&
+               same_image(reopened.load.snapshot.image(), test.installed ? next : current),
+               "fresh Store acquires the released lock and sees the exact selected whole image");
+        if (test.installed) {
+            expect(reopened && reopened.load.state == s::LoadState::ready && reopened.load.writable() &&
+                   !reopened.load.orphan_temporary && !reopened.load.error,
+                   "successful rename is visible to a fresh process session without recovery");
+        } else {
+            expect(reopened && reopened.load.state == s::LoadState::recovery_required && !reopened.load.writable() &&
+                   reopened.load.orphan_temporary && reopened.load.error.code == s::StoreErrc::orphan_temporary,
+                   "even a complete temporary is only recovery evidence, not a new save or implicit initialization");
+            if (reopened) {
+                const auto refused = reopened.store.commit(next_view, 2);
+                expect(refused.outcome == s::CommitOutcome::not_published && refused.generation == 0 &&
+                       refused.durability == s::Durability::none && refused.error.code == s::StoreErrc::recovery_required,
+                       "recovery cannot acknowledge or implicitly repair the interrupted save");
+            }
+        }
+        const auto slot_a = directory / "save.a";
+        const auto slot_b = directory / "save.b";
+        expect(fs::is_regular_file(slot_a) && read_file(slot_a) == (test.installed ? next_file : inactive_file),
+               "inactive slot is exactly its old envelope before rename and exactly the new envelope after rename");
+        expect(fs::is_regular_file(slot_b) && read_file(slot_b) == current_file,
+               "previous current slot remains byte-exact at every interruption");
+
+        std::size_t temporaries = 0;
+        for (const auto& entry : fs::directory_iterator(directory)) {
+            if (!entry.path().filename().string().starts_with("save.tmp.")) continue;
+            ++temporaries;
+            expect(entry.is_regular_file() && (test.cut == SaveCut::before_write
+                       ? entry.file_size() == 0 : read_file(entry.path()) == next_file),
+                   "orphan bytes are unchanged by reopening and refused recovery writes");
+        }
+        expect(temporaries == (test.installed ? 0u : 1u),
+               "one orphan remains before rename; no temporary remains after rename");
+    }
+}
+#endif
 } // namespace
+
+#if defined(__linux__) && defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
+extern "C" ssize_t __wrap_write(int fd, const void* bytes, std::size_t size) {
+    auto* observation = save_observation;
+    if (!observation) return __real_write(fd, bytes, size);
+    struct stat info{};
+    if (!observe_descriptor(fd, info) || !S_ISREG(info.st_mode))
+        return __real_write(fd, bytes, size);
+    if (!observation->found_temporary) {
+        observation->temporary = info;
+        observation->found_temporary = true;
+    }
+    if (!same_inode(info, observation->temporary)) return __real_write(fd, bytes, size);
+    if (observation->written == 0) stop_save_at(SaveCut::before_write);
+    const auto result = __real_write(fd, bytes, size);
+    if (result > 0) {
+        observation->written += static_cast<std::size_t>(result);
+        if (observation->written == s::envelope_file_bytes) stop_save_at(SaveCut::after_write);
+    }
+    return result;
+}
+
+extern "C" int __wrap_fsync(int fd) {
+    const auto* observation = save_observation;
+    if (!observation) return __real_fsync(fd);
+    if (observation->found_temporary && describes(fd, observation->temporary)) {
+        stop_save_at(SaveCut::before_temp_fsync);
+        const auto result = __real_fsync(fd);
+        if (result == 0) stop_save_at(SaveCut::after_temp_fsync);
+        return result;
+    }
+    const bool directory_after_rename = observation->renamed_temporary && describes(fd, observation->directory);
+    // No filesystem mutation separates the successful rename from entry to
+    // directory fsync. This cut proves both sides of that interval, not power loss.
+    if (directory_after_rename) stop_save_at(SaveCut::after_rename_before_directory_fsync);
+    const auto result = __real_fsync(fd);
+    if (directory_after_rename && result == 0) stop_save_at(SaveCut::after_directory_fsync);
+    return result;
+}
+
+extern "C" int __wrap_renameat(int from_fd, const char* from, int to_fd, const char* to) {
+    auto* observation = save_observation;
+    const bool install = observation && observation->found_temporary &&
+        describes(from_fd, observation->directory) && describes(to_fd, observation->directory) &&
+        names_temporary(from_fd, from, observation->temporary);
+    if (install) stop_save_at(SaveCut::before_rename);
+    const auto result = __real_renameat(from_fd, from, to_fd, to);
+    if (install && result == 0) observation->renamed_temporary = true;
+    return result;
+}
+#endif
 
 int main() {
 #if defined(_WIN32)
@@ -519,6 +817,9 @@ int main() {
         process_lifetime_lock();
 #if defined(__linux__)
         real_short_write_and_retry();
+#if defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
+        interrupted_writer_recovers_whole_generations();
+#endif
 #endif
     } catch (const std::exception& error) {
         ++failures; std::cerr << "FAIL: filesystem regression exception: " << error.what() << '\n';

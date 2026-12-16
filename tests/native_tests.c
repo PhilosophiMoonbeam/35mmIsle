@@ -414,6 +414,8 @@ static void test_real_high_address_arena(void) {
     isle_span first = {sentinel, sizeof(sentinel)};
     isle_span second = {sentinel, sizeof(sentinel)};
     isle_span tail = {sentinel, sizeof(sentinel)};
+    isle_span rejected = {sentinel, sizeof(sentinel)};
+    const size_t wire_limit = (size_t)UINT32_MAX + 1;
     isle_status status;
     size_t first_offset;
     size_t second_offset;
@@ -459,6 +461,19 @@ static void test_real_high_address_arena(void) {
             if (tail.data == base + first_offset + 63 && tail.size == 1) {
                 tail.data[0] = 0x7d;
             }
+
+            /* Narrowing any of these to 32 bits would admit an in-bounds byte. */
+            CHECK(isle_span_resolve(&first, wire_limit + 63, 1, &rejected) ==
+                  ISLE_OUT_OF_BOUNDS);
+            check_span(&rejected, sentinel, sizeof(sentinel));
+            CHECK(isle_span_resolve(&first, 63, wire_limit + 1, &rejected) ==
+                  ISLE_OUT_OF_BOUNDS);
+            check_span(&rejected, sentinel, sizeof(sentinel));
+            CHECK(isle_arena_allocate(&arena, wire_limit + 1, 1, &rejected) ==
+                  ISLE_EXHAUSTED);
+            check_span(&rejected, sentinel, sizeof(sentinel));
+            CHECK(arena.cursor == second_offset + 96);
+
             for (index = 0; index < 1024; ++index) {
                 unsigned char expected = 0xa5;
                 if (index >= first_offset + 1 && index < first_offset + 65) {

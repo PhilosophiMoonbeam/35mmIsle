@@ -30,6 +30,7 @@ _FRAME_SIZE = 640 * 480 * 3
 _SIGNATURE_SIZE = 64
 _MAX_REQUESTS = _MAX_COMMANDS = 1024
 _MAX_DURATION_MS = 2000
+_MAX_SHUTTER_MS = 500
 _MAX_SECONDS = 600.0
 _IDLE_SECONDS = 300.0
 
@@ -68,22 +69,23 @@ def _authenticate(sock, binding):
     return Ed25519PublicKey.from_public_bytes(binding.public_key)
 
 
-def _close(operator, lease_watch):
-    with guarded_call(cleanup=True):
-        operator.__exit__(None, None, None)
-    # An unsuccessful close propagates through the armed lease and retires
-    # the seat; it must not turn into a successful watchdog completion.
-    lease_watch.close()
+@dataclass(slots=True)
+class _Held:
+    index: int
+    release_at: float
+    shutter_available: bool
 
 
 def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
-          keys: dict[int, str], timeout: float = 30.0) -> None:
+          keys: dict[int, str], timeout: float = 30.0, *,
+          zoom_shutter: tuple[int, int] | None = None) -> None:
     """Own the connected socket and a new Operator; only FINISH succeeds.
 
     RELEASE carries only a key index. Non-GET replies have zero capture
-    metadata and no pixels. A GET supersedes every earlier capture; one
-    successful down consumes it, and no second key can overlap an active lease.
-    The outer worker watchdog must be active.
+    metadata and no pixels. A GET supersedes every earlier capture and one
+    down consumes it. The optional Z/X indices permit just one X PULSE per
+    Z HOLD, using a GET collected during that hold. The outer worker watchdog
+    must be active.
     """
     with sock, ExitStack() as lease_watch, ExitStack() as owner:
         if type(timeout) not in (int, float) or not 0 < timeout <= _MAX_SECONDS:
@@ -95,16 +97,34 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
             raise PublisherError('invalid publisher key map')
         deadline = time.monotonic() + timeout
         keys = dict(keys)
+        zoom = shutter = None
+        if zoom_shutter is not None:
+            if (type(zoom_shutter) is not tuple or len(zoom_shutter) != 2
+                    or any(type(index) is not int for index in zoom_shutter)
+                    or keys.get(zoom_shutter[0]) != 'z' or keys.get(zoom_shutter[1]) != 'x'):
+                raise PublisherError('invalid zoom/shutter key indices')
+            zoom, shutter = zoom_shutter
+
+        shutter_inflight = False
+
+        def close():
+            with guarded_call(cleanup=True):
+                operator.__exit__(None, None, None)
+            # Neither a failed close nor an unresolved shutter child may
+            # complete the armed zoom lease successfully.
+            if not shutter_inflight:
+                lease_watch.close()
+
         with guarded_call(deadline=deadline):
             public_key = _authenticate(sock, binding)
             operator.__enter__()
-            owner.callback(_close, operator, lease_watch)
+            owner.callback(close)
 
         sock.setblocking(False)
         packet = memoryview(bytearray(WIRE.size + _SIGNATURE_SIZE))
         body, signature = packet[:WIRE.size], packet[WIRE.size:]
         poll = select.poll()
-        held: tuple[int, float] | None = None
+        held: _Held | None = None
         idle_at = time.monotonic() + _IDLE_SECONDS
         latest = None
         command = 0
@@ -120,8 +140,8 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
 
         def service():
             nonlocal idle_at, latest
-            if held is not None and time.monotonic() >= held[1]:
-                release(held[0])
+            if held is not None and time.monotonic() >= held.release_at:
+                release(held.index)
             if time.monotonic() >= idle_at:
                 with guarded_call():
                     idle = operator.poll_idle()
@@ -136,7 +156,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
             return left
 
         def wait(events):
-            due = idle_at if held is None else min(idle_at, held[1])
+            due = idle_at if held is None else min(idle_at, held.release_at)
             left = min(remaining(), due - time.monotonic())
             poll.modify(sock, events)
             return poll.poll(max(0, math.ceil(left * 1000)))
@@ -155,10 +175,12 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                     raise PublisherError('author disconnected before FINISH')
                 rest = rest[count:]
 
-        def send(data):
+        def send(data, *, shutter_reply=False):
             rest = memoryview(data)
             while rest:
                 service()
+                if shutter_reply and held is None:
+                    raise PublisherError('zoom expired before the shutter reply')
                 remaining()
                 try:
                     count = sock.send(rest)
@@ -168,6 +190,52 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                 if not count:
                     raise PublisherError('author reply was truncated')
                 rest = rest[count:]
+
+        def pulse_shutter(zoom_hold, index, capture, duration):
+            nonlocal command, idle_at, latest, shutter_inflight
+            # Both shutter transitions and the outer keyup need command IDs.
+            if command + 3 > _MAX_COMMANDS:
+                raise PublisherError('operator command budget exhausted')
+            start = time.monotonic()
+            lease = start + duration / 1000
+            if lease >= zoom_hold.release_at:
+                raise PublisherError('shutter lease does not fit before zoom release')
+            release_at = lease - min(0.05, (lease - start) / 4)
+            key = keys[index]
+            latest = None
+            zoom_hold.shutter_available = False
+            failure = None
+            poll.modify(sock, select.POLLRDHUP)
+            # No service() or request reads while X is owned: only this
+            # child releases X; the outer lease remains responsible for Z.
+            with guarded_call(deadline=lease, fail_closed=True, nested=True):
+                if poll.poll(0):
+                    failure = 'author disconnected during shutter pulse'
+                elif time.monotonic() >= release_at:
+                    failure = 'shutter lease expired before keydown'
+                else:
+                    shutter_inflight = True
+                    command += 1
+                    operator.keydown(command, capture, key, deadline=release_at)
+                    try:
+                        left = release_at - time.monotonic()
+                        if left <= 0:
+                            failure = 'shutter lease expired during keydown'
+                        elif poll.poll(math.ceil(left * 1000)):
+                            failure = 'author disconnected during shutter pulse'
+                    finally:
+                        command += 1
+                        operator.keyup(command, key)
+                        if time.monotonic() >= lease:
+                            raise PublisherError('shutter lease expired before verified keyup')
+                    if failure is None and poll.poll(0):
+                        failure = 'author disconnected during shutter pulse'
+            shutter_inflight = False
+            if failure is not None:
+                # X is verified up; propagate only after closing the child so
+                # the owner can still release Z under its armed deadline.
+                raise PublisherError(failure)
+            idle_at = time.monotonic() + _IDLE_SECONDS
 
         poll.register(sock, select.POLLIN)
         for seq in range(1, _MAX_REQUESTS + 1):
@@ -190,6 +258,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
             empty_capture = (capture, digest) == (0, _EMPTY)
             pixels = b''
             reply_capture, reply_digest = 0, _EMPTY
+            shutter_reply = False
             if op in (GET, FINISH):
                 if not empty_capture or index or duration:
                     raise PublisherError('invalid capture or finish request fields')
@@ -199,7 +268,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                     idle_at = float('inf')
                     held = None
                 else:
-                    limit = deadline if held is None else held[1]
+                    limit = deadline if held is None else held.release_at
                     with guarded_call(deadline=limit):
                         operator.arm()
                         # Arming and journaling are part of the absolute lease.
@@ -215,38 +284,48 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                     latest = reply_capture, reply_digest
                     idle_at = time.monotonic() + _IDLE_SECONDS
             elif op == RELEASE:
-                if not empty_capture or duration or held is None or index != held[0]:
+                if not empty_capture or duration or held is None or index != held.index:
                     raise PublisherError('invalid release request')
                 release(index)
             elif op in (PULSE, HOLD):
-                if (not capture or latest != (capture, digest) or index not in keys or held is not None
+                if (not capture or latest != (capture, digest) or index not in keys
                         or not 0 < duration <= _MAX_DURATION_MS):
                     raise PublisherError('invalid down request or stale capture')
-                # Keep an internal command ID in reserve for the matching keyup.
-                if command + 2 > _MAX_COMMANDS:
-                    raise PublisherError('operator command budget exhausted')
-                latest = None
-                command += 1
-                start = time.monotonic()
-                lease = min(deadline, start + duration / 1000)
-                # Reserve part of the lease for a durable, physically observed
-                # keyup. An unresponsive seat is retired at the hard limit.
-                release_at = lease - min(0.25, (lease - start) / 4)
-                lease_watch.enter_context(guarded_call(deadline=lease, fail_closed=True))
-                operator.keydown(command, capture, keys[index], deadline=release_at)
-                held = index, release_at
-                idle_at = time.monotonic() + _IDLE_SECONDS
-                if time.monotonic() >= release_at:
-                    raise PublisherError('lease expired during keydown')
-                if op == PULSE:
-                    while held is not None:
-                        service()
-                        # Don't consume another request before the pulse is neutral.
-                        if held is not None and wait(select.POLLRDHUP):
-                            raise PublisherError('author disconnected during pulse')
+                if index == shutter:
+                    if (op != PULSE or held is None or not held.shutter_available
+                            or duration > _MAX_SHUTTER_MS):
+                        raise PublisherError('invalid zoom/shutter request')
+                    pulse_shutter(held, index, capture, duration)
+                    shutter_reply = True
+                else:
+                    if held is not None:
+                        raise PublisherError('invalid down request or stale capture')
+                    # Keep an internal command ID in reserve for the matching keyup.
+                    if command + 2 > _MAX_COMMANDS:
+                        raise PublisherError('operator command budget exhausted')
+                    latest = None
+                    command += 1
+                    start = time.monotonic()
+                    lease = min(deadline, start + duration / 1000)
+                    # Reserve part of the lease for a durable, physically observed
+                    # keyup. An unresponsive seat is retired at the hard limit.
+                    release_at = lease - min(0.25, (lease - start) / 4)
+                    lease_watch.enter_context(guarded_call(deadline=lease, fail_closed=True))
+                    operator.keydown(command, capture, keys[index], deadline=release_at)
+                    held = _Held(index, release_at, op == HOLD and index == zoom)
+                    idle_at = time.monotonic() + _IDLE_SECONDS
+                    if time.monotonic() >= release_at:
+                        raise PublisherError('lease expired during keydown')
+                    if op == PULSE:
+                        while held is not None:
+                            service()
+                            # Don't consume another request before the pulse is neutral.
+                            if held is not None and wait(select.POLLRDHUP):
+                                raise PublisherError('author disconnected during pulse')
             else:
                 raise PublisherError('unknown author operation')
-            send(REPLY.pack(op, seq, reply_capture, reply_digest, len(pixels)))
+            send(REPLY.pack(op, seq, reply_capture, reply_digest, len(pixels)),
+                 shutter_reply=shutter_reply)
             if pixels:
                 send(pixels)
                 del pixels

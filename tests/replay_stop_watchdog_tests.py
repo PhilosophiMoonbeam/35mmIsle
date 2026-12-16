@@ -77,6 +77,19 @@ def _worker(mode, work):
             )
             time.sleep(STALL)
         return 0
+    if mode in {"nested-done", "nested-stall"}:
+        child = _fork_ready_child(work / "release")
+        started = time.monotonic()
+        identity = f"{os.getpid()} {child} {os.getpgrp()} {started}\n"
+        with guarded_call(deadline=started + 2.0, fail_closed=True):
+            with guarded_call(deadline=started + 0.4, fail_closed=True, nested=True):
+                with guarded_call():
+                    if mode == "nested-stall":
+                        receipt.write_text(identity, encoding="ascii")
+                        time.sleep(STALL)
+            receipt.write_text(identity, encoding="ascii")
+            time.sleep(STALL)
+        return 0
     raise ValueError(f"unknown watchdog fixture mode: {mode}")
 
 
@@ -133,6 +146,12 @@ class ReplayStopWatchdogTests(unittest.TestCase):
 
     def test_failed_guard_forces_retirement_without_waiting_for_worker_exit(self):
         self.assert_stall_ends("fault", 0, 1.5, "failed closed")
+
+    def test_nested_completion_leaves_outer_deadline_armed(self):
+        self.assert_stall_ends("nested-done", 1.9, 4.0)
+
+    def test_stalled_nested_call_retires_tree_before_outer_deadline(self):
+        self.assert_stall_ends("nested-stall", 0.35, 1.5)
 
 
 if __name__ == "__main__":

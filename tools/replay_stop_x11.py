@@ -208,7 +208,7 @@ class Observer:
         self._armed_serial = None
         self._fresh = False
         self._remaining_events = _EVENT_LIMIT
-        self._owned: set[int] = set()
+        self._owned: dict[int, None] = {}  # Acquisition order, including unconfirmed downs.
         self._resolved: set[int] = set()
         self._mapping_serial = None
         self._handler = _ERROR_HANDLER(self._record_error)
@@ -803,12 +803,13 @@ class Observer:
             self._verify()
             if keycode not in self._resolved or down == (keycode in expected_held):
                 raise SeatError("unauthorized or redundant X11 key transition")
-            if self._owned != expected_held or self._read_keys() != expected_held:
+            if self._owned.keys() != expected_held or self._read_keys() != expected_held:
                 self._invalidate("X11 keymap differs from the expected held keys")
             after = expected_held | {keycode} if down else expected_held - {keycode}
             if deadline is not None and time.monotonic() >= deadline:
                 self._invalidate("XTEST transition deadline expired before input")
-            self._owned.add(keycode)  # Keep uncertain commands owned until verified.
+            if down:
+                self._owned[keycode] = None  # Keep uncertain downs owned until verified.
             self._mapping_serial = self._x.XNextRequest(self._dpy)
             try:
                 if not self._test.XTestFakeKeyEvent(self._dpy, keycode, down, 0):
@@ -817,22 +818,27 @@ class Observer:
                 if self._read_keys() != after:
                     self._invalidate("X11 keymap did not match the commanded transition")
                 self._verify()
-                self._owned.intersection_update(after)
+                if not down:
+                    del self._owned[keycode]
             finally:
                 self._mapping_serial = None
 
     @_supervised(cleanup=True)
     def neutralize(self, owned: frozenset[int]) -> None:
-        """Release only caller-owned (or uncertain) keys, even after focus loss."""
+        """Release owned keys in reverse acquisition order, even after focus loss."""
         if any(not 8 <= key <= 255 for key in owned):
             raise SeatError("invalid X11 cleanup keycode")
         with self._grab(check_errors=False):
             held = self._read_keys()
-            for key in sorted(held & owned & self._owned):
+            for key in reversed(self._owned):
+                if key not in held or key not in owned:
+                    continue
                 if not self._test.XTestFakeKeyEvent(self._dpy, key, False, 0):
                     self._invalidate("XTEST rejected an owned key release")
             self._sync()
             remaining = self._read_keys()
-            self._owned.intersection_update(remaining)
             if remaining:
+                for key in self._owned.keys() - remaining:
+                    del self._owned[key]
                 self._invalidate("X11 keymap is not neutral after releasing owned keys")
+            self._owned.clear()

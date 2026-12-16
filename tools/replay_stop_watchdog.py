@@ -26,7 +26,7 @@ class WatchdogError(RuntimeError):
 
 
 _CONTROL_FD = "REPLAY_STOP_WATCHDOG_FD"
-_CALL, _CLEANUP, _DONE, _ENDPOINT, _FAULT = range(1, 6)
+_CALL, _CLEANUP, _DONE, _ENDPOINT, _FAULT, _NESTED = range(1, 7)
 _FRAME = struct.Struct("=BQQQQQ")  # One atomic local packet, including endpoint records.
 _SECOND = 10**9
 _WALL = 0x40000000  # Linux wait for all children, including clone children.
@@ -49,38 +49,49 @@ def _send(kind, *fields):
 
 
 @contextmanager
-def guarded_call(cleanup: bool = False, *, deadline: float | None = None, fail_closed: bool = False):
-    """Bound one synchronous worker operation; nested calls keep the outer limit.
+def guarded_call(
+    cleanup: bool = False, *, deadline: float | None = None, fail_closed: bool = False,
+    nested: bool = False,
+):
+    """Bound one synchronous worker operation.
 
-    Scope exit is not success. Use fail_closed for an unresolved physical
-    lease: exceptional exit requests immediate retirement. Use one calling thread
-    for seat operations; overlapping scopes from different threads are invalid.
+    Implicit nesting keeps the current limit. Explicit nesting requires one
+    outer scope, fail_closed=True and a strictly earlier absolute deadline.
+    Scope exit is not success: a fail-closed exceptional exit requests immediate
+    retirement. Use one calling thread for seat operations; overlapping scopes
+    from different threads are invalid.
     """
-    if getattr(_active, "scope", False):
+    outer = getattr(_active, "scope", None)
+    if outer is not None and not nested:
         yield
         return
+    if nested and (outer is None or outer[2] or deadline is None or not fail_closed or cleanup):
+        raise WatchdogError("nested guarded call requires one outer scope and a fail-closed deadline")
     start = time.monotonic_ns()
     end = start + (8 if cleanup else 3) * _SECOND
     if deadline is not None:
         if not math.isfinite(deadline):
             raise WatchdogError("invalid guarded call deadline")
-        end = min(end, int(deadline * _SECOND))
+        requested = int(deadline * _SECOND)
+        if outer is not None and not (outer[0] < start and requested < outer[1]):
+            raise WatchdogError("nested guarded call deadline must be inside the outer scope")
+        end = min(end, requested)
     if end <= start:
         raise TimeoutError("replay-stop guarded call deadline already expired")
-    _send(_CLEANUP if cleanup else _CALL, start, end)
-    _active.scope = True
+    _send(_NESTED if nested else _CLEANUP if cleanup else _CALL, start, end)
+    _active.scope = start, end, nested
     try:
         yield
     except BaseException:
-        _send(_FAULT if fail_closed else _DONE, time.monotonic_ns())
+        _send(_FAULT if fail_closed else _DONE, time.monotonic_ns(), start)
         raise
     else:
         finished = time.monotonic_ns()
-        _send(_DONE, finished)
+        _send(_DONE, finished, start)
         if finished >= end:
             raise WatchdogError("replay-stop guarded call timeout")
     finally:
-        _active.scope = False
+        _active.scope = outer
 
 
 def _process_identity(pid):
@@ -292,7 +303,8 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
         finally:
             os.close(writer)
         eof = False
-        start = expires = 0
+        scopes = []
+        last_timed = 0
         registrations = set()
         endpoint = previous_server = None
         pins = resources.enter_context(ExitStack())
@@ -303,13 +315,13 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
             poll.register(pidfd, select.POLLIN)
             poll.register(reader, select.POLLIN)
             while True:
-                until = min(deadline, expires) if expires else deadline
+                until = min(deadline, scopes[-1][1]) if scopes else deadline
                 left = until - time.monotonic_ns()
                 ready = dict(poll.poll(max(0, min(2**31 - 1, (left + 999999) // 10**6))))
                 if reader in ready:
                     data = os.read(reader, _FRAME.size + 1)
                     if not data:
-                        if expires:
+                        if scopes:
                             raise WatchdogError("truncated replay-stop control protocol")
                         eof = True
                         poll.unregister(reader)
@@ -351,21 +363,28 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                                 raise WatchdogError("could not retire previous replay-stop endpoint") from obsolete_error
                             if os.write(reader, b"\x01") != 1:
                                 raise WatchdogError("could not acknowledge replay-stop endpoint pin")
-                        elif any(rest[1:]) or not 0 < first <= time.monotonic_ns():
-                            raise WatchdogError("invalid replay-stop control record")
-                        elif kind in (_CALL, _CLEANUP) and not expires:
-                            start = first
-                            expires = rest[0]
-                            if not start < expires <= start + (8 if kind == _CLEANUP else 3) * _SECOND:
-                                raise WatchdogError("invalid replay-stop guarded call deadline")
-                        elif kind in (_DONE, _FAULT) and not rest[0] and expires and first >= start:
-                            if first >= expires:
-                                raise WatchdogError("replay-stop guarded call timeout")
-                            if kind == _FAULT:
-                                raise WatchdogError("replay-stop guarded call failed closed")
-                            expires = 0
                         else:
-                            raise WatchdogError("invalid replay-stop control sequence")
+                            if any(rest[1:]) or not 0 < first <= time.monotonic_ns() or first < last_timed:
+                                raise WatchdogError("invalid replay-stop control record")
+                            last_timed = first
+                            value = rest[0]
+                            if kind in (_CALL, _CLEANUP) and not scopes:
+                                if not first < value <= first + (8 if kind == _CLEANUP else 3) * _SECOND:
+                                    raise WatchdogError("invalid replay-stop guarded call deadline")
+                                scopes.append((first, value))
+                            elif kind == _NESTED and len(scopes) == 1:
+                                outer_start, outer_end = scopes[0]
+                                if not (outer_start < first < value < outer_end and value - first <= 3 * _SECOND):
+                                    raise WatchdogError("invalid nested replay-stop guarded call deadline")
+                                scopes.append((first, value))
+                            elif kind in (_DONE, _FAULT) and scopes and value == scopes[-1][0]:
+                                if first >= scopes[-1][1]:
+                                    raise WatchdogError("replay-stop guarded call timeout")
+                                if kind == _FAULT:
+                                    raise WatchdogError("replay-stop guarded call failed closed")
+                                scopes.pop()
+                            else:
+                                raise WatchdogError("invalid replay-stop control sequence")
                 if pidfd in ready and eof:
                     pid, status = os.waitpid(process.pid, os.WNOHANG)
                     if not pid:
@@ -379,9 +398,9 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                 now = time.monotonic_ns()
                 if now >= deadline:
                     raise WatchdogError("replay-stop worker timeout")
-                if expires and now >= expires:
-                    # A timely DONE may already follow the packet just read.
-                    # One empty poll at expiry still fails without waiting.
+                if scopes and now >= scopes[-1][1]:
+                    # A timely completion may already follow the packet just
+                    # read. Drain queued records without waiting after expiry.
                     if reader in ready and not eof:
                         continue
                     raise WatchdogError("replay-stop guarded call timeout")

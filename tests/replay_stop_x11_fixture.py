@@ -6,7 +6,9 @@ and XAUTHORITY. The peer has no window unless given the spoofed PID hint.
 After an XSync barrier the client emits READY <decimal XID> (0 for no window).
 `painter --semantic-choice` repaints its current palette about every 50 ms and
 switches from the first to the second only on a real lowercase `a` key press.
-This mode accepts only READ commands and exits on EOF.
+`painter --zoom-shutter` also repaints about every 50 ms: real `z` down changes
+the first palette to the third, `x` down during that hold changes it to the
+second, and `z` up restores the first. Both modes accept only READ and EOF.
 
 Send one newline-terminated ASCII command at a time (128 bytes max):
   REPAINT / CHANGE              redraw the current / switch to the other pattern
@@ -44,6 +46,8 @@ _PALETTES = (
     (0xD42351, 0x34B27A, 0x426BD9, 0xF4C04C),
     (0x16454C, 0xEF7656, 0x849F28, 0x7E43B6),
 )
+_ZOOM_PALETTE = (0x401650, 0xCAAA31, 0x245FB5, 0xC03459)
+_BASELINE, _CHANGED, _ZOOMED = 0, 1, 2
 _KEY_PRESS, _KEY_RELEASE = 2, 3
 _KEY_MASK = (1 << 0) | (1 << 1)
 _FOCUS_CHANGE_MASK = 1 << 21
@@ -200,6 +204,7 @@ def _xlib():
         ("XLookupString", i, C.POINTER(_KeyEvent), C.POINTER(C.c_char), i, C.POINTER(ul), p),
         ("XRefreshKeyboardMapping", i, C.POINTER(_MappingEvent)),
         ("XGetKeyboardControl", i, _DPY, C.POINTER(_KeyboardState)),
+        ("XkbSetDetectableAutoRepeat", i, _DPY, i, C.POINTER(i)),
         ("XKeysymToKeycode", C.c_ubyte, _DPY, ul),
         ("XGetKeyboardMapping", C.POINTER(ul), _DPY, u, i, C.POINTER(i)),
         ("XChangeKeyboardMapping", i, _DPY, i, i, C.POINTER(ul), i),
@@ -267,14 +272,15 @@ class _Painter:
         self.damage_lib = None
         self.shape_lib = None
         self.test_lib = None
-        self.pattern = 0
+        self.pattern = _BASELINE
         self.canvas = self.x.XCreatePixmap(self.dpy, self.window, _WIDTH, _HEIGHT, depth)
         connection.gc = self.gc = self.x.XCreateGC(self.dpy, self.canvas, 0, None)
         if not self.gc:
             raise _Failure("GRAPHICS")
         self.x.XSetGraphicsExposures(self.dpy, self.gc, False)
+        palettes = (*_PALETTES, _ZOOM_PALETTE) if mode == "zoom-shutter" else _PALETTES
         self.pixels = tuple(
-            tuple(self._pixel(colormap, rgb) for rgb in palette) for palette in _PALETTES
+            tuple(self._pixel(colormap, rgb) for rgb in palette) for palette in palettes
         )
         if pid is not None:
             self.set_pid(pid)
@@ -515,6 +521,8 @@ def _arguments(args):
         return "painter", os.getpid()
     if args == ["painter", "--semantic-choice"]:
         return "semantic-choice", os.getpid()
+    if args == ["painter", "--zoom-shutter"]:
+        return "zoom-shutter", os.getpid()
     if args == ["painter", "--private-truecolor"]:
         return "private-truecolor", os.getpid()
     if args == ["painter", "--directcolor"]:
@@ -546,14 +554,25 @@ def _serve(window, painter):
         print(painter.command(parts), flush=True)
 
 
-def _serve_semantic(painter):
+def _serve_semantic(painter, *, zoom_shutter):
     x, dpy = painter.x, painter.dpy
+    if zoom_shutter:
+        # A held key must not appear to be physically released by core autorepeat.
+        # Detectable repeat is local to this connection and leaves the seat unchanged.
+        if not x.XkbSetDetectableAutoRepeat(dpy, True, None):
+            raise _Failure("KEYBOARD")
+        zoom_key = x.XKeysymToKeycode(dpy, ord("z"))
+        shutter_key = x.XKeysymToKeycode(dpy, ord("x"))
+        if not zoom_key or not shutter_key or zoom_key == shutter_key:
+            raise _Failure("KEYBOARD")
+        keys_down = set()
+    else:
+        text = C.create_string_buffer(1)
     stdin = sys.stdin.fileno()
     readers = (stdin, x.XConnectionNumber(dpy))
     records = deque()
     command = b""
     event = _Event()
-    text = C.create_string_buffer(1)
     repaint_at = time.monotonic() + _SEMANTIC_REPAINT_INTERVAL
     print(f"READY {painter.window}", flush=True)
     while True:
@@ -569,15 +588,34 @@ def _serve_semantic(painter):
                 continue
             if event.key.send_event or event.key.window != painter.window:
                 continue
+            pressed = event.type == _KEY_PRESS
+            keycode = event.key.keycode
+            if zoom_shutter:
+                if pressed:
+                    if keycode in keys_down:
+                        continue
+                    keys_down.add(keycode)
+                else:
+                    keys_down.discard(keycode)
             if len(records) == _SEMANTIC_EVENT_LIMIT:
                 raise _Failure("EVENT_LIMIT")
-            pressed = event.type == _KEY_PRESS
             sign = "+" if pressed else "-"
-            records.append(f"KEY {sign}{event.key.keycode}")
-            if (pressed and painter.pattern == 0
+            records.append(f"KEY {sign}{keycode}")
+            if zoom_shutter:
+                if keycode == zoom_key:
+                    painter.pattern = _ZOOMED if pressed else _BASELINE
+                elif keycode == shutter_key:
+                    if pressed and zoom_key in keys_down:
+                        painter.pattern = _CHANGED
+                else:
+                    continue
+                # Publish this transition before processing further queued events.
+                repaint_at = 0
+                break
+            if (pressed and painter.pattern == _BASELINE
                     and x.XLookupString(C.byref(event.key), text, len(text), None, None) == 1
                     and text[0] == b"a"):
-                painter.pattern = 1
+                painter.pattern = _CHANGED
                 repaint_at = 0
 
         now = time.monotonic()
@@ -612,8 +650,8 @@ def main():
             extra = painter._open_peer() if mode == "double" and painter is not None else None
             try:
                 connection.sync()
-                if mode == "semantic-choice":
-                    closed_on_request = _serve_semantic(painter)
+                if mode in ("semantic-choice", "zoom-shutter"):
+                    closed_on_request = _serve_semantic(painter, zoom_shutter=mode == "zoom-shutter")
                 else:
                     closed_on_request = _serve(
                         painter.window if painter is not None else 0,

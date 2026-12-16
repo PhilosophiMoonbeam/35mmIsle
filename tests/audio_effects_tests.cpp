@@ -382,8 +382,33 @@ void chorus_partition_wrap_and_zero_pull() {
               zero.state().chorus[0].drift == 1280 && mutable_arena(zero) == before,
               "zero pull retains real LOAD0/RS INIT or continuation, no fabricated input, and full32B state binding");
     }
-    // Synthetic exact boundary documents our measured-recurrence policy; the
-    // Original collector did not independently force phase exactly +0.5.
+    {
+        // Public case A (.9.17.9.6, qualification SHA-256 1f6a6281…):
+        // cold section 0, ring 19200, offsets 0/1024, no FB/FF or pole.
+        // The Original public words are 23273, 27072. The fixed Native >=
+        // model gives 27071 on the second request. This compares commands,
+        // not Original private phase/branch state or wet PCM.
+        Core recorded;
+        recorded.context().config.synthesis_rate = 32000;
+        const std::array recorded_sections{e::Section{0, 1024, 0, 0, 32767, {}, e::Chorus{100000, 50165}}};
+        recorded.program(recorded_sections, 19200);
+        constexpr struct { std::uint32_t frames, word; } requests[]{{160, 23273}, {64, 27072}};
+        for (const auto& [frames, word] : requests) {
+            recorded.rewind_commands();
+            check(d::render_effects(recorded.context(), recorded.state(), 0, frames, frames).frames == frames,
+                  "public boundary control builds one complete outer per request");
+            const auto trace = commands(recorded);
+            const auto rs = std::find_if(trace.begin(), trace.end(),
+                                         [](const auto& command) { return command.opcode() == 5; });
+            check(rs != trace.end() && count(trace, 5) == 1 &&
+                  rs->first == (0x05000000u | (frames == 160 ? 0x10000u : 0u) | word) &&
+                  rs->bytes == frames * 2u,
+                  frames == 160 ? "public boundary control emits INIT word 23273"
+                                : "public boundary control emits continuation word 27072, not 27071");
+        }
+    }
+    // Separate synthetic zero-depth control inspects Native phase directly;
+    // the public word pair above does not observe Original phase directly.
     Core phase;
     phase.context().config.synthesis_rate = 32000;
     const std::array phase_sections{modulated(100000, 0)};

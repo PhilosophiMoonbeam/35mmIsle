@@ -5,6 +5,7 @@
 // is a separate, explicitly owned acquisition through the real Input Service.
 // CLI modes: ingress, course, campaign-lapras, native0..native6[-oak-cancel], native2-apple,
 // native2-music follows native2 through Volcano's music restoration, then cancels.
+// native6-retry-stop is a separate authored-access Retry and held-frame stop case.
 // Preserved-input private modes: campaign-resume-{river,volcano} INPUT_PROFILE_DIRECTORY
 // perform one legally unlocked ride; River additionally requires its missing objective.
 // native5-empty, menus and credits17..credits19. Photographed courses normally
@@ -58,6 +59,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -195,6 +197,16 @@ struct MagikarpCopyEvidence {
     IsleGameVec3 initial_position{},trigger_root{},final_position{};
     IsleGameModelTransform placement{};
 };
+struct RainbowRetryEvidence {
+    struct Entry {
+        std::uint64_t serial=0,updates=0,frame_floor=0,presented=0;
+        bool intro=false,controls=false;
+    };
+    std::array<Entry,2> entry{};
+    std::uint64_t retirements=0,held_frame=0;
+    std::int32_t result=-1;
+    bool requested=false,detached=false,fresh_detector=false;
+};
 struct Evidence {
     Mode mode=Mode::ingress;
     CourseEvidence course;
@@ -250,6 +262,7 @@ struct Evidence {
     std::uint64_t volcano_restored_update=0,volcano_request_epoch=0,volcano_control_epoch=0,volcano_synthesis_epoch=0;
     std::uint64_t volcano_pcm_floor=0,volcano_pcm_after_synthesis=0;
     bool native_fail_live=false,native_failure_triggered=false;
+    RainbowRetryEvidence rainbow_retry;
     std::uint64_t native_failure_entry=0;
     IsleGameResult close_runtime_error=ISLE_GAME_OK;
     bool close_clock_failed=false;
@@ -412,7 +425,8 @@ bool continuous_campaign(const Evidence& e) noexcept {
     return e.full_campaign || e.campaign_retained || e.campaign_empty || e.saved_input;
 }
 bool post_course_mode(const Evidence& e) noexcept {
-    return e.mode==Mode::course || (e.mode==Mode::native_course && !e.empty_course && !e.volcano_music_only);
+    return e.mode==Mode::course || (e.mode==Mode::native_course && !e.empty_course &&
+        !e.volcano_music_only && !e.rainbow_retry.requested);
 }
 bool native_course_operation(IsleApplicationEntryOperation operation) noexcept {
     switch(operation) {
@@ -436,6 +450,31 @@ bool joined_post_scene(const app::SceneRetirementView& view,std::uint64_t serial
 // original post-omSetupScene return. Never retain pointers or reenter Runtime.
 void observe_retirement(void* user,app::SceneRetirementView view) noexcept {
     auto& evidence=*static_cast<Evidence*>(user);
+    auto& retry=evidence.rainbow_retry;
+    if(retry.requested && retry.entry[0].serial && view.entry &&
+        view.entry->serial>=retry.entry[0].serial) {
+        ++retry.retirements;
+        if(view.entry->serial==retry.entry[0].serial && retry.retirements==1 && view.rainbow &&
+            view.entry->operation==ISLE_APPLICATION_ENTRY_RAINBOW && view.entry->argument==6) {
+            retry.result=view.source_result;
+            const auto& owner=*view.rainbow;
+            const auto& s=owner.source();
+            const auto& a=owner.actors_source();
+            retry.detached=view.source_result==6 && owner.result()==6 && s.input_scene==6 &&
+                s.output_scene==6 && s.rainbow_endLevelReason==6 &&
+                owner.status()==isle::rainbow::LifecycleStatus::retired && owner.error()==ISLE_GAME_OK &&
+                s.status==ISLE_GAME_OK && s.completed && !s.running && s.scene_requested &&
+                s.scene_completion_ready && s.scene_completion_status==ISLE_GAME_OK &&
+                !s.domain && !s.player && !s.D_8034B674_82ADE4 &&
+                !owner.graphics_busy() && !owner.completed_frame() && !owner.pending_setup() &&
+                a.phase==ISLE_RAINBOW_ACTOR_DETACHED && a.status==ISLE_GAME_OK && !a.nativeGame && !a.services &&
+                !a.D_8034AB94_82A304 && !a.D_8034AB98_82A308 && !a.D_8034AF2C_82A69C &&
+                !a.mew_model.object && !a.mew_model.model && !a.mew_model.incarnation &&
+                !a.shield_model.object && !a.shield_model.model && !a.shield_model.incarnation &&
+                !a.gate_model.object && !a.gate_model.model && !a.gate_model.incarnation && !a.D_8034AF20_82A690.native;
+        }
+        return;
+    }
     if(evidence.saved_input && view.entry &&
         view.entry->operation==ISLE_APPLICATION_ENTRY_TITLE &&
         view.entry->serial==evidence.initial_title_serial) {
@@ -602,6 +641,20 @@ void write_report(const std::filesystem::path& root,const Evidence& e,const std:
             <<"canonical_rotation="<<m.placement.rotation.x<<','<<m.placement.rotation.y<<','<<m.placement.rotation.z
             <<" canonical_initialization_scale="<<m.placement.scale.x<<','<<m.placement.scale.y<<','<<m.placement.scale.z<<'\n';
     }
+    if(e.rainbow_retry.requested) {
+        const auto& retry=e.rainbow_retry;
+        out<<"private_regression=native6-retry-stop\n"
+            <<"fixture_scope=authored_access_NOT_natural_Mew_NOT_post_course_or_Save\n"
+            <<"pixel_evidence=actual_presentation_readiness_no_images_written\n"
+            <<"Rainbow_successful_retirements="<<retry.retirements<<" result="<<retry.result
+            <<" first_owner_detached="<<retry.detached
+            <<" retained_Photos_fresh_Detector_state="<<retry.fresh_detector
+            <<" stopped_owner_held_frame="<<retry.held_frame<<'\n';
+        for(const auto& entry:retry.entry)
+            out<<"Rainbow_serial="<<entry.serial<<" updates="<<entry.updates
+                <<" intro="<<entry.intro<<" controls="<<entry.controls
+                <<" gameplay_presentation="<<entry.presented<<'\n';
+    }
     if(e.saved_input) {
         e.saved_input->write_evidence(out);
         out<<"private_qualification="<<(e.resume_river?"campaign-resume-river":
@@ -674,7 +727,9 @@ void write_report(const std::filesystem::path& root,const Evidence& e,const std:
     for (std::size_t n=0;n<scene_count;++n)
         out << scene_names[n] << " updates=" << e.updates[n] << " canonical_frames=" << e.frames[n]
             << " actual_LUS_presentations=" << e.presentations[n] << '\n';
-    for (std::size_t n=0;n<captures.size();++n) out << captures[n] << " captured=" << e.captured[n] << '\n';
+    for (std::size_t n=0;n<captures.size();++n)
+        out << captures[n] << (e.rainbow_retry.requested ? " presented_readiness=" : " captured=")
+            << e.captured[n] << '\n';
     out << "diagnostic_disabled_metadata=" << e.disabled_metadata << " immediate_stop_before_first_pump=" << e.cold_stop
         << " original_entries=" << e.entries << '\n'
         << "input_read_requests=" << e.read_requests << " real_read_completions=" << e.read_completions
@@ -705,7 +760,7 @@ void write_report(const std::filesystem::path& root,const Evidence& e,const std:
             << "Root_reachability_End24_Gallery23_Credits20=NOT_claimed_no_discovered_Original_producer\n";
         if (e.menu_failure[0]) out << "actual_borrowed_menu_failure=" << e.menu_failure.data() << '\n';
     }
-    if (e.mode==Mode::native_course) {
+    if (e.mode==Mode::native_course && !e.rainbow_retry.requested) {
         out<<"mode=native_course requested_course="<<e.requested_course
             <<(e.saved_input?"\ncanonical_unlocked_profile=LOADED_PRESERVED_INPUT_NOT_fresh_NOT_authored":
                 (e.campaign_first_unlock || e.full_campaign || e.campaign_retained)?
@@ -1102,12 +1157,12 @@ public:
                 }},root_/"proof");
             e_.menu_probe=menu_probe_.get();
         }
-        if (e_.mode==Mode::native_course) bind_course_probe();
+        if (e_.mode==Mode::native_course && !e_.rainbow_retry.requested) bind_course_probe();
         timeline_.bind(clock_,application_);
         timeline_.display_owner=this;
         timeline_.display_service=[](void* owner) noexcept {
             auto& scenario=*static_cast<Scenario*>(owner);
-            try { scenario.consume_frame({});scenario.present();return ISLE_GAME_OK; }
+            try { scenario.consume_frame({},false);scenario.present();return ISLE_GAME_OK; }
             catch (const std::exception& error) {
                 std::snprintf(scenario.display_failure_.data(),scenario.display_failure_.size(),"%s",error.what());
                 return ISLE_GAME_INVALID_STATE;
@@ -1143,7 +1198,7 @@ public:
     void run() try {
         open_course_log();
         timeline_.progress.set_deadline(Time::now()+std::chrono::seconds(
-            e_.volcano_music_only?240:e_.full_campaign?86400:e_.mode==Mode::course?7200:1800),
+            e_.volcano_music_only?240:e_.rainbow_retry.requested?360:e_.full_campaign?86400:e_.mode==Mode::course?7200:1800),
             "actual application wall deadline expired; no scene completion claimed");
         while (!stop_requested_) {
             require(!timeline_.progress.deadline_expired(),"actual application wall deadline expired; no scene completion claimed");
@@ -1271,6 +1326,15 @@ public:
                 "focused Volcano proof lacks genuine ingress, all three music stages or downstream audio progress");
             return;
         }
+        if (e_.rainbow_retry.requested) {
+            const auto& retry=e_.rainbow_retry;
+            require(e_.entries==6 && e_.authored_course_profile && e_.boot_complete && e_.menu_result &&
+                e_.name_confirmed && e_.oak_result && retry.retirements==1 && retry.detached && retry.fresh_detector &&
+                retry.entry[0].presented && retry.entry[1].presented && retry.held_frame>retry.entry[1].presented &&
+                e_.frame_hold && e_.stop_while_held && e_.frame_hold_ticks>=8 && e_.frame_hold_audio>0,
+                "Rainbow Retry/second-owner held STOPPED proof incomplete");
+            return;
+        }
         if (e_.mode==Mode::native_course) {
             require((e_.campaign_first_unlock?(e_.unseeded_profile && !e_.authored_course_profile):e_.authored_course_profile) &&
                 e_.course_api_completed && course_probe_->completed() &&
@@ -1362,6 +1426,7 @@ private:
         std::int32_t menu_argument=0;
         std::uint64_t menu_digest=0;
         bool menu_varied=false;
+        bool rainbow_gameplay=false;
         std::int32_t native_course=-1;
         std::uint64_t entry_serial=0;
         bool oak_ready=false;
@@ -1411,6 +1476,11 @@ private:
     isle::private_campaign::PhotoBatch photo_batch_;
     std::size_t batch_mark_=0;
     std::uint64_t course_epoch_=0;
+    enum class RetryInput { gameplay, pause, down_one, rearm_one, down_two, rearm_two, confirm, exiting };
+    RetryInput retry_input_=RetryInput::gameplay;
+    std::array<std::array<std::byte,0x3a0>,2> retry_headers_{};
+    std::uintptr_t retry_photos_identity_=0;
+    int retry_roll_count_=-1;
     enum class CampaignStage { ingress,course,camera,photo,oak,select_course,credits,title,resume_oak };
     CampaignStage campaign_stage_=CampaignStage::ingress;
     isle::private_campaign::CampaignPolicy campaign_policy_;
@@ -2661,7 +2731,8 @@ private:
             scene_=3;controller_.buttons=0;controller_.stick_x=controller_.stick_y=0;
             return;
         }
-        if (e_.mode==Mode::native_course && (e_.entries==4 || (e_.empty_course && e_.entries==5))) {
+        if (e_.mode==Mode::native_course && (e_.entries==4 ||
+            ((e_.empty_course || e_.rainbow_retry.requested) && e_.entries==5))) {
             constexpr std::array course_operations{ISLE_APPLICATION_ENTRY_BEACH,ISLE_APPLICATION_ENTRY_TUNNEL,
                 ISLE_APPLICATION_ENTRY_VOLCANO,ISLE_APPLICATION_ENTRY_RIVER,ISLE_APPLICATION_ENTRY_CAVE,
                 ISLE_APPLICATION_ENTRY_VALLEY,ISLE_APPLICATION_ENTRY_RAINBOW};
@@ -2687,11 +2758,19 @@ private:
                     require(flags==0,"campaign-lapras fresh entry inherited gear");
                 }
                 course_epoch_=entry.serial;
+            } else if(e_.rainbow_retry.requested) {
+                require(e_.rainbow_retry.retirements==1 && e_.rainbow_retry.detached &&
+                    retry_input_==RetryInput::exiting && entry.serial==course_epoch_+1,
+                    "Rainbow Retry failed to retire the first owner with result6 and admit the next serial");
             } else require(e_.entries==5 && e_.empty_course && view.oak &&
                 entry.operation==ISLE_APPLICATION_ENTRY_OAKS_LAB && entry.argument==13,
                 "natural empty Source course did not admit actual Original Oak13");
             ++e_.entries;scene_=scene_count+2;last_entry_=entry.serial;
             controller_.buttons=0;controller_.stick_x=controller_.stick_y=0;
+            if(e_.rainbow_retry.requested) {
+                observe_rainbow_entry(view,e_.entries-5);
+                return;
+            }
             course_probe_->update(view,e_.course_updates);
             if(e_.entries==6) {
                 require(course_probe_->completed(),"post-course admission lacks actual joined natural Source course receipt");
@@ -2837,6 +2916,118 @@ private:
             }
         }
     }
+    void observe_rainbow_entry(const app::RuntimeView& view,std::size_t index) {
+        const auto* owner=view.rainbow;
+        require(owner && view.entry->operation==ISLE_APPLICATION_ENTRY_RAINBOW && view.entry->argument==6 &&
+            owner->status()==isle::rainbow::LifecycleStatus::running && !owner->result() &&
+            owner->error()==ISLE_GAME_OK && owner->actors_source().phase==ISLE_RAINBOW_ACTOR_ACTIVE &&
+            owner->source().running && !owner->source().completed && !owner->source().scene_completion_ready &&
+            !clock_.stopping() && !clock_.stopped() && !owner->completed_frame() &&
+            clock_.frame()==0 && clock_.drawn_frames()==0 &&
+            clock_.stats().submissions==clock_.stats().terminals,
+            "Rainbow admission lacked a fresh active Actor/GTL owner without a result");
+        const auto* player=owner->source().player;
+        require(player && player->photo && player->photo->owner,
+            "Rainbow admission lacked a live Player/Photo binding");
+        const auto& photos=*player->photo;
+        const auto identity=reinterpret_cast<std::uintptr_t>(&photos);
+        if(index==0) retry_photos_identity_=identity;
+        else {
+            IslePlayerPhotoFocus focus{};
+            require(identity==retry_photos_identity_ && photos.gPhotoCount==retry_roll_count_ &&
+                photos.PokemonDetector_TakenPhotoIndex==0 &&
+                isle_player_photo_published_focus(player->photo,&focus)==ISLE_GAME_OK && !focus.present && !focus.object,
+                "Rainbow Retry did not retain application Photos with fresh published Detector state");
+            for(std::size_t i=0;i<retry_headers_.size();++i) {
+                const auto& context=photos.PokemonDetector_Photo[i];
+                std::array<std::byte,0x3a0> header;
+                isle::player::encode_photo(context.main,header);
+                require(header==retry_headers_[i] && !context.pokemonInFocus &&
+                    std::none_of(std::begin(context.pokemonObjects),std::end(context.pokemonObjects),
+                        [](const auto* object){return object!=nullptr;}),
+                    "Rainbow Retry lost captured Photo values or retained stale Detector membership");
+            }
+            e_.rainbow_retry.fresh_detector=true;
+        }
+        auto& entry=e_.rainbow_retry.entry[index];
+        entry.serial=view.entry->serial;
+        entry.intro=owner->source().D_8034B674_82ADE4 && !owner->source().D_8034B670_82ADE0;
+    }
+    void drive_rainbow_retry(const app::RuntimeView& view) {
+        auto& retry=e_.rainbow_retry;
+        const bool second=retry.entry[1].serial!=0;
+        auto& entry=retry.entry[second?1:0];
+        require(view.rainbow && view.entry->serial==entry.serial && ++entry.updates<=1800,
+            "Rainbow Retry lost its admitted owner or exceeded its per-entry update bound");
+        const auto& source=view.rainbow->source();
+        entry.intro|=source.D_8034B674_82ADE4 && !source.D_8034B670_82ADE0;
+        const auto* player=source.player;
+        if(!player) return; // A retiring first owner no longer runs Player.
+        const auto& pad=player->input;
+        entry.controls|=entry.intro && source.D_8034B670_82ADE0==1 &&
+            player->D_80382D04_523114 && !player->IsInputDisabled && !player->IsPaused &&
+            !pad.current_buttons && pad.stick_x==0 && pad.stick_y==0;
+        if(second) return;
+        const auto armed=[&](int selection) {
+            return player->IsPaused && player->PauseCurrentSelection==selection &&
+                !player->PauseButtonPressTimeout && player->Pause_StickReleased &&
+                !pad.current_buttons && pad.stick_y==0;
+        };
+        switch(retry_input_) {
+        case RetryInput::gameplay:
+            if(entry.presented) {
+                controller_.buttons=button_start;
+                retry_input_=RetryInput::pause;
+            }
+            break;
+        case RetryInput::pause:
+            if(player->IsPaused) controller_.buttons=0;
+            if(armed(0)) {
+                require(player->photo && player->photo->owner &&
+                    reinterpret_cast<std::uintptr_t>(player->photo)==retry_photos_identity_,
+                    "paused Rainbow lost application Photos before Retry");
+                // Pause has disabled capture; take value snapshots before the fade.
+                const auto& contexts=player->photo->PokemonDetector_Photo;
+                require(contexts[0].main.levelID==6 || contexts[1].main.levelID==6,
+                    "paused Rainbow did not retain a genuine first-owner Detector capture");
+                retry_roll_count_=player->photo->gPhotoCount;
+                for(std::size_t i=0;i<retry_headers_.size();++i)
+                    isle::player::encode_photo(player->photo->PokemonDetector_Photo[i].main,retry_headers_[i]);
+                controller_.stick_y=-60;
+                retry_input_=RetryInput::down_one;
+            }
+            break;
+        case RetryInput::down_one:
+        case RetryInput::down_two: {
+            const bool first=retry_input_==RetryInput::down_one;
+            if(player->IsPaused && player->PauseCurrentSelection==(first?1:2) &&
+                !player->Pause_StickReleased) {
+                controller_.stick_y=0;
+                retry_input_=first?RetryInput::rearm_one:RetryInput::rearm_two;
+            }
+            break;
+        }
+        case RetryInput::rearm_one:
+            if(armed(1)) {
+                controller_.stick_y=-60;
+                retry_input_=RetryInput::down_two;
+            }
+            break;
+        case RetryInput::rearm_two:
+            if(armed(2)) {
+                controller_.buttons=button_a;
+                retry_input_=RetryInput::confirm;
+            }
+            break;
+        case RetryInput::confirm:
+            if(!player->IsPaused && player->D_80382D44_523154) {
+                controller_.buttons=0;
+                retry_input_=RetryInput::exiting;
+            }
+            break;
+        case RetryInput::exiting: break;
+        }
+    }
     void finish_volcano_music() {
         const auto view=application_.view();
         require(view.volcano && view.entry && view.entry->serial==course_epoch_ && !clock_.stopping() && !clock_.stopped(),
@@ -2868,6 +3059,10 @@ private:
             const auto view=application_.view();
             if (e_.mode==Mode::native_course && view.entry && native_course_operation(view.entry->operation)) {
                 ++e_.course_updates;
+                if(e_.rainbow_retry.requested) {
+                    drive_rainbow_retry(view);
+                    return;
+                }
                 course_probe_->update(view,e_.course_updates);
                 if(e_.volcano_music_only && !e_.volcano_restored_update && course_probe_->volcano_music_restored()) {
                     e_.volcano_restored_update=e_.course_updates;
@@ -3180,13 +3375,20 @@ private:
         if (!e_.course.captured[2] && e_.course.outro_seen) return 2;
         return -1;
     }
-    void consume_frame(const Tick& tick) {
+    void consume_frame(const Tick& tick,bool from_run=true) {
         const auto frame=application_.completed_frame();
         if (!frame) return;
         require(frame.width==320 && frame.height==240 && frame.stride==1280 && frame.rgba.size()==320u*240u*4u && frame.ordinal,
             "actual Runtime completion lacks a complete new canonical RGBA frame");
         const bool fresh=last_frame_entry_!=last_entry_ || last_frame_ordinal_!=frame.ordinal;
         if (fresh) {
+            auto& retry=e_.rainbow_retry;
+            auto& retry_entry=retry.entry[retry.entry[1].serial?1:0];
+            const bool retry_frame=retry.requested && retry_entry.serial && retry_entry.serial==last_entry_;
+            if(retry_frame && retry_entry.controls && !retry_entry.frame_floor)
+                retry_entry.frame_floor=frame.ordinal;
+            const bool retry_gameplay=retry_frame && retry_entry.frame_floor &&
+                frame.ordinal>retry_entry.frame_floor && varied(frame.rgba,0,0,320,240);
             require(!holding_frame_,"Runtime replaced the caller's unreleased completed frame");
             if (last_frame_entry_==last_entry_) require(frame.ordinal>last_frame_ordinal_,"actual canonical frame ordinal regressed");
             last_frame_entry_=last_entry_;last_frame_ordinal_=frame.ordinal;
@@ -3228,6 +3430,7 @@ private:
                 }
                 display_=Display{scene_,capture,course_capture_candidate(frame.rgba),post_capture,frame.ordinal};
                 display_->entry_serial=view.entry?view.entry->serial:0;
+                display_->rainbow_gameplay=retry_gameplay;
                 if(view.post && view.post->camera_source() && photo_batch_.count() &&
                     photo_batch_.items()[batch_mark_].marked && !photo_batch_.items()[batch_mark_].mark_presented) {
                     auto& item=photo_batch_.items()[batch_mark_];
@@ -3261,7 +3464,8 @@ private:
                     display_->menu_digest=digest(frame.rgba);
                     display_->menu_varied=varied(frame.rgba,0,0,320,240);
                 }
-                if(display_->capture>=0 && !e_.captured[static_cast<std::size_t>(display_->capture)])
+                if(!e_.rainbow_retry.requested && display_->capture>=0 &&
+                    !e_.captured[static_cast<std::size_t>(display_->capture)])
                     isle::private_capture::write_frame(root_/"proof"/captures[static_cast<std::size_t>(display_->capture)],frame.rgba);
                 if(display_->course_capture>=0 && !e_.course.captured[static_cast<std::size_t>(display_->course_capture)])
                     isle::private_capture::write_frame(root_/"proof"/course_captures[static_cast<std::size_t>(display_->course_capture)],frame.rgba);
@@ -3274,23 +3478,36 @@ private:
             const bool native_failure_frame=e_.native_fail_live && !e_.frame_hold &&
                 application_.view().rainbow && e_.course_frames>=151 && e_.course_presentations>=151 &&
                 varied(frame.rgba,0,0,320,240);
-            if (native_failure_frame || (scene_==4 && !e_.frame_hold && e_.updates[4]>=16 && e_.beach_camera_changes &&
+            const bool retry_hold=retry_gameplay && retry.entry[1].serial==last_entry_ &&
+                retry.entry[1].presented && frame.ordinal>retry.entry[1].presented && !e_.frame_hold;
+            if (native_failure_frame || retry_hold || (scene_==4 && !e_.frame_hold && e_.updates[4]>=16 && e_.beach_camera_changes &&
                 (e_.captured[5] || (display_ && display_->capture==5)) && varied(frame.rgba,0,0,320,240))) {
                 holding_frame_=true;held_frame_ordinal_=frame.ordinal;held_digest_=digest(frame.rgba);
                 held_ordinal_=timeline_.progress.ordinal();held_audio_=timeline_.audio.session().accepted_frames();held_stats_=clock_.stats();
                 if(native_failure_frame)e_.native_failure_entry=last_entry_;
+                if(retry_hold)retry.held_frame=frame.ordinal;
             }
         }
         if (holding_frame_) {
+            const auto& retry=e_.rainbow_retry;
+            const auto same_retry_owner=[&](const app::RuntimeView& active) {
+                return active.rainbow && active.entry && active.entry->serial==retry.entry[1].serial &&
+                    active.rainbow->status()==isle::rainbow::LifecycleStatus::running &&
+                    active.rainbow->actors_source().phase==ISLE_RAINBOW_ACTOR_ACTIVE &&
+                    !active.rainbow->result() && retry.retirements==1;
+            };
             const auto active=application_.view();
             require(frame.ordinal==held_frame_ordinal_ && clock_.stats().updates==held_stats_.updates &&
                 clock_.stats().submissions==held_stats_.submissions && clock_.stats().terminals==held_stats_.terminals &&
                 clock_.buffered_retraces()<=4 && !application_.stopped() &&
                 (e_.native_fail_live?(active.rainbow && active.entry &&
-                    active.entry->serial==e_.native_failure_entry):bool(active.beach)),
+                    active.entry->serial==e_.native_failure_entry):
+                    retry.requested?same_retry_owner(active):bool(active.beach)),
                 "unreleased genuine course frame allowed Source/GTL progress or premature native/Photo retirement");
+            // Display progress can run inside Runtime. Only the outer consumer
+            // iteration may pump the held Retry frame after the stop request.
             if (timeline_.progress.ordinal()-held_ordinal_<8 || timeline_.audio.session().accepted_frames()==held_audio_ ||
-                (!e_.native_fail_live && !e_.captured[5])) return;
+                (retry.requested?!from_run:!e_.native_fail_live && !e_.captured[5])) return;
             require(digest(frame.rgba)==held_digest_,"actual held completed pixels changed before caller release");
             e_.frame_hold=true;e_.frame_hold_ticks=timeline_.progress.ordinal()-held_ordinal_;
             e_.frame_hold_audio=timeline_.audio.session().accepted_frames()-held_audio_;
@@ -3301,11 +3518,18 @@ private:
                 e_.native_failure_triggered=true;
                 return;
             }
-            if (e_.mode==Mode::ingress) {
+            if (e_.mode==Mode::ingress || retry.requested) {
                 application_.request_stop();
                 require(application_.pump(Timeline::raw(tick)) && !application_.stopped() && application_.scene_active() &&
                     application_.completed_frame().ordinal==held_frame_ordinal_,
                     "actual stop bypassed the caller's retained completed GPU/Photo frame");
+                if(retry.requested)
+                    require(same_retry_owner(application_.view()) &&
+                        clock_.stats().updates==held_stats_.updates &&
+                        clock_.stats().submissions==held_stats_.submissions &&
+                        clock_.stats().terminals==held_stats_.terminals &&
+                        digest(application_.completed_frame().rgba)==held_digest_,
+                        "stop while held changed the second Rainbow owner, result, pixels or GTL ledger");
                 e_.stop_while_held=true;stop_requested_=true;
             }
             holding_frame_=false;
@@ -3363,6 +3587,12 @@ private:
             if (menu_mode(e_.mode) && display_->scene>=scene_count) ++e_.menu_presentations;
             if (menu_probe_ && display_->menu_argument)
                 menu_probe_->presented(display_->menu_argument,display_->frame,display_->menu_digest,display_->menu_varied);
+            if(display_->rainbow_gameplay) {
+                auto& retry=e_.rainbow_retry;
+                auto& entry=retry.entry[display_->entry_serial==retry.entry[1].serial?1:0];
+                require(display_->entry_serial==entry.serial,"Rainbow gameplay presentation lost its entry serial");
+                if(!entry.presented) entry.presented=display_->frame;
+            }
             if(course_probe_ && display_->native_course>=0) {
                 ++e_.course_presentations;
                 course_probe_->presented(display_->native_course,display_->frame,display_->menu_digest,display_->menu_varied);
@@ -3398,7 +3628,7 @@ int run(const std::filesystem::path& rom,const std::filesystem::path& root,Mode 
         bool emptyCourse,bool returnedOakCancel,bool campaignFirstUnlock,isle::private_course::CaptureGoal captureGoal,
         bool fullCampaign,bool campaignRetained,bool nativeFailLive,bool campaignEmpty,
         const std::filesystem::path& inputProfile,bool resumeOne,bool resumeRiver,bool resumeVolcano,
-        std::int32_t resumeExplicitCourse,bool volcanoMusicOnly) {
+        std::int32_t resumeExplicitCourse,bool volcanoMusicOnly,bool rainbowRetryStop) {
     for (const auto* name:{"SDL_AUDIO_DRIVER","SDL_AUDIODRIVER"}) {
         const char* value=std::getenv(name);
         require(value && std::string_view(value)=="dummy","private consumer requires both explicit SDL dummy audio variables");
@@ -3417,6 +3647,7 @@ int run(const std::filesystem::path& rom,const std::filesystem::path& root,Mode 
     evidence.campaign_retained=campaignRetained;
     evidence.campaign_empty=campaignEmpty;
     evidence.native_fail_live=nativeFailLive;
+    evidence.rainbow_retry.requested=rainbowRetryStop;
     evidence.volcano_music_only=volcanoMusicOnly;
     evidence.capture_goal=captureGoal;
     evidence.resume_river=resumeRiver;evidence.resume_volcano=resumeVolcano;
@@ -3518,6 +3749,11 @@ int run(const std::filesystem::path& rom,const std::filesystem::path& root,Mode 
     if (!evidence.input_stopped || evidence.accepted_pcm==0 || evidence.submissions!=evidence.terminals ||
         evidence.released_frames!=evidence.submissions || evidence.read_requests!=evidence.read_completions)
         remember_failure(failure,"actual final frame/input/Audio ownership ledger did not balance");
+    if(evidence.rainbow_retry.requested && failure.empty() &&
+        (evidence.rainbow_retry.retirements!=1 || !evidence.rainbow_retry.detached ||
+         !evidence.native_retired || evidence.close_runtime_error!=ISLE_GAME_OK || evidence.close_clock_failed ||
+         !evidence.input_stopped || !evidence.audio_drained || !evidence.audio_retired || !evidence.host_released))
+        remember_failure(failure,"Rainbow held STOPPED requires complete owner retirement without a second Entry result");
     if(evidence.volcano_music_only && failure.empty() &&
         (!evidence.volcano_music_cancel || !evidence.native_retired || !evidence.input_stopped ||
          !evidence.audio_drained || !evidence.audio_retired || !evidence.host_released))
@@ -3589,6 +3825,14 @@ int run(const std::filesystem::path& rom,const std::filesystem::path& root,Mode 
         std::cout<<"private_native_Beach_local_definition_Actor129_model_Owner_current_block_postcopy=passed"
             <<" real_native_GPU_Input_Audio_Host_retirement=passed"
             <<" fixture=NOT_gameplay_NOT_qualification"
+            <<" private_report=proof/application-runtime-report.txt\n";
+        return 0;
+    }
+    if(evidence.rainbow_retry.requested) {
+        const auto& retry=evidence.rainbow_retry;
+        std::cout<<"native6-retry-stop=passed first_Rainbow_result=6 first_serial="<<retry.entry[0].serial
+            <<" stopped_serial="<<retry.entry[1].serial<<" held_frame="<<retry.held_frame
+            <<" held_retraces="<<evidence.frame_hold_ticks<<" held_PCM_frames="<<evidence.frame_hold_audio
             <<" private_report=proof/application-runtime-report.txt\n";
         return 0;
     }
@@ -3672,7 +3916,7 @@ int main(int argc,char** argv) {
 #endif
     try {
         require(argc==3 || argc==4 || argc==5 || argc==6,
-            "expected PRIVATE_ROM NEW_OWNED_ROOT [ingress|course|beach-magikarp-local-copy|campaign|replay-stop|campaign-retained|campaign-first-unlock|campaign-lapras|native3-empty-campaign|native0..native6[-oak-cancel]|native2-apple|native2-music|native6-fail-live|native1-event|native3-event|native5-event|native0..native5-sign|native5-empty|menus|credits17|credits18|credits19] or PRIVATE_ROM NEW_OWNED_ROOT campaign-resume[-one|-river|-volcano] INPUT_PROFILE_DIRECTORY; only campaign-resume-one accepts optional final COURSE digit 0..6 (existing empty absolute nonsymlink private directory)");
+            "expected PRIVATE_ROM NEW_OWNED_ROOT [ingress|course|beach-magikarp-local-copy|campaign|replay-stop|campaign-retained|campaign-first-unlock|campaign-lapras|native3-empty-campaign|native0..native6[-oak-cancel]|native2-apple|native2-music|native6-fail-live|native6-retry-stop|native1-event|native3-event|native5-event|native0..native5-sign|native5-empty|menus|credits17|credits18|credits19] or PRIVATE_ROM NEW_OWNED_ROOT campaign-resume[-one|-river|-volcano] INPUT_PROFILE_DIRECTORY; only campaign-resume-one accepts optional final COURSE digit 0..6 (existing empty absolute nonsymlink private directory)");
 #ifdef _WIN32
         if (argc == 4 && std::wstring_view(argv[3]) == L"campaign")
 #else
@@ -3694,6 +3938,7 @@ int main(int argc,char** argv) {
         bool campaignRetained=false;
         bool campaignEmpty=false;
         bool nativeFailLive=false;
+        bool rainbowRetryStop=false;
         bool volcanoMusicOnly=false;
         bool resumeOne=false;
         bool resumeRiver=false;
@@ -3727,6 +3972,7 @@ int main(int argc,char** argv) {
             campaignRetained=name=="campaign-retained";
             campaignEmpty=name=="native3-empty-campaign";
             nativeFailLive=name=="native6-fail-live";
+            rainbowRetryStop=name=="native6-retry-stop";
             const bool event=name=="native1-event" || name=="native3-event" || name=="native5-event";
             const bool sign=name.size()==12 && name.compare(0,6,"native")==0 && name[6]>='0' &&
                 name[6]<='5' && name.compare(7,5,"-sign")==0;
@@ -3737,10 +3983,11 @@ int main(int argc,char** argv) {
             else if(apple)captureGoal=isle::private_course::CaptureGoal::apple_evolution;
             else if(name=="campaign-lapras")captureGoal=isle::private_course::CaptureGoal::lapras_photographs;
             require(native || event || sign || apple || volcanoMusicOnly || emptyCourse || returnedOakCancel ||
-                nativeFailLive || campaignFirstUnlock || fullCampaign || campaignRetained || campaignEmpty || resume ||
+                nativeFailLive || rainbowRetryStop || campaignFirstUnlock || fullCampaign || campaignRetained || campaignEmpty || resume ||
                 name=="ingress" || name=="course" || name=="beach-magikarp-local-copy" || name=="menus" ||
                 name=="credits17" || name=="credits18" || name=="credits19","unknown actual Runtime qualification/regression mode");
-            if(native || event || sign || apple || volcanoMusicOnly || emptyCourse || returnedOakCancel || nativeFailLive || campaignEmpty) {
+            if(native || event || sign || apple || volcanoMusicOnly || emptyCourse || returnedOakCancel ||
+                nativeFailLive || rainbowRetryStop || campaignEmpty) {
                 mode=Mode::native_course;requestedCourse=emptyCourse?5:name[6]-'0';
             }
             else if(campaignFirstUnlock || fullCampaign || campaignRetained || resume)mode=Mode::native_course;
@@ -3753,7 +4000,7 @@ int main(int argc,char** argv) {
         }
         return run(std::filesystem::path(argv[1]),std::filesystem::path(argv[2]),mode,requestedCourse,emptyCourse,
             returnedOakCancel,campaignFirstUnlock,captureGoal,fullCampaign,campaignRetained,nativeFailLive,campaignEmpty,
-            inputProfile,resumeOne,resumeRiver,resumeVolcano,resumeExplicitCourse,volcanoMusicOnly);
+            inputProfile,resumeOne,resumeRiver,resumeVolcano,resumeExplicitCourse,volcanoMusicOnly,rainbowRetryStop);
     } catch (const std::exception& error) {
         std::cerr << "private actual application integration: " << error.what() << '\n';return 1;
     } catch (...) {

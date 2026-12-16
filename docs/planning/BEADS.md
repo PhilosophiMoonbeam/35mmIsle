@@ -2,20 +2,17 @@
 
 ## Authority and use
 
-Implementation epic: **`bd_35mmIsle-v4u`**. Planning epic: **`bd_35mmIsle-b7h`**. These are actual local Beads IDs, not proposed names. [ROADMAP.md](ROADMAP.md) defines the implementation contracts; this document maps those contracts to the live tracker. Published contracts and IDs remain useful even when the live database is local.
+**Live execution epic: `bd_35mmIsle-mda`.** The closed implementation epic `bd_35mmIsle-v4u` and planning epic `bd_35mmIsle-b7h` remain historical sources. A legacy closure records supersession or archival, not product acceptance. Read its close reason for the successor and its original record for evidence and comments.
 
-**The local Dolt-backed Beads database is the sole source of current task status, claims, blockers, and completion.** This is not a parallel status tracker. The original planning handoff recorded all 16 implementation units open and unclaimed; that historical observation does not describe their current status. No Dolt remote synchronization was authorized or claimed at that handoff. Current Git publication and Dolt synchronization follow active user authorization and `bd prime`; publishing this Markdown alone does not synchronize the database.
-
-Use the repository's Beads environment:
+**Beads is the source of current status, claims, blockers, and closure.** [ROADMAP.md](ROADMAP.md) and [VALIDATION.md](VALIDATION.md) still define the acceptance contracts; this page does not track progress.
 
 ```sh
 bd prime
-bd ready
-bd show bd_35mmIsle-v4u
-bd show bd_35mmIsle-v4u.1
+bd show bd_35mmIsle-mda
+bd ready --parent bd_35mmIsle-mda --label mandala-leaf --limit 0
 ```
 
-`bd ready` discovers currently unblocked work; `bd show <id>` reads the actual contract, dependencies, and status. Follow `bd prime` for claiming and updating work. Git publication and Dolt remote synchronization are distinct authorization decisions.
+The root groups work into independent sub-epics. Read each ready leaf's owned surfaces, inputs, evidence boundaries, and focused check before claiming with `bd update <id> --claim`. Run disjoint leaves in parallel; use one owner for any shared interface or evidence resource. Parent links group work; `blocks` gates the leaf that consumes an unfinished input. Integration uses the accepted leaf receipts, not parent status or historical cohort success. A ready leaf is neither a claim nor authorization to launch a restricted experiment. Git publication and Dolt synchronization are distinct operations.
 
 ## Autonomous execution and local blockers
 
@@ -27,7 +24,7 @@ Use independent lanes for product defects, native components/runtime, packaging/
 
 ## Work-unit and dependency IDs
 
-Dependencies below are prerequisites of the row, not tasks blocked by the row. IDs and dependency lists reproduce the handoff mapping.
+The table is the historical handoff mapping. Dependencies below are prerequisites of the row, not tasks blocked by the row. Use the live root for successor IDs and live leaf-level gates.
 
 | Unit | Contract | Actual Beads ID | Prerequisite units | Prerequisite Beads IDs |
 | --- | --- | --- | --- | --- |
@@ -48,4 +45,4 @@ Dependencies below are prerequisites of the row, not tasks blocked by the row. I
 | W14 | Desktop/backend fidelity qualification / I + evidence | `bd_35mmIsle-v4u.15` | W13 | `bd_35mmIsle-v4u.14` |
 | W15 | Native packaging and release gate / I | `bd_35mmIsle-v4u.16` | W00, W14 | `bd_35mmIsle-v4u.1`, `bd_35mmIsle-v4u.15` |
 
-The frozen parent-completion graph contains 16 work units and 34 edges and is acyclic. W12 remains prerequisite to full W08 qualification/closure; numeric unit IDs do not imply execution order. The explicitly amended [H9 implementation contract](ROADMAP.md#source-closed-startup-implementation-h9), tracked by `bd_35mmIsle-v4u.10.6`, permits source-closed real startup implementation before whole-corpus qualification without deleting an edge or closing either parent. Roadmap acceptance criteria remain future stop/go contracts, not completed tests.
+The historical graph retains all 16 work units and 34 acyclic acceptance relationships. W12 remains prerequisite to full W08 qualification; numeric IDs do not imply execution order. The amended [H9 implementation contract](ROADMAP.md#source-closed-startup-implementation-h9), recorded in `bd_35mmIsle-v4u.10.6`, permits source-closed startup work before whole-corpus qualification. Neither that amendment nor legacy closure waives any acceptance criterion.

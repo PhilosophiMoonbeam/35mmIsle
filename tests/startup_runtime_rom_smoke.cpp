@@ -836,6 +836,10 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
     bool logo_capture = false, title_capture = false;
     bool queued_logo_ready = false, queued_title_ready = false;
     bool calibration_exercised = false;
+    bool hold_prompt_present = false, refused_prompt_queue = false, resumed_prompt_present = false;
+    unsigned prompt_presses = 0, prompt_releases = 0;
+    std::uint64_t prompt_hold_start = 0;
+    constexpr std::uint16_t confirm_button = 0x8000;
     std::uint8_t last_logo_rgb = 255;
     unsigned fade_changes = 0, stage = 0;
     std::uint64_t stable_since = 0;
@@ -901,15 +905,38 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
                     if(!menu_capture && queued_menu_ready)
                         isle::private_capture::write_frame(root/"proof"/"canonical-menu-frame.ppm",frame.rgba);
                     require(host.queue_present(frame.rgba,frame.screen_offsets),host.message());
+                    if (scenario == Scenario::roundtrip && stage == 2 && ui &&
+                        ui->source_state() == 2 && runtime->updates()-stable_since >= 30) {
+                        // Keep a real prompt surface queued, but let Source and the next readback advance.
+                        hold_prompt_present = true;
+                        prompt_hold_start = runtime->updates();
+                        controller.buttons = confirm_button;
+                        stage = 3;
+                    }
+                } else if (hold_prompt_present && !refused_prompt_queue) {
+                    require(!host.queue_present(frame.rgba,frame.screen_offsets) &&
+                            host.presentation_pending() && host.error() == g::Error::none,
+                            "occupied Host must refuse the new surface and retain its pending presentation");
+                    refused_prompt_queue = true;
                 }
                 ++canonical_frames;
             }
         }
-        if (host.presentation_pending()) {
+        if (hold_prompt_present) {
+            require(runtime->updates()-prompt_hold_start < 90,
+                    "prompt press/release or occupied Host refusal failed to complete");
+            if (refused_prompt_queue && stage == 4 && prompt_releases != 0) {
+                require(prompt_presses == 1 && prompt_releases == 1,
+                        "lost or duplicate A edge while a prior presentation was pending");
+                hold_prompt_present = false;
+            }
+        }
+        if (host.presentation_pending() && !hold_prompt_present) {
             const auto shown = host.try_present();
             require(shown != g::Present::failed,host.message());
             if (shown == g::Present::completed) {
                 ++presentations;
+                resumed_prompt_present |= refused_prompt_queue;
                 // This tag belongs to the retained copied presentation, not
                 // whatever native UI state has advanced to during a decline.
                 if (!logo_capture && queued_logo_ready) {
@@ -933,6 +960,11 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
                 const auto publication = input.update();
                 require(publication.error == in::Error::none && publication.accepted &&
                         publication.acknowledged == publication.accepted,"contUpdate did not receive a real publication acknowledgement");
+                if (hold_prompt_present) {
+                    const auto port = input.snapshot().primary();
+                    prompt_presses += (port.pressed & confirm_button) != 0;
+                    prompt_releases += (port.released & confirm_button) != 0;
+                }
                 const auto step = runtime->tick(static_cast<std::uint32_t>(h::RetraceClock::guest_ticks(ns)));
                 require(step != s::Step::failed,runtime->message());
                 const auto view = runtime->view();
@@ -1056,7 +1088,9 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
                         if (!full_title && title->active() && title->source_time() >= 100) { controller.buttons = 0x1000; stage = 1; }
                         else if (full_title && state == 2 && !title->active()) { stage = 2; stable_since = runtime->updates(); }
                     } else if (stage == 1 && state == 2 && !title->active()) { controller.buttons = 0; stage = 2; stable_since = runtime->updates(); }
-                    else if (stage == 2 && runtime->updates()-stable_since >= 30) { controller.buttons = 0x8000; stage = 3; }
+                    else if (stage == 2 && scenario != Scenario::roundtrip && runtime->updates()-stable_since >= 30) {
+                        controller.buttons = confirm_button; stage = 3;
+                    }
                     else if (stage == 3 && state == 3) { controller.buttons = 0; stage = 4; stable_since = runtime->updates(); }
                     else if (stage == 4 && runtime->updates()-stable_since >= 30) { controller.buttons = 0x4000; stage = 5; }
                     else if (stage == 5 && state == 2) { controller.buttons = 0; stage = 6; stable_since = runtime->updates(); }
@@ -1113,6 +1147,9 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
             saw_main_music && greatest_busy_audio_progress != 0,
             "real startup, visible logo/title/menu or independent audio-during-GPU behavior was not exercised");
     if (full_title) require(saw_aux_music,"natural title did not actually start the auxiliary music context");
+    if (scenario == Scenario::roundtrip)
+        require(refused_prompt_queue && resumed_prompt_present && prompt_presses == 1 && prompt_releases == 1,
+                "actual Host queue refusal, single A edge and resumed presentation were not observed");
     if (scenario == Scenario::reset_live_offsets)
         require(calibration_exercised,"actual calibration preview/B-cancel/Start reset source path was not exercised");
     require(graphics.quiescent(),graphics.message());

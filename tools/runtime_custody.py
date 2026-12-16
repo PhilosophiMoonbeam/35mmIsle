@@ -9,6 +9,7 @@ claim for nonexecuting data, anonymous COW contents, or JIT code. The manifest
 is private input; no runtime host search result is an admission authority.
 """
 import argparse
+from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass
 import fcntl
@@ -19,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import select
 import selectors
 import signal
 import socket
@@ -257,6 +259,31 @@ def complete_image(image, bias, mappings):
     return True
 
 
+@contextmanager
+def _origin_channel(fd):
+    if fd is None:
+        yield None
+        return
+    try:
+        os.set_inheritable(fd, False)
+        channel = socket.socket(fileno=fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    with channel:
+        require(channel.family == socket.AF_UNIX
+                and channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_SEQPACKET,
+                'origin channel must be AF_UNIX SOCK_SEQPACKET')
+        channel.getpeername()
+        yield channel
+
+
+def _origin_readable(channel):
+    poll = select.poll()
+    poll.register(channel, select.POLLIN)
+    return bool(poll.poll(0))
+
+
 class Supervisor:
     """Retain sealed images until a dedicated owner's entire tree is retired.
 
@@ -277,6 +304,9 @@ class Supervisor:
         self.owned_fds = set()
         self.config_fd = None
         self.parent_socket = self.child_socket = None
+        self._origin: socket.socket | None = None
+        self._origin_poll = None
+        self._origin_other_task = False
         self.pid = None
         self.reaped = False
         self.wait_status = None
@@ -524,8 +554,8 @@ class Supervisor:
         proc = '/proc/' + str(live_tid)
         require(identity(os.stat(proc + '/exe')) == self.loader.key,
                 'actual /proc/live_tid/exe is not the sealed loader inode')
-        text = Path(proc + '/maps').read_text(encoding='utf-8')
-        mappings = parse_maps(text)
+        maps = Path(proc + '/maps').read_bytes()
+        mappings = parse_maps(maps.decode('utf-8'))
         known = {image.key: image for image in self.images}
         present = set()
         biases = {image.index: set() for image in self.images}
@@ -580,7 +610,7 @@ class Supervisor:
         if opened is not None:
             image_index, bias = opened
             require(bias in complete[image_index], 'OPEN load bias lacks complete actual PT_LOAD witness')
-        return {'maps_sha256': hashlib.sha256(text.encode()).hexdigest(),
+        return {'maps_sha256': hashlib.sha256(maps).hexdigest(),
                 'metadata_live_tid': live_tid,
                 'mapped_image_indices': sorted(present),
                 'mapped_segments': witnessed_mappings,
@@ -590,12 +620,83 @@ class Supervisor:
                 'loader_exe_identity': list(self.loader.key), 'config_readonly_witness': True,
                 'application_witness': bool(complete[self.application.index])}
 
+    def _require_live_origin(self):
+        if self._origin_poll is not None and self._origin_poll.poll(0):
+            raise CustodyError('origin channel withdrew or sent unexpected data')
+
+    def _withdraw_origin(self):
+        if self._origin is not None:
+            self._origin.close()
+
     def syscall_event(self, record):
+        if self._origin is not None:
+            if record.get('kind') == 'rejected':
+                self._withdraw_origin()
+            elif not self.preinit and record.get('kind') == 'created':
+                self._origin_other_task = True
         packet = (json.dumps(record, ensure_ascii=True, sort_keys=True) + '\n').encode()
         self.syscall_journal.write(packet)
         self.syscall_journal.flush()
         os.fsync(self.syscall_journal.fileno())
         self.syscall_journal_hash.update(packet)
+
+    def _publish_origin(self, record):
+        from replay_stop_origin import (ACK_MAGIC as ORIGIN_ACK_MAGIC, ORIGIN, ORIGIN_ACK,
+                                        ORIGIN_MAGIC, ORIGIN_VERSION)
+        from replay_stop_seat import ProcessIdentity, SeatError
+
+        checkpoint = record['checkpoint']
+        pid, channel = self.pid, self._origin
+        if pid is None or channel is None or record['tid'] != pid or checkpoint['metadata_live_tid'] != pid:
+            raise CustodyError('origin PREINIT must come from the native root task')
+        opened = self.objects.get(record['cookie'])
+        if opened is None or opened[:2] != (self.application.index, 0):
+            raise CustodyError('origin PREINIT cookie must select the live base application OPEN')
+        bias = opened[2]
+        require(bias in checkpoint['complete_load_biases'][str(self.application.index)],
+                'origin PREINIT application OPEN bias lacks complete mapping witness')
+
+        def root_alone():
+            require(not self._origin_other_task
+                    and not (self.owner.observed_children - {pid})
+                    and os.listdir(f'/proc/{pid}/task') == [str(pid)],
+                    'origin PREINIT requires only the native root task')
+
+        # glibc calls la_preinit after constructors, so this gates entry to
+        # main, not execution of constructors.
+        try:
+            root_alone()
+            target = ProcessIdentity.capture(pid)
+            require((os.major(target.exe_dev), os.minor(target.exe_dev), target.exe_ino) == self.loader.key,
+                    'origin PREINIT root is not the sealed loader')
+            require(not _origin_readable(channel), 'unexpected origin message before publication')
+            serial = record['serial']
+            packet = ORIGIN.pack(ORIGIN_MAGIC, ORIGIN_VERSION, serial, pid, target.start_time,
+                                 self.loader.fd, self.application.fd, self.auditor.fd, bias,
+                                 bytes.fromhex(self.receipt['manifest_sha256']),
+                                 bytes.fromhex(checkpoint['maps_sha256']))
+            expires = min(self._run_deadline, time.monotonic() + 5)
+
+            def bound_wait():
+                remaining = expires - time.monotonic()
+                require(remaining > 0, 'origin handoff deadline exceeded')
+                channel.settimeout(remaining)
+
+            bound_wait()
+            require(channel.send(packet) == len(packet), 'incomplete origin packet')
+            bound_wait()
+            ack, ancillary, flags, _ = channel.recvmsg(ORIGIN_ACK.size, 0)
+            require(not ancillary and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+                    and ack == ORIGIN_ACK.pack(ORIGIN_ACK_MAGIC, serial),
+                    'invalid origin acknowledgement')
+            target.check()
+            root_alone()
+            require(not _origin_readable(channel), 'origin channel withdrew or sent a duplicate acknowledgement')
+            require(time.monotonic() < expires, 'origin handoff deadline exceeded')
+            self._origin_poll = select.poll()
+            self._origin_poll.register(channel, select.POLLIN | select.POLLRDHUP)
+        except (OSError, SeatError) as error:
+            raise CustodyError('origin handoff failed: ' + str(error)) from error
 
     def event(self, packet):
         require(len(packet) >= EVENT.size, 'short control event')
@@ -655,14 +756,18 @@ class Supervisor:
         if kind == 1:
             self.syscall_journal_path = Path(str(self.record_path) + '.syscalls.jsonl')
             self.syscall_journal = self.syscall_journal_path.open('wb')
-            self.syscalls = SyscallAdmission(self.pid, [image.key for image in self.images],
-                                            emit=self.syscall_event, owner=self.owner)
+            self.syscalls = SyscallAdmission(
+                self.pid, [image.key for image in self.images], emit=self.syscall_event,
+                owner=self.owner, before_resume=self._require_live_origin if self._origin is not None else None)
             self.syscalls.attach()
+        elif kind == 5 and self._origin is not None:
+            self._publish_origin(record)
         record['accepted'] = True
         self.journal.write((json.dumps(record, ensure_ascii=True, sort_keys=True) + '\n').encode())
         self.journal.flush()
         os.fsync(self.journal.fileno())
         # Publish the durable checkpoint before allowing the loader to proceed.
+        self._require_live_origin()
         self.parent_socket.sendall(ACK.pack(ACK_MAGIC, VERSION, serial, 1))
         self.serial = serial
         self.counts[KINDS[kind]] += 1
@@ -673,6 +778,8 @@ class Supervisor:
             self.objects[cookie] = (index, namespace, bias)
         elif kind == 5:
             self.preinit = True
+            if self._origin is not None:
+                self.receipt['origin_handoff'] = True
         elif kind == 6:
             del self.objects[cookie]
 
@@ -693,6 +800,8 @@ class Supervisor:
         pid = os.fork()
         if pid == 0:
             try:
+                if self._origin is not None:
+                    self._origin.close()
                 self.owner.restore_child_signals()
                 os.setsid()
                 os.chdir(self.cwd)
@@ -779,7 +888,11 @@ class Supervisor:
         rejected_event = False
         pipes = {}
         syscall_registered = False
-        deadline = time.monotonic() + self.timeout
+        deadline = self._run_deadline = time.monotonic() + self.timeout
+        origin = self._origin
+        origin_registered = False
+        if origin is not None:
+            self.receipt['origin_handoff'] = False
         try:
             if not self.prepared:
                 self.prepare()
@@ -792,7 +905,12 @@ class Supervisor:
                                           'hash': hashlib.sha256(), 'preview': bytearray(), 'fully_drained': False}
             selector.register(self.parent_socket, selectors.EVENT_READ, 'control')
             while True:
+                self._require_live_origin()
                 self.reap()
+                if origin is not None and origin_registered and self.owner.complete:
+                    selector.unregister(origin)
+                    origin_registered = False
+                    self._origin_poll = None
                 if self.syscalls is not None and self.syscalls.attached:
                     if self.syscalls.complete and syscall_registered:
                         selector.unregister(self.syscalls.wakeup_fd)
@@ -806,7 +924,11 @@ class Supervisor:
                     require(now - channel_eof < 0.25, 'source control channel closed while target remained alive')
                 if self.reaped and not selector.get_map():
                     break
-                for key, _ in selector.select(min(0.05, max(0, deadline - now))):
+                ready = selector.select(min(0.05, max(0, deadline - now)))
+                # Refuse withdrawal before servicing any ready trace or loader
+                # event. A controller must keep the channel until natural wait.
+                self._require_live_origin()
+                for key, _ in ready:
                     if key.data == 'control':
                         packet, ancillary, flags, address = self.parent_socket.recvmsg(EVENT.size + 4096, 0)
                         require(not ancillary and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC),
@@ -819,6 +941,7 @@ class Supervisor:
                             try:
                                 self.event(packet)
                             except (CustodyError, SyscallCustodyError, OSError) as error:
+                                self._withdraw_origin()
                                 rejected_event = True
                                 self.journal.write((json.dumps({
                                     'accepted': False, 'failure': str(error),
@@ -832,6 +955,9 @@ class Supervisor:
                                     except OSError:
                                         pass
                                 raise error
+                            if self._origin is not None and self.preinit and not origin_registered and not self.reaped:
+                                selector.register(self._origin, selectors.EVENT_READ, 'origin')
+                                origin_registered = True
                     elif key.data == 'syscalls':
                         self.syscalls.drain_notifications()
                         self.reap()
@@ -858,10 +984,11 @@ class Supervisor:
             require(os.WIFEXITED(self.wait_status), 'target terminated by signal')
             require(os.WEXITSTATUS(self.wait_status) != 126, 'native fail-closed exit 126')
         except (Exception, KeyboardInterrupt) as error:
+            self._withdraw_origin()
             failure = type(error).__name__ + ': ' + str(error)
         finally:
             selector.close()
-            self.stop(grace=0.25 if rejected_event else 0)
+            self.stop(grace=0.25 if rejected_event and origin is None else 0)
             failure = failure or self.retirement_failure
             if self.owner.rejections:
                 failure = failure or 'Unregistered or rejected owned task: ' + self.owner.rejections[0]['reason']
@@ -986,16 +1113,19 @@ def main(argv=None):
     command.add_argument('--record', required=True)
     command.add_argument('--timeout', required=True, type=float)
     command.add_argument('--audit-module', help='must match the manifest auditor; never an unpinned override')
+    command.add_argument('--origin-fd', type=int, help='inherited private origin handoff socket')
     command.add_argument('arguments', nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
     arguments = options.arguments
     if arguments[:1] == ['--']:
         arguments = arguments[1:]
     try:
-        declare_isolated_owner()
-        with Supervisor(options.manifest, options.record, options.timeout,
-                        arguments, options.audit_module) as supervisor:
-            receipt = supervisor.run()
+        with _origin_channel(options.origin_fd) as origin:
+            declare_isolated_owner()
+            with Supervisor(options.manifest, options.record, options.timeout,
+                            arguments, options.audit_module) as supervisor:
+                supervisor._origin = origin
+                receipt = supervisor.run()
     except (CustodyError, OwnershipError, OSError, ValueError) as error:
         print('runtime custody: ' + str(error), file=sys.stderr)
         return 126

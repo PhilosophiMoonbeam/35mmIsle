@@ -25,8 +25,10 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import replay_stop_origin as origin
 import runtime_custody as custody
 import runtime_custody_syscalls as syscall_custody
+from replay_stop_seat import ProcessIdentity, SeatError
 from runtime_elf import elf_identity
 
 AUDIT_MODULE = None
@@ -99,12 +101,16 @@ int main(int argc, char **argv) {
         puts("native-data-ebadf-handled");
         return 0;
     }
-    if (!strcmp(argv[1], "live-output")) {
+    if (!strcmp(argv[1], "live-output") || !strcmp(argv[1], "same-loader-exec")) {
         if (argc < 3 || write(1, "stage-one\n", 10) != 10) return 30;
         int fd = open(argv[2], O_RDONLY);
         char release;
         if (fd < 0 || read(fd, &release, 1) != 1) return 31;
         close(fd);
+        if (!strcmp(argv[1], "same-loader-exec")) {
+            execl("/proc/self/exe", "same-sealed-loader", "--help", (char *)NULL);
+            return write(1, "exec-returned\n", 14) == 14 ? 33 : 34;
+        }
         return write(1, "stage-two\n", 10) == 10 ? 0 : 32;
     }
     if (!strcmp(argv[1], "escaped-clone3") || !strcmp(argv[1], "escaped-clone") ||
@@ -761,10 +767,7 @@ class NativeCustodyTests(unittest.TestCase):
                 self.assertTrue(receipt['syscall_custody']['complete'])
                 self.assertNotIn('native-abi-attempt-returned', receipt['streams']['stdout']['preview_utf8'])
 
-    def test_public_output_is_observable_before_native_producer_can_continue(self):
-        self.manifest()
-        release = self.root / 'release.fifo'
-        os.mkfifo(release, 0o600)
+    def watch_custody_output(self):
         native = ctypes.CDLL(None, use_errno=True)
         native.inotify_init1.argtypes = [ctypes.c_int]
         native.inotify_init1.restype = ctypes.c_int
@@ -775,27 +778,34 @@ class NativeCustodyTests(unittest.TestCase):
         self.addCleanup(os.close, notification)
         self.assertGreaterEqual(native.inotify_add_watch(
             notification, os.fsencode(self.root), 0x2 | 0x8 | 0x80 | 0x100), 0)
+        return notification
+
+    def wait_for_custody_output(self, notification):
+        path = Path(str(self.record) + '.stdout')
+        deadline = time.monotonic() + 5
+        while True:
+            if path.exists() and (first := path.read_bytes()):
+                return first
+            if not select.select([notification], [], [], max(0, deadline - time.monotonic()))[0]:
+                return b''
+            while True:
+                try:
+                    os.read(notification, 65536)
+                except BlockingIOError:
+                    break
+
+    def test_public_output_is_observable_before_native_producer_can_continue(self):
+        self.manifest()
+        release = self.root / 'release.fifo'
+        os.mkfifo(release, 0o600)
+        notification = self.watch_custody_output()
         command = [sys.executable, '-B', str(Path(custody.__file__).absolute()), 'launch',
                    '--manifest', str(self.manifest_path), '--record', str(self.record),
                    '--timeout', '10', '--audit-module', AUDIT_MODULE, '--',
                    str(self.application), 'live-output', str(release)]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        first = b''
-        deadline = time.monotonic() + 5
         try:
-            while time.monotonic() < deadline:
-                if not select.select([notification], [], [], max(0, deadline - time.monotonic()))[0]:
-                    break
-                while True:
-                    try:
-                        os.read(notification, 65536)
-                    except BlockingIOError:
-                        break
-                path = Path(str(self.record) + '.stdout')
-                if path.exists():
-                    first = path.read_bytes()
-                    if first:
-                        break
+            first = self.wait_for_custody_output(notification)
         finally:
             # Release the real producer even when the live-output assertion
             # fails, so its isolated owner can retire normally.
@@ -809,6 +819,210 @@ class NativeCustodyTests(unittest.TestCase):
         self.assertEqual(first, b'stage-one\n')
         self.assertEqual(Path(str(self.record) + '.stdout').read_bytes(), b'stage-one\nstage-two\n')
         self.assert_admitted(json.loads(self.record.read_text()))
+
+    @contextmanager
+    def origin_launch(self, mode='live-output'):
+        release = self.record.with_suffix('.fifo')
+        os.mkfifo(release, 0o600)
+        channel, worker_channel = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with channel, worker_channel:
+            fd = worker_channel.fileno()
+            command = [sys.executable, '-B', str(Path(custody.__file__).absolute()), 'launch',
+                       '--manifest', str(self.manifest_path), '--record', str(self.record),
+                       '--timeout', '10', '--audit-module', AUDIT_MODULE, '--origin-fd', str(fd),
+                       '--', str(self.application), mode, str(release)]
+            worker = subprocess.Popen(command, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            worker_channel.close()
+            try:
+                yield channel, worker, release
+            finally:
+                channel.close()
+                if worker.returncode is None:
+                    # Withdrawing the capability rejects/retires the target.
+                    # Do not kill its sole ptrace and sealed-FD owner.
+                    worker.communicate(timeout=15)
+
+    def peek_origin(self, channel):
+        self.assertTrue(select.select([channel], [], [], 5)[0], 'no live PREINIT origin packet')
+        packet, _, flags, _ = channel.recvmsg(origin.ORIGIN.size, 0, socket.MSG_PEEK)
+        self.assertEqual(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC), 0)
+        self.assertEqual(len(packet), origin.ORIGIN.size, 'missing or incomplete PREINIT origin')
+        fields = origin.ORIGIN.unpack(packet)
+        self.assertEqual(fields[:2], (b'ISLORIG1', 1))
+        return fields[2:]
+
+    def origin_receipt(self, worker, exit_code):
+        _, stderr = worker.communicate(timeout=15)
+        self.assertEqual(worker.returncode, exit_code, stderr.decode(errors='replace'))
+        receipt = json.loads(self.record.read_text())
+        self.assertEqual(receipt['supervisor_pid'], worker.pid)
+        self.assertEqual(receipt['ownership']['owner_pid'], worker.pid)
+        return receipt
+
+    def assert_origin_rejected(self, worker, target_pid, output=b'', *, failure='origin'):
+        receipt = self.origin_receipt(worker, 126)
+        self.assertEqual(receipt['status'], 'rejected')
+        self.assertFalse(receipt['admitted'])
+        self.assertIn(failure, receipt['failure'].lower())
+        self.assertEqual(receipt['pid'], target_pid)
+        self.assertTrue(receipt['target_reaped'])
+        self.assertTrue(receipt['retained_through_reaping'])
+        self.assertTrue(receipt['retained_fds_closed'])
+        self.assertTrue(receipt['owned_tree_retired'])
+        self.assertFalse(receipt['retirement_incomplete'])
+        self.assertTrue(receipt['ownership']['wait_echild'])
+        self.assertTrue(receipt['ownership']['root_status_accounted'])
+        self.assertEqual(receipt['ownership']['remaining_trace_tids'], [])
+        self.assertEqual(receipt['ownership']['pending_wait_statuses'], [])
+        self.assertEqual(Path(str(self.record) + '.stdout').read_bytes(), output)
+        if not output:
+            self.assertEqual(receipt['streams']['stderr']['preview_utf8'], '')
+        return receipt
+
+    def test_origin_handoff_binds_sealed_live_target_before_main_then_exits_naturally(self):
+        manifest = self.manifest()
+        manifest_sha = hashlib.sha256(self.manifest_path.read_bytes()).hexdigest()
+        grant = origin.prepare_grant(self.manifest_path, manifest_sha)
+        notification = self.watch_custody_output()
+        with self.origin_launch() as (channel, worker, release):
+            (serial, pid, start_time, loader_fd, application_fd, auditor_fd,
+             bias, wire_manifest_sha, wire_maps_sha) = self.peek_origin(channel)
+            worker_identity = ProcessIdentity.capture(worker.pid)
+            target = ProcessIdentity.capture(pid)
+            self.assertNotEqual(target.pid, worker.pid)
+            self.assertEqual(start_time, target.start_time)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(target.pid, os.WNOHANG)  # Only the isolated worker owns this wait.
+            self.assertEqual(Path(str(self.record) + '.stdout').read_bytes(), b'')
+            self.assertEqual(wire_manifest_sha.hex(), manifest_sha)
+
+            sealed = {}
+            for role, fd in (('loader', loader_fd), ('application', application_fd), ('auditor', auditor_fd)):
+                original_path = next(entry['path'] for entry in manifest['images'] if entry['role'] == role)
+                original = os.stat(original_path)
+                with Path(f'/proc/{worker.pid}/fd/{fd}').open('rb') as image:
+                    info = os.fstat(image.fileno())
+                    self.assertEqual(fcntl.fcntl(image.fileno(), fcntl.F_GET_SEALS), custody.SEALS)
+                self.assertNotEqual((info.st_dev, info.st_ino), (original.st_dev, original.st_ino))
+                sealed[role] = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+            self.assertEqual((os.major(target.exe_dev), os.minor(target.exe_dev), target.exe_ino), sealed['loader'])
+            self.assertNotEqual(sealed['loader'], sealed['application'])
+            maps = Path(f'/proc/{target.pid}/maps').read_bytes()
+            self.assertEqual(hashlib.sha256(maps).digest(), wire_maps_sha)
+            executable = {row.key for row in custody.parse_maps(maps.decode()) if 'x' in row.permissions}
+            self.assertIn(sealed['application'], executable)
+            original = self.application.stat()
+            self.assertNotIn((os.major(original.st_dev), os.minor(original.st_dev), original.st_ino), executable)
+
+            bound = origin.accept_origin(channel, worker_identity, grant, time.monotonic() + 5)
+            self.assertEqual(bound.target, target)
+            self.assertEqual(self.wait_for_custody_output(notification), b'stage-one\n')
+            bound.check()
+            with os.fdopen(os.open(release, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as writer:
+                writer.write(b'1')
+                receipt = self.origin_receipt(worker, 0)
+
+        self.assert_admitted(receipt)
+        self.assertTrue(receipt['origin_handoff'])
+        self.assertEqual(receipt['pid'], target.pid)
+        self.assertEqual(receipt['ownership']['root_wait_status'], 0)
+        self.assertEqual(receipt['manifest_sha256'], manifest_sha)
+        for image in receipt['images']:
+            role = image['role']
+            if role in sealed:
+                self.assertEqual((image['device_major'], image['device_minor'], image['inode']), sealed[role])
+        preinit = next(event for event in self.events() if event.get('kind') == 'preinit')
+        self.assertEqual((preinit['serial'], preinit['pid']), (serial, target.pid))
+        self.assertEqual(preinit['checkpoint']['maps_sha256'], wire_maps_sha.hex())
+        application = next(image for image in receipt['images'] if image['role'] == 'application')
+        self.assertIn(bias, preinit['checkpoint']['complete_load_biases'][str(application['index'])])
+        self.assertEqual(Path(str(self.record) + '.stdout').read_bytes(), b'stage-one\nstage-two\n')
+        with self.assertRaises(SeatError):
+            target.check()
+
+    def test_origin_preinit_bad_ack_or_eof_never_reaches_main(self):
+        self.manifest()
+        for reply in ('truncated', 'wrong-serial', 'eof'):
+            with self.subTest(reply=reply):
+                self.record = self.root / f'{reply}.json'
+                with self.origin_launch() as (channel, worker, _):
+                    serial, pid, *_ = self.peek_origin(channel)
+                    if reply == 'eof':
+                        channel.shutdown(socket.SHUT_WR)
+                    else:
+                        ack_serial = serial if reply == 'truncated' else serial + 1
+                        ack = origin.ORIGIN_ACK.pack(b'ISLOACK1', ack_serial)
+                        channel.sendall(ack[:-1] if reply == 'truncated' else ack)
+                    receipt = self.assert_origin_rejected(worker, pid)
+                    self.assertFalse(receipt['origin_handoff'])
+                    self.assertFalse(receipt['preinit'])
+
+    def test_origin_wrong_manifest_grant_never_reaches_main(self):
+        self.manifest()
+        original = self.manifest_path.read_bytes()
+        expected_sha = hashlib.sha256(original).hexdigest()
+        grant = origin.prepare_grant(self.manifest_path, expected_sha)
+        # Both byte sequences are valid manifests for the same images. The
+        # controller authorizes only the exact bytes it read before launch.
+        changed = original + b'\n'
+        self.manifest_path.write_bytes(changed)
+        actual_sha = hashlib.sha256(changed).hexdigest()
+        with self.origin_launch() as (channel, worker, _):
+            _, pid, *_witness, wire_sha, _ = self.peek_origin(channel)
+            self.assertEqual(wire_sha.hex(), actual_sha)
+            with self.assertRaises(SeatError):
+                origin.accept_origin(channel, ProcessIdentity.capture(worker.pid), grant, time.monotonic() + 5)
+            channel.close()
+            receipt = self.assert_origin_rejected(worker, pid)
+        self.assertEqual(receipt['manifest_sha256'], actual_sha)
+
+    def test_origin_custody_refuses_exec_of_the_same_sealed_loader(self):
+        self.manifest()
+        expected = hashlib.sha256(self.manifest_path.read_bytes()).hexdigest()
+        grant = origin.prepare_grant(self.manifest_path, expected)
+        notification = self.watch_custody_output()
+        with self.origin_launch('same-loader-exec') as (channel, worker, release):
+            bound = origin.accept_origin(channel, ProcessIdentity.capture(worker.pid), grant, time.monotonic() + 5)
+            self.assertEqual(self.wait_for_custody_output(notification), b'stage-one\n')
+            bound.check()
+            with os.fdopen(os.open(release, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as writer:
+                writer.write(b'1')
+                receipt = self.assert_origin_rejected(worker, bound.target.pid, b'stage-one\n',
+                                                      failure='unadmitted executable-image syscall')
+            self.assertTrue(receipt['origin_handoff'])
+            self.assertTrue(receipt['preinit'])
+            self.assertTrue(receipt['syscall_custody']['complete'])
+            with self.assertRaises(SeatError):
+                bound.check()
+
+    def test_origin_loss_after_main_rejects_live_check_and_retires_blocked_target(self):
+        self.manifest()
+        manifest_sha = hashlib.sha256(self.manifest_path.read_bytes()).hexdigest()
+        grant = origin.prepare_grant(self.manifest_path, manifest_sha)
+        notification = self.watch_custody_output()
+        with self.origin_launch() as (channel, worker, release):
+            bound = origin.accept_origin(channel, ProcessIdentity.capture(worker.pid), grant, time.monotonic() + 5)
+            self.assertEqual(self.wait_for_custody_output(notification), b'stage-one\n')
+            bound.check()
+            # Queue the main-stage release alongside withdrawal while the
+            # owner is stopped. The owner must not resume the target to emit
+            # stage two, and the controller must refuse while it is still live.
+            with os.fdopen(os.open(release, os.O_RDWR | os.O_NONBLOCK), 'wb', buffering=0) as writer:
+                worker.send_signal(signal.SIGSTOP)
+                try:
+                    _, status = os.waitpid(worker.pid, os.WUNTRACED)
+                    self.assertTrue(os.WIFSTOPPED(status))
+                    channel.shutdown(socket.SHUT_RDWR)
+                    writer.write(b'1')
+                    with self.assertRaises(SeatError):
+                        bound.check()
+                    bound.target.check()
+                finally:
+                    worker.send_signal(signal.SIGCONT)
+                receipt = self.assert_origin_rejected(worker, bound.target.pid, b'stage-one\n')
+        self.assertTrue(receipt['preinit'])
+        with self.assertRaises(SeatError):
+            bound.target.check()
 
     def test_source_control_channel_failure_is_fail_closed(self):
         self.manifest([self.late])

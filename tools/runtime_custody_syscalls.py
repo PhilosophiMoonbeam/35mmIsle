@@ -148,11 +148,12 @@ class SyscallAdmission:
     must not independently reap the root. Retained image descriptors remain
     owned by the calling supervisor.
     """
-    def __init__(self, pid, executable_identities, emit=None, stop_timeout=15.0, *, owner):
+    def __init__(self, pid, executable_identities, emit=None, stop_timeout=15.0, *, owner, before_resume=None):
         self.pid = int(pid)
         self.owner = owner
         self.identities = frozenset(tuple(value) for value in executable_identities)
         self.emit = emit
+        self.before_resume = before_resume
         self.stop_timeout = float(stop_timeout)
         self.threads = {}
         self.root_status = None
@@ -212,6 +213,8 @@ class SyscallAdmission:
         self._dispatch(self.threads[self.pid])
 
     def _resume(self, thread, delivered_signal=0):
+        if self.before_resume is not None:
+            self.before_resume()
         _call(_SYSCALL, thread.tid, 0, delivered_signal)
         thread.stopped = False
         thread.packet = None

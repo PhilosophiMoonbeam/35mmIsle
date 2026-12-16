@@ -219,10 +219,10 @@ def author_main(mode, address, nonce, binding):
 
 
 @contextmanager
-def author_peer(work, mode, nonce, env):
+def author_peer(work, mode, nonce, env, binding_digest=BINDING):
     address = work / "author.sock"
     child = subprocess.Popen(
-        [sys.executable, "-B", SCRIPT, "--author", mode, address, nonce.hex(), BINDING.hex()],
+        [sys.executable, "-B", SCRIPT, "--author", mode, address, nonce.hex(), binding_digest.hex()],
         env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     assert child.stdin is not None and child.stdout is not None

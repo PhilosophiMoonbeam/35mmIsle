@@ -284,11 +284,14 @@ private:
             builder_.SetInsertPoint(execute);
             store(offsetof(CPUState, block_budget), builder_.CreateSub(budget, word(1)));
         }
-        // Capture both pending operands before executing the delay instruction:
-        // JALR rs==rd and branches in delay slots must not overwrite them.
-        auto* old_pending = builder_.CreateLoad(builder_.getInt1Ty(), pending_);
-        auto* old_target = builder_.CreateLoad(builder_.getInt32Ty(), target_);
-        auto* old_external = builder_.CreateLoad(builder_.getInt1Ty(), external_);
+        // A local transfer reaches its target only after a non-branch delay
+        // instruction has cleared pending_. A pending branch can therefore
+        // arrive only at host entry or by falling through from a branch.
+        // Capture its operands before the delay instruction overwrites them.
+        const bool may_have_delay = i == 0 || is_branch(code_[i - 1]);
+        auto* old_pending = may_have_delay ? builder_.CreateLoad(builder_.getInt1Ty(), pending_) : nullptr;
+        auto* old_target = may_have_delay ? builder_.CreateLoad(builder_.getInt32Ty(), target_) : nullptr;
+        auto* old_external = may_have_delay ? builder_.CreateLoad(builder_.getInt1Ty(), external_) : nullptr;
         ir::Value* taken = builder_.getFalse();
         ir::Value* destination = word(0);
         ir::Value* exit_mode = nullptr;
@@ -412,41 +415,45 @@ private:
         builder_.CreateStore(taken, pending_);
         builder_.CreateStore(destination, target_);
         builder_.CreateStore(builder_.getInt1(indirect), external_);
-        auto* next_pc = builder_.CreateSelect(old_pending, old_target, word((pc + 4) & 0xffc));
+        auto* sequential_pc = word((pc + 4) & 0xffc);
         if (exit_mode) {
             auto* stopped = block("host_exit");
             auto* continued = block("host_continue");
             builder_.CreateCondBr(builder_.CreateICmpNE(exit_mode, word(MODE_CONTINUE)), stopped, continued);
             builder_.SetInsertPoint(stopped);
+            auto* next_pc = may_have_delay
+                ? builder_.CreateSelect(old_pending, old_target, sequential_pc) : sequential_pc;
             finish(next_pc, exit_mode);
             builder_.SetInsertPoint(continued);
         }
-        auto* resolve = block("resolve_delay");
-        auto* sequential = block("sequential");
-        builder_.CreateCondBr(old_pending, resolve, sequential);
-        builder_.SetInsertPoint(resolve);
-        // A latent entry or a second branch in a delay slot must return to the
-        // dispatcher with the new pending branch intact. Indirect transfers
-        // retain the existing external-entry budget behavior even for local PCs.
-        if (i == 0 || branch) {
-            finish(old_target, word(MODE_CONTINUE));
-        } else {
-            auto* local = block("local_transfer");
-            auto* outside = block("external_transfer");
-            builder_.CreateCondBr(old_external, outside, local);
-            builder_.SetInsertPoint(local);
-            auto* dispatch = builder_.CreateSwitch(old_target, outside);
-            for (unsigned j = 0; j < code_.size(); ++j)
-                if (entries_[j])
-                    dispatch->addCase(word((start_ + j) * 4), instructions_[j]);
-            builder_.SetInsertPoint(outside);
-            finish(old_target, word(MODE_CONTINUE));
+        if (may_have_delay) {
+            auto* resolve = block("resolve_delay");
+            auto* sequential = block("sequential");
+            builder_.CreateCondBr(old_pending, resolve, sequential);
+            builder_.SetInsertPoint(resolve);
+            // A latent entry or a second branch in a delay slot must return to the
+            // dispatcher with the new pending branch intact. Indirect transfers
+            // retain the existing external-entry budget behavior even for local PCs.
+            if (i == 0 || branch) {
+                finish(old_target, word(MODE_CONTINUE));
+            } else {
+                auto* local = block("local_transfer");
+                auto* outside = block("external_transfer");
+                builder_.CreateCondBr(old_external, outside, local);
+                builder_.SetInsertPoint(local);
+                auto* dispatch = builder_.CreateSwitch(old_target, outside);
+                for (unsigned j = 0; j < code_.size(); ++j)
+                    if (entries_[j])
+                        dispatch->addCase(word((start_ + j) * 4), instructions_[j]);
+                builder_.SetInsertPoint(outside);
+                finish(old_target, word(MODE_CONTINUE));
+            }
+            builder_.SetInsertPoint(sequential);
         }
-        builder_.SetInsertPoint(sequential);
         if (i + 1 < code_.size())
             builder_.CreateBr(instructions_[i + 1]);
         else
-            finish(word((pc + 4) & 0xffc), word(MODE_CONTINUE));
+            finish(sequential_pc, word(MODE_CONTINUE));
     }
 };
 

@@ -235,6 +235,49 @@ class ReplayStopSeatTests(unittest.TestCase):
                         os.waitpid(writer, os.WNOHANG)
                 self.assertEqual(child.request("REPEAT"), repeat)
 
+    def test_managed_initial_paint_waits_for_delayed_peer_without_arming_capture(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, xid):
+            with self.observer(seat, child, manage_window=True) as x11:
+                self.assertEqual(x11.window, xid)
+                # The peer sleeps past the 2.5s capture deadline and paints
+                # independently while readiness blocks.
+                delay_ms = 3500
+                started = time.monotonic()
+                child.input.write(f"DELAY_REPAINT {delay_ms}\n".encode("ascii"))
+                child.input.flush()
+                self.assertIsNone(x11.wait_for_initial_paint())
+                elapsed = time.monotonic() - started
+                self.assertGreaterEqual(elapsed, delay_ms / 1000)
+                self.assertLess(elapsed, 15.0)
+                self.assertEqual(child.read(), "ACK")
+                self.assertEqual(child.request("READ"), "EMPTY")
+                self.assertEqual(x11.keymap(), frozenset())
+
+                with self.assertRaisesRegex(TimeoutError, "no fresh X11 target damage before capture deadline"):
+                    x11.capture(0.15)
+
+                # REPAINT preserves the delayed peer's changed pattern, but
+                # only this new draw can authorize an ordinary capture of it.
+                x11.arm()
+                self.assertEqual(child.request("REPAINT"), "ACK")
+                self.pixels(x11.collect(), COLORS_B)
+                x11.arm()
+                self.assertEqual(child.request("CHANGE"), "ACK")
+                self.pixels(x11.collect(), COLORS_A)
+
+    def test_managed_initial_paint_timeout_cannot_rearm_observer(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, _):
+            with self.observer(seat, child, manage_window=True) as x11:
+                with self.assertRaisesRegex(
+                    TimeoutError, "no verified fresh X11 target damage before initial paint deadline"
+                ):
+                    x11.wait_for_initial_paint(0.15)
+                self.assertEqual(child.request("READ"), "EMPTY")
+                with self.assertRaisesRegex(SeatError, "initial paint may be attempted only once"):
+                    x11.wait_for_initial_paint(0.15)
+                with self.assertRaisesRegex(SeatError, "initial paint deadline"):
+                    x11.arm()
+
     def test_managed_observer_refuses_unadvertised_close(self):
         with self.seat() as (seat, _, env), self.painter(
             env, "--startup-unfocused", "--advertise-close"

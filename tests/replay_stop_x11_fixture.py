@@ -14,6 +14,7 @@ second, and `z` up restores the first. Both modes accept only READ and EOF.
 
 Send one newline-terminated ASCII command at a time (128 bytes max):
   REPAINT / CHANGE              redraw the current / switch to the other pattern
+  DELAY_REPAINT <ms>            switch after a bounded first-paint delay (1–5000 ms)
   FOCUS / BLUR                  focus the painter / transfer focus to the root
   MAP / UNMAP                   map / unmap without implicitly drawing or focusing
   OVERLAY / UNOCCLUDE           cover / uncover part of the painter with a sibling
@@ -495,6 +496,13 @@ class _Painter:
         if parts == [b"REPAINT"]:
             self.paint()
         elif parts == [b"CHANGE"]:
+            self.pattern ^= 1
+            self.paint()
+        elif len(parts) == 2 and parts[0] == b"DELAY_REPAINT":
+            delay = _decimal(parts[1], 5000)
+            if not delay:
+                raise _Failure("COMMAND")
+            time.sleep(delay / 1000)
             self.pattern ^= 1
             self.paint()
         elif parts == [b"FOCUS"]:

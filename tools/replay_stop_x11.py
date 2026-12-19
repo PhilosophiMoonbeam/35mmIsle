@@ -33,6 +33,7 @@ _EVENT_LIMIT = 4096
 # Keep the normal no-DAMAGE path inside the independent three-second
 # watchdog, including the final checked guard and the control acknowledgement.
 _CAPTURE_SECONDS = 2.5
+_INITIAL_PAINT_SECONDS = 15.0
 _TREE_LIMIT = 64
 _WM_PROTOCOL_LIMIT = 64
 _NONEMPTY = 3
@@ -227,6 +228,7 @@ class Observer:
         self._error = None
         self._repeat_before = None
         self._armed_serial = None
+        self._initial_paint_attempted = False
         self._fresh = False
         self._remaining_events = _EVENT_LIMIT
         self._owned: dict[int, None] = {}  # Acquisition order, including unconfirmed downs.
@@ -783,13 +785,65 @@ class Observer:
             raise SeatError("an X11 capture is already armed")
         with self._grab():
             self._verify()
-            arm = self._x.XNextRequest(self._dpy)
-            self._damage_lib.XDamageSubtract(self._dpy, self._damage, 0, 0)
-            self._sync()
-            self._events()  # Discard only old damage; process authority events.
+            self._arm_damage()
+
+    def _arm_damage(self) -> None:
+        arm = self._x.XNextRequest(self._dpy)
+        self._damage_lib.XDamageSubtract(self._dpy, self._damage, 0, 0)
+        self._sync()
+        self._events()  # Discard only old damage; process authority events.
+        self._fresh = False
+        self._remaining_events = _EVENT_LIMIT
+        self._armed_serial = arm
+
+    def wait_for_initial_paint(self, timeout: float = _INITIAL_PAINT_SECONDS) -> None:
+        """Once on a managed observer, await a post-arm repaint without capturing."""
+        if not self._manage_window or not self._dpy or self._closed or self._close_requested:
+            raise SeatError("initial paint requires an active managed X11 observer")
+        if self._initial_paint_attempted:
+            raise SeatError("X11 initial paint may be attempted only once")
+        if self._armed_serial is not None or self._owned:
+            raise SeatError("X11 initial paint requires an unarmed, neutral seat")
+        if not math.isfinite(timeout) or not 0 < timeout <= _INITIAL_PAINT_SECONDS:
+            raise SeatError("X11 initial paint timeout must be in (0, 15] seconds")
+
+        self._initial_paint_attempted = True
+        deadline = time.monotonic() + timeout
+        # Reserve part of the same deadline for a final audit on quiet seats.
+        passive_until = deadline - min(0.25, timeout / 4)
+        try:
+            with guarded_call(deadline=deadline), self._grab():
+                self._verify_initial_paint_seat()
+                self._arm_damage()
+                self._events()
+            while not self._fresh:
+                if not self._remaining_events:
+                    self._invalidate("X11 initial paint event budget exhausted")
+                left = passive_until - time.monotonic()
+                # The passive wait is not a synchronous Xlib operation.
+                if left <= 0 or not select.select([self._fd], [], [], left)[0]:
+                    break
+                with guarded_call(deadline=deadline):
+                    self._x.XEventsQueued(self._dpy, 1)  # QueuedAfterReading.
+                    self._events()
+
+            with guarded_call(deadline=deadline), self._grab():
+                self._verify_initial_paint_seat()
+            if not self._fresh or time.monotonic() >= deadline:
+                raise TimeoutError
+        except TimeoutError:
+            self._loss = "no verified fresh X11 target damage before initial paint deadline"
+            raise TimeoutError(self._loss) from None
+        except OSError as exc:
+            self._invalidate(f"X11 observation I/O failed: {exc}")
+        finally:
+            self._armed_serial = None
             self._fresh = False
-            self._remaining_events = _EVENT_LIMIT
-            self._armed_serial = arm
+
+    def _verify_initial_paint_seat(self) -> None:
+        self._verify()
+        if self._read_keys():
+            self._invalidate("X11 initial paint requires an unarmed, neutral seat")
 
     @staticmethod
     def _validate_timeout(timeout: float) -> None:

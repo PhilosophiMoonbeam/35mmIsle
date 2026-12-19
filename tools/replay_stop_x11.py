@@ -34,6 +34,9 @@ _EVENT_LIMIT = 4096
 # watchdog, including the final checked guard and the control acknowledgement.
 _CAPTURE_SECONDS = 2.5
 _INITIAL_PAINT_SECONDS = 15.0
+_MANAGED_WINDOW_SECONDS = 150.0
+_MANAGED_WINDOW_POLL_SECONDS = 0.05
+_MANAGED_WINDOW_PROBE_RESERVE_SECONDS = 0.025
 _TREE_LIMIT = 64
 _WM_PROTOCOL_LIMIT = 64
 _NONEMPTY = 3
@@ -200,11 +203,16 @@ def _supervised(*, cleanup=False):
 
 
 class Observer:
-    """Bind one direct, visible, focused target window to the exact live seat."""
+    """Bind one direct, visible, focused target window to the exact live seat.
+
+    With window management enabled, a monotonic deadline lets admission wait
+    for a missing viewable target window without holding the X server grab.
+    """
 
     def __init__(self, display: str, authority: Path, server: ProcessIdentity,
                  target: ProcessIdentity, audit: Callable[[dict[int, int]], None],
-                 *, target_connections: int = 1, manage_window: bool = False):
+                 *, target_connections: int = 1, manage_window: bool = False,
+                 managed_window_deadline: float | None = None):
         if re.fullmatch(r":[0-9]{1,5}(?:\.0)?", display) is None:
             raise SeatError("replay-stop requires an explicit local display on screen zero")
         if len({os.getpid(), server.pid, target.pid}) != 3:
@@ -213,8 +221,15 @@ class Observer:
             raise SeatError("X11 target connection count must be prospectively pinned to one or two")
         if type(manage_window) is not bool:
             raise SeatError("X11 window management requires an explicit boolean")
+        if managed_window_deadline is not None:
+            if not manage_window:
+                raise SeatError("X11 managed window deadline requires window management")
+            if (type(managed_window_deadline) not in (int, float)
+                    or not -math.inf < managed_window_deadline <= time.monotonic() + _MANAGED_WINDOW_SECONDS):
+                raise SeatError("X11 managed window deadline must be finite and at most 150 seconds away")
         self._target_connections = target_connections
         self._manage_window = manage_window
+        self._managed_window_deadline = managed_window_deadline
         self._close_requested = False
         self._close_advertisement: tuple[int, int, tuple[int, ...]] | None = None
         self._display = display.encode("ascii")
@@ -289,10 +304,63 @@ class Observer:
             ("XTestFakeKeyEvent", _I, _P, _U, _I, _XID),
         ))
 
-    @_supervised()
     def __enter__(self) -> Observer:
         if self._closed or self._dpy:
             raise SeatError("X11 observer is single-use")
+        deadline = self._managed_window_deadline
+        try:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise SeatError("X11 managed window deadline expired before admission")
+            # Preserve the single combined open-and-bind guard for immediate admission.
+            with guarded_call(deadline=deadline):
+                self._open()
+                with self._grab():
+                    self._clients = self._census()
+                    if self._x.XScreenCount(self._dpy) != 1:
+                        raise SeatError("X11 seat must have exactly one screen")
+                    self._root = self._x.XDefaultRootWindow(self._dpy)
+                    if not self._root:
+                        raise SeatError("missing X11 root")
+                    if deadline is None:
+                        self._read_pid_atom()
+                        window = self._managed_window() if self._manage_window else self._focused_window()
+                        if window is None:
+                            raise SeatError("X11 window management requires one viewable target root child")
+                        self._bind(window)
+                        return self
+                    if self._probe_managed_window(deadline):
+                        return self
+
+            # Leave time for the final synchronous probe under the same deadline.
+            now = time.monotonic()
+            reserve = min(_MANAGED_WINDOW_PROBE_RESERVE_SECONDS, max(0.0, deadline - now) / 4)
+            passive_until = deadline - reserve
+            while now < passive_until:
+                # No input subscriptions or server grab while waiting for the target.
+                time.sleep(min(passive_until - now, _MANAGED_WINDOW_POLL_SECONDS))
+                if deadline - time.monotonic() <= reserve / 2:
+                    break
+                with guarded_call(deadline=deadline):
+                    with self._grab():
+                        if self._census() != self._clients:
+                            raise SeatError("X11 client census changed")
+                        if self._probe_managed_window(deadline):
+                            return self
+                now = time.monotonic()
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            raise SeatError("X11 managed window deadline expired with no viewable target root child")
+        except BaseException as exc:
+            self._closed = True
+            if self._dpy:
+                try:
+                    self.__exit__(type(exc), exc, exc.__traceback__)
+                except BaseException as cleanup:
+                    exc.add_note(f"X11 cleanup failed: {cleanup}")
+            raise
+
+    def _open(self) -> None:
         self._server.check()
         self._target.check()
         self._load()
@@ -308,53 +376,59 @@ class Observer:
         if not self._dpy:
             raise SeatError("could not open the authenticated X11 seat")
         self._previous_handler = self._x.XSetErrorHandler(self._handler)
-        try:
-            self._fd = self._x.XConnectionNumber(self._dpy)
-            with socket.socket(fileno=os.dup(self._fd)) as connection:
-                if connection.family != socket.AF_UNIX:
-                    raise SeatError("X11 seat connection is not UNIX-local")
-                peer, _, _ = struct.unpack("3i", connection.getsockopt(
-                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-            if peer != self._server.pid:
-                raise SeatError("X11 socket peer is not the owned server")
-            self._server.check()
-            self._extensions()
-            with self._grab():
-                self._clients = self._census()
-                if self._x.XScreenCount(self._dpy) != 1:
-                    raise SeatError("X11 seat must have exactly one screen")
-                self._root = self._x.XDefaultRootWindow(self._dpy)
-                if not self._root:
-                    raise SeatError("missing X11 root")
-                self._pid_atom = self._x.XInternAtom(self._dpy, b"_NET_WM_PID", True)
-                self._window = self._managed_window() if self._manage_window else self._focused_window()
-                self._geometry = self._inspect_window(check_focus=not self._manage_window)
-                for colormap in set(self._geometry[4:6]):
-                    self._check_rgb_ramps(colormap)
-                self._target.check()
-                self._check_audit()
-                self._x.XSelectInput(self._dpy, self._root, _STRUCTURE | _SUBSTRUCTURE | _COLORMAP)
-                self._shape.XShapeSelectInput(self._dpy, self._root, _SHAPE_NOTIFY_MASK)
-                self._shape.XShapeSelectInput(self._dpy, self._window, _SHAPE_NOTIFY_MASK)
-                self._damage = self._damage_lib.XDamageCreate(self._dpy, self._window, _NONEMPTY)
-                if not self._damage or self._read_keys():
-                    raise SeatError("X11 seat needs a damage subscription and an empty keymap")
-                self._layout = self._keyboard_layout()
-                repeat_before = self._repeat()
-                if self._manage_window:
-                    self._bootstrap_focus()
-                # PointerRoot can emit FocusOut on the window under the pointer
-                # when we set focus; subscribe after bootstrap, before ungrabbing.
-                self._x.XSelectInput(self._dpy, self._window,
-                                     _STRUCTURE | _SUBSTRUCTURE | _FOCUS | _PROPERTY
-                                     | _VISIBILITY | _COLORMAP)
-                self._repeat_before = repeat_before
-                self._x.XAutoRepeatOff(self._dpy)
-                self._verify()
-            return self
-        except BaseException as exc:
-            self.__exit__(type(exc), exc, exc.__traceback__)
-            raise
+        self._fd = self._x.XConnectionNumber(self._dpy)
+        with socket.socket(fileno=os.dup(self._fd)) as connection:
+            if connection.family != socket.AF_UNIX:
+                raise SeatError("X11 seat connection is not UNIX-local")
+            peer, _, _ = struct.unpack("3i", connection.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if peer != self._server.pid:
+            raise SeatError("X11 socket peer is not the owned server")
+        self._server.check()
+        self._extensions()
+
+    def _probe_managed_window(self, deadline: float) -> bool:
+        self._server.check()
+        self._target.check()
+        self._check_audit()
+        window = self._managed_window()
+        if window is None:
+            self._sync()
+            return False
+        if time.monotonic() >= deadline:
+            raise SeatError("X11 managed window deadline expired before admission")
+        self._read_pid_atom()
+        self._bind(window)
+        return True
+
+    def _read_pid_atom(self) -> None:
+        self._pid_atom = self._x.XInternAtom(self._dpy, b"_NET_WM_PID", True)
+
+    def _bind(self, window: int) -> None:
+        self._window = window
+        self._geometry = self._inspect_window(check_focus=not self._manage_window)
+        for colormap in set(self._geometry[4:6]):
+            self._check_rgb_ramps(colormap)
+        self._target.check()
+        self._check_audit()
+        self._x.XSelectInput(self._dpy, self._root, _STRUCTURE | _SUBSTRUCTURE | _COLORMAP)
+        self._shape.XShapeSelectInput(self._dpy, self._root, _SHAPE_NOTIFY_MASK)
+        self._shape.XShapeSelectInput(self._dpy, self._window, _SHAPE_NOTIFY_MASK)
+        self._damage = self._damage_lib.XDamageCreate(self._dpy, self._window, _NONEMPTY)
+        if not self._damage or self._read_keys():
+            raise SeatError("X11 seat needs a damage subscription and an empty keymap")
+        self._layout = self._keyboard_layout()
+        repeat_before = self._repeat()
+        if self._manage_window:
+            self._bootstrap_focus()
+        # PointerRoot can emit FocusOut on the window under the pointer
+        # when we set focus; subscribe after bootstrap, before ungrabbing.
+        self._x.XSelectInput(self._dpy, self._window,
+                             _STRUCTURE | _SUBSTRUCTURE | _FOCUS | _PROPERTY
+                             | _VISIBILITY | _COLORMAP)
+        self._repeat_before = repeat_before
+        self._x.XAutoRepeatOff(self._dpy)
+        self._verify()
 
     @_supervised(cleanup=True)
     def __exit__(self, exc_type, exc, traceback) -> None:
@@ -399,7 +473,8 @@ class Observer:
                 self._x.XCloseDisplay(self._dpy)
             finally:
                 self._dpy = None
-                self._x.XSetErrorHandler(self._previous_handler)
+                if hasattr(self, "_previous_handler"):
+                    self._x.XSetErrorHandler(self._previous_handler)
 
     def _record_error(self, _display: int, error) -> int:
         if self._error is None:
@@ -531,15 +606,13 @@ class Observer:
             raise SeatError("focused X11 window does not belong to the admitted client range")
         return focus
 
-    def _managed_window(self) -> int:
+    def _managed_window(self) -> int | None:
         window = None
         for child in self._tree(self._root)[1]:
             if self._target_owns(child) and self._attributes(child).map_state == _VIEWABLE:
                 if window is not None:
-                    raise SeatError("X11 window management requires one viewable target root child")
+                    raise SeatError("X11 window management found more than one viewable target root child")
                 window = child
-        if window is None:
-            raise SeatError("X11 window management requires one viewable target root child")
         return window
 
     def _bootstrap_focus(self) -> None:

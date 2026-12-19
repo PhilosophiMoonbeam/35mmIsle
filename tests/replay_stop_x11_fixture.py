@@ -222,6 +222,7 @@ def _xlib():
         ("XLookupString", i, C.POINTER(_KeyEvent), C.POINTER(C.c_char), i, C.POINTER(ul), p),
         ("XRefreshKeyboardMapping", i, C.POINTER(_MappingEvent)),
         ("XGetKeyboardControl", i, _DPY, C.POINTER(_KeyboardState)),
+        ("XQueryKeymap", i, _DPY, C.POINTER(C.c_ubyte)),
         ("XkbSetDetectableAutoRepeat", i, _DPY, i, C.POINTER(i)),
         ("XKeysymToKeycode", C.c_ubyte, _DPY, ul),
         ("XGetKeyboardMapping", C.POINTER(ul), _DPY, u, i, C.POINTER(i)),
@@ -271,7 +272,8 @@ class _Connection:
 
 
 class _Painter:
-    def __init__(self, connection, pid, mode="painter", *, startup_unfocused=False, advertise_close=False):
+    def __init__(self, connection, pid, mode="painter", *,
+                 startup_unfocused=False, startup_unmapped=False, advertise_close=False):
         self.connection = connection
         self.x, self.dpy = connection.x, connection.dpy
         screen = self.x.XDefaultScreen(self.dpy)
@@ -311,10 +313,11 @@ class _Painter:
                     and self.x.XSetWMProtocols(self.dpy, self.window, C.byref(protocol), 1)):
                 raise _Failure("WM_PROTOCOLS")
         self.x.XSelectInput(self.dpy, self.window, _KEY_MASK)
-        self.x.XMapWindow(self.dpy, self.window)
-        if not startup_unfocused:
-            self._focus(self.window)
-        self.paint()
+        if not startup_unmapped:
+            self.x.XMapWindow(self.dpy, self.window)
+            if not startup_unfocused:
+                self._focus(self.window)
+            self.paint()
 
     def _private_window(self, screen, direct):
         if direct:
@@ -493,18 +496,28 @@ class _Painter:
             return self._read(include_time=parts == [b"READ_TIME"])
         if parts == [b"REPEAT"]:
             return self._repeat()
+        if parts == [b"KEYMAP"]:
+            keys = (C.c_ubyte * 32)()
+            if not self.x.XQueryKeymap(self.dpy, keys):
+                raise _Failure("KEYBOARD")
+            return "KEYMAP HELD" if any(keys) else "KEYMAP EMPTY"
+        reply = "ACK"
         if parts == [b"REPAINT"]:
             self.paint()
         elif parts == [b"CHANGE"]:
             self.pattern ^= 1
             self.paint()
-        elif len(parts) == 2 and parts[0] == b"DELAY_REPAINT":
+        elif len(parts) == 2 and parts[0] in (b"DELAY_MAP", b"DELAY_REPAINT"):
             delay = _decimal(parts[1], 5000)
-            if not delay:
-                raise _Failure("COMMAND")
             time.sleep(delay / 1000)
-            self.pattern ^= 1
-            self.paint()
+            if parts[0] == b"DELAY_MAP":
+                # Observe repeat while still unmapped, before admission can
+                # legitimately change it. Mapping does not paint or focus.
+                reply = self._repeat()
+                self.x.XMapWindow(self.dpy, self.window)
+            else:
+                self.pattern ^= 1
+                self.paint()
         elif parts == [b"FOCUS"]:
             self._focus(self.window)
         elif parts == [b"BLUR"]:
@@ -550,7 +563,7 @@ class _Painter:
         else:
             raise _Failure("COMMAND")
         self.connection.sync()
-        return "ACK"
+        return reply
 
 
 def _decimal(raw, limit):
@@ -566,9 +579,12 @@ def _arguments(args):
     if args[:1] == ["painter"]:
         options = args[1:]
         flags = set(options)
-        if len(flags) == len(options) and flags <= {"--no-pid", "--startup-unfocused", "--advertise-close"}:
+        if len(flags) == len(options) and flags <= {
+            "--no-pid", "--startup-unfocused", "--startup-unmapped", "--advertise-close"
+        }:
             pid = None if "--no-pid" in flags else os.getpid()
-            return "painter", pid, "--startup-unfocused" in flags, "--advertise-close" in flags
+            return ("painter", pid, "--startup-unfocused" in flags,
+                    "--startup-unmapped" in flags, "--advertise-close" in flags)
         if len(options) == 1:
             mode = {
                 "--semantic-choice": "semantic-choice",
@@ -578,11 +594,11 @@ def _arguments(args):
                 "--two-connections": "double",
             }.get(options[0])
             if mode is not None:
-                return mode, os.getpid(), False, False
+                return mode, os.getpid(), False, False, False
     if args == ["peer"]:
-        return "peer", None, False, False
+        return "peer", None, False, False, False
     if len(args) == 3 and args[:2] == ["peer", "--fake-pid"]:
-        return "peer", _decimal(args[2], 0x7FFFFFFF), False, False
+        return "peer", _decimal(args[2], 0x7FFFFFFF), False, False, False
     raise _Failure("ARGUMENTS")
 
 
@@ -692,11 +708,11 @@ def _serve_semantic(painter, *, zoom_shutter):
 
 def main():
     try:
-        mode, pid, startup_unfocused, advertise_close = _arguments(sys.argv[1:])
+        mode, pid, startup_unfocused, startup_unmapped, advertise_close = _arguments(sys.argv[1:])
         with closing(_Connection()) as connection:
             painter = (
                 _Painter(connection, pid, mode, startup_unfocused=startup_unfocused,
-                         advertise_close=advertise_close)
+                         startup_unmapped=startup_unmapped, advertise_close=advertise_close)
                 if mode != "peer" or pid is not None else None
             )
             extra = painter._open_peer() if mode == "double" and painter is not None else None

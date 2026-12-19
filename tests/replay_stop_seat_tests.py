@@ -80,9 +80,12 @@ class Peer:
         self.pending = rest
         return line.decode("ascii")
 
-    def request(self, message):
+    def send(self, message):
         self.input.write(message.encode("ascii") + b"\n")
         self.input.flush()
+
+    def request(self, message):
+        self.send(message)
         return self.read()
 
     @property
@@ -170,11 +173,56 @@ class ReplayStopSeatTests(unittest.TestCase):
                     self.fail("the default observer changed the painter's focus")
 
     def test_managed_observer_rejects_ambiguous_owned_windows(self):
-        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, _):
-            self.assertEqual(child.request("OVERLAY"), "ACK")
-            with self.assertRaisesRegex(SeatError, "one viewable target root child"):
-                with self.observer(seat, child, manage_window=True):
-                    self.fail("more than one target-owned visible root child was admitted")
+        for wait_for_map in (False, True):
+            with self.subTest(wait_for_map=wait_for_map), self.seat() as (seat, _, env), self.painter(
+                env, "--startup-unfocused"
+            ) as (child, _):
+                self.assertEqual(child.request("OVERLAY"), "ACK")
+                started = time.monotonic()
+                options = {"managed_window_deadline": started + 8} if wait_for_map else {}
+                detail = "more than one" if wait_for_map else "one"
+                with self.assertRaisesRegex(SeatError, f"{detail} viewable target root child"):
+                    with self.observer(seat, child, manage_window=True, **options):
+                        self.fail("more than one target-owned visible root child was admitted")
+                self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_managed_observer_waits_for_one_real_delayed_map(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unmapped") as (child, xid):
+            repeat = child.request("REPEAT")
+            delay_ms = 3500
+            started = time.monotonic()
+            child.send(f"DELAY_MAP {delay_ms}")
+            with self.observer(seat, child, manage_window=True, managed_window_deadline=started + 8) as x11:
+                self.assertGreaterEqual(time.monotonic() - started, delay_ms / 1000)
+                self.assertEqual(x11.window, xid)
+                self.assertEqual(child.read(), repeat, "repeat changed before the target mapped")
+                self.assertEqual(child.request("READ"), "EMPTY")
+                with self.assertRaisesRegex(TimeoutError, "no fresh X11 target damage before capture deadline"):
+                    x11.capture(0.15)
+                x11.arm()
+                self.assertEqual(child.request("REPAINT"), "ACK")
+                self.pixels(x11.collect(), COLORS_A)
+            self.assertEqual(child.request("REPEAT"), repeat)
+
+    def test_managed_observer_no_map_times_out_and_closes_the_connection(self):
+        with self.seat() as (seat, _, env), self.painter(
+            env, "--startup-unmapped", "--advertise-close"
+        ) as (child, _):
+            repeat = child.request("REPEAT")
+            descriptors = set(os.listdir("/proc/self/fd"))
+            deadline = time.monotonic() + 0.4
+            with self.assertRaisesRegex(SeatError, "managed window deadline expired with no viewable target root child"):
+                with self.observer(seat, child, manage_window=True, managed_window_deadline=deadline):
+                    self.fail("an unmapped target root child was admitted")
+            finished = time.monotonic()
+            self.assertGreaterEqual(finished, deadline)
+            self.assertLess(finished, deadline + 0.6)
+            self.assertEqual(set(os.listdir("/proc/self/fd")), descriptors, "failed admission leaked a descriptor")
+            self.assertEqual(child.request("REPEAT"), repeat)
+            self.assertEqual(child.request("KEYMAP"), "KEYMAP EMPTY")
+            self.assertEqual(child.request("READ"), "EMPTY")
+        self.assertTrue(seat.retired)
+        self.assertEqual(seat.wait_status, 0)
 
     def test_managed_observer_focuses_and_sends_one_close_on_clean_exit(self):
         with self.seat() as (seat, work, env), self.painter(
@@ -243,8 +291,7 @@ class ReplayStopSeatTests(unittest.TestCase):
                 # independently while readiness blocks.
                 delay_ms = 3500
                 started = time.monotonic()
-                child.input.write(f"DELAY_REPAINT {delay_ms}\n".encode("ascii"))
-                child.input.flush()
+                child.send(f"DELAY_REPAINT {delay_ms}")
                 self.assertIsNone(x11.wait_for_initial_paint())
                 elapsed = time.monotonic() - started
                 self.assertGreaterEqual(elapsed, delay_ms / 1000)

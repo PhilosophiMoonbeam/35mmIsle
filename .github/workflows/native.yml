@@ -245,7 +245,8 @@ jobs:
       - name: Configure actual static-runtime host and audio before project discovery
         run: cmake --preset windows-host-release -DISLE_LLVM_ROOT="$env:RUNNER_TEMP/llvm"
       - name: Build actual product, full LUS, audio, RSP, canonical RDP, native engine and CPU tests with MSVC
-        run: cmake --build --preset windows-host-release --parallel 2
+        # Concurrent full-host C++ projects exhausted the x64 MSVC compiler heap (C1060).
+        run: cmake --build --preset windows-host-release --parallel 1
       - name: Build all 31 native Player, Actor, Item and publication consumers without a ROM
         run: >-
           cmake --build --preset windows-host-release --target

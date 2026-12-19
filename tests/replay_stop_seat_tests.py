@@ -125,9 +125,9 @@ class ReplayStopSeatTests(unittest.TestCase):
             self.assertGreater(int(greeting[1]), 0)
             yield child, int(greeting[1])
 
-    def observer(self, seat, child, *, target_connections=1):
+    def observer(self, seat, child, **options):
         return Observer(seat.display, seat.authority, seat.identity, child.identity, seat.check_audit,
-                        target_connections=target_connections)
+                        **options)
 
     def pixels(self, image, colors):
         width, height = WINDOW
@@ -162,6 +162,83 @@ class ReplayStopSeatTests(unittest.TestCase):
                 x11.arm()
                 self.assertEqual(child.request("REPAINT"), "ACK")
                 self.assertEqual(x11.collect(), changed)
+
+    def test_managed_focus_is_opt_in(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, _):
+            with self.assertRaisesRegex(SeatError, "focused X11 window"):
+                with self.observer(seat, child):
+                    self.fail("the default observer changed the painter's focus")
+
+    def test_managed_observer_rejects_ambiguous_owned_windows(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, _):
+            self.assertEqual(child.request("OVERLAY"), "ACK")
+            with self.assertRaisesRegex(SeatError, "one viewable target root child"):
+                with self.observer(seat, child, manage_window=True):
+                    self.fail("more than one target-owned visible root child was admitted")
+
+    def test_managed_observer_focuses_and_sends_one_close_on_clean_exit(self):
+        with self.seat() as (seat, work, env), self.painter(
+            env, "--startup-unfocused", "--advertise-close"
+        ) as (child, _):
+            with self.observer(seat, child, manage_window=True) as x11:
+                code = x11.keycode(ord(" "))
+                with Operator(x11, work / "managed-actions.jsonl", {"space": ord(" ")}) as operator:
+                    operator.arm()
+                    self.assertEqual(child.request("REPAINT"), "ACK")
+                    current, image = operator.collect()
+                    self.pixels(image, COLORS_A)
+                    operator.keydown(1, current, "space")
+                    self.assertEqual(child.request("READ"), f"KEY +{code}")
+                    operator.keyup(2, "space")
+                    self.assertEqual(child.request("READ"), f"KEY -{code}")
+                self.assertEqual(x11.keymap(), frozenset())
+                x11.request_window_close()
+                self.assertEqual(child.request("READ"), "EMPTY")
+            self.assertEqual(child.request("READ"), "WM_CLOSE")
+            self.assertEqual(child.request("READ"), "EMPTY")
+
+    def test_managed_observer_refuses_unadvertised_close(self):
+        with self.seat() as (seat, _, env), self.painter(
+            env, "--startup-unfocused", "--advertise-close"
+        ) as (child, _):
+            self.assertEqual(child.request("WITHDRAW_CLOSE"), "ACK")
+            with self.observer(seat, child, manage_window=True) as x11:
+                with self.assertRaisesRegex(SeatError, "does not advertise WM_DELETE_WINDOW"):
+                    x11.request_window_close()
+            self.assertEqual(child.request("READ"), "EMPTY")
+
+    def test_managed_observer_withholds_close_after_advertisement_withdrawal(self):
+        with self.seat() as (seat, _, env), self.painter(
+            env, "--startup-unfocused", "--advertise-close"
+        ) as (child, _):
+            with self.assertRaisesRegex(SeatError, "does not advertise WM_DELETE_WINDOW"):
+                with self.observer(seat, child, manage_window=True) as x11:
+                    x11.request_window_close()
+                    self.assertEqual(child.request("WITHDRAW_CLOSE"), "ACK")
+            self.assertEqual(child.request("READ"), "EMPTY")
+
+    def test_managed_observer_does_not_send_queued_close_on_exception(self):
+        class Aborted(Exception):
+            pass
+
+        with self.seat() as (seat, _, env), self.painter(
+            env, "--startup-unfocused", "--advertise-close"
+        ) as (child, _):
+            with self.assertRaises(Aborted):
+                with self.observer(seat, child, manage_window=True) as x11:
+                    x11.request_window_close()
+                    raise Aborted
+            self.assertEqual(child.request("READ"), "EMPTY")
+
+    def test_managed_observer_does_not_send_queued_close_after_focus_loss(self):
+        with self.seat() as (seat, _, env), self.painter(
+            env, "--startup-unfocused", "--advertise-close"
+        ) as (child, _):
+            with self.assertRaisesRegex(SeatError, "focus"):
+                with self.observer(seat, child, manage_window=True) as x11:
+                    x11.request_window_close()
+                    self.assertEqual(child.request("BLUR"), "ACK")
+            self.assertEqual(child.request("READ"), "EMPTY")
 
     def test_exact_two_target_connections_and_no_post_lock_clone(self):
         with self.seat() as (seat, _, env), self.painter(env, "--two-connections") as (child, _):
@@ -409,6 +486,39 @@ def stall_owned_server(stamp):
                 raise AssertionError("stopped Xvfb unexpectedly serviced a synchronous call")
 
 
+class GuardedTestProgram(unittest.TestProgram):
+    """Run selected conventional and managed tests in separate bounded owners."""
+
+    def runTests(self):
+        def selected(suite):
+            for case in suite:
+                if isinstance(case, unittest.TestSuite):
+                    yield from selected(case)
+                else:
+                    yield case
+
+        worker = [sys.executable, "-B", sys.argv[0], "--guarded-worker",
+                  "--xvfb", str(XVFB), "--xvfb-sha256", XVFB_SHA]
+        worker += ["-v"] if self.verbosity > 1 else ["-q"] if not self.verbosity else []
+        worker += ["-f"] if self.failfast else []
+        worker += ["-b"] if self.buffer else []
+        for flag in ("catchbreak", "tb_locals"):
+            if getattr(self, flag, False):
+                worker.append("-c" if flag == "catchbreak" else "--locals")
+        groups: tuple[list[str], list[str]] = ([], [])
+        for case in selected(self.test):
+            name = case.id().partition(".")[2]
+            groups[name.rsplit(".", 1)[-1].startswith("test_managed_")].append(name)
+        if not any(groups):
+            return super().runTests()
+        for names in groups:
+            if names:
+                status = run_guarded([*worker, *names])
+                if status:
+                    sys.exit(status)
+        sys.exit(0)
+
+
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__, add_help=False)
     args.add_argument("--xvfb", type=Path, default=XVFB)
@@ -419,6 +529,5 @@ if __name__ == "__main__":
     XVFB, XVFB_SHA = settings.xvfb, settings.xvfb_sha256
     if settings.stalled_server:
         stall_owned_server(settings.stalled_server)
-    if not settings.guarded_worker:
-        sys.exit(run_guarded([sys.executable, "-B", *sys.argv, "--guarded-worker"]))
-    unittest.main(argv=[sys.argv[0], *test_args])
+    program = unittest.TestProgram if settings.guarded_worker else GuardedTestProgram
+    program(argv=[sys.argv[0], *test_args])

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Standalone ROMless painter/input receiver for an owned Xvfb seat.
 
-Start `painter [--no-pid]` or `peer [--fake-pid PID]` with the seat's DISPLAY
-and XAUTHORITY. The peer has no window unless given the spoofed PID hint.
-After an XSync barrier the client emits READY <decimal XID> (0 for no window).
+Start `painter [--no-pid] [--startup-unfocused] [--advertise-close]` or
+`peer [--fake-pid PID]` with the seat's DISPLAY and XAUTHORITY. The peer has no
+window unless given the spoofed PID hint. The painter can skip startup focus
+and independently advertise WM_DELETE_WINDOW. After an XSync barrier the client
+emits READY <decimal XID> (0 for no window).
 `painter --semantic-choice` repaints its current palette about every 50 ms and
 switches from the first to the second only on a real lowercase `a` key press.
 `painter --zoom-shutter` also repaints about every 50 ms: real `z` down changes
@@ -21,8 +23,9 @@ Send one newline-terminated ASCII command at a time (128 bytes max):
   FOREIGN DOWN|UP <keycode>     send one fixture-owned XTEST key transition
   PID <decimal PID>             replace the painter's optional PID hint
   SYNTH <XID> <damage> <type>    send a synthetic DamageNotify to the painter XID
-  READ                          consume one real key event: KEY +code, KEY -code,
-                                or EMPTY; codes are decimal server keycodes
+  READ                          consume one server event: KEY +code, KEY -code,
+                                WM_CLOSE for WM_DELETE_WINDOW, or EMPTY
+  WITHDRAW_CLOSE                delete the opted-in window's WM_PROTOCOLS property
   REPEAT                        return REPEAT 0 or REPEAT 1 from the server
   CLOSE                         close the connection, then ACK and exit
 Other successful mutations return ACK after XSync. The peer accepts only CLOSE.
@@ -61,6 +64,7 @@ _SHAPE_SET = 0
 _UNSORTED = 0
 _XK_ESCAPE = 0xFF1B
 _MAX_LINE = 128
+_CLIENT_MESSAGE = 33
 _MAPPING_NOTIFY = 34
 _SEMANTIC_EVENT_LIMIT = 64
 _SEMANTIC_REPAINT_INTERVAL = 0.05
@@ -135,10 +139,20 @@ class _DamageEvent(C.Structure):
     ]
 
 
+class _ClientData(C.Union):
+    _fields_ = [("b", C.c_char * 20), ("s", C.c_short * 10), ("l", C.c_long * 5)]
+
+
+class _ClientMessageEvent(C.Structure):
+    _fields_ = _EVENT_HEADER + [
+        ("window", _XID), ("message_type", _XID), ("format", C.c_int), ("data", _ClientData),
+    ]
+
+
 class _Event(C.Union):
     _fields_ = [
         ("type", C.c_int), ("key", _KeyEvent), ("damage", _DamageEvent),
-        ("mapping", _MappingEvent), ("pad", C.c_long * 24),
+        ("mapping", _MappingEvent), ("client", _ClientMessageEvent), ("pad", C.c_long * 24),
     ]
 
 
@@ -196,6 +210,8 @@ def _xlib():
         ("XDestroyWindow", i, _DPY, _XID),
         ("XSetInputFocus", i, _DPY, _XID, i, ul),
         ("XInternAtom", _XID, _DPY, C.c_char_p, i),
+        ("XSetWMProtocols", i, _DPY, _XID, C.POINTER(_XID), i),
+        ("XDeleteProperty", i, _DPY, _XID, _XID),
         ("XChangeProperty", i, _DPY, _XID, _XID, _XID, i, i, p, i),
         ("XSelectInput", i, _DPY, _XID, l),
         ("XSendEvent", i, _DPY, _XID, i, l, C.POINTER(_Event)),
@@ -253,7 +269,7 @@ class _Connection:
 
 
 class _Painter:
-    def __init__(self, connection, pid, mode="painter"):
+    def __init__(self, connection, pid, mode="painter", *, startup_unfocused=False, advertise_close=False):
         self.connection = connection
         self.x, self.dpy = connection.x, connection.dpy
         screen = self.x.XDefaultScreen(self.dpy)
@@ -284,9 +300,18 @@ class _Painter:
         )
         if pid is not None:
             self.set_pid(pid)
+        self.wm_protocols = self.wm_delete_window = 0
+        if advertise_close:
+            self.wm_protocols = self.x.XInternAtom(self.dpy, b"WM_PROTOCOLS", False)
+            self.wm_delete_window = self.x.XInternAtom(self.dpy, b"WM_DELETE_WINDOW", False)
+            protocol = _XID(self.wm_delete_window)
+            if not (self.wm_protocols and self.wm_delete_window
+                    and self.x.XSetWMProtocols(self.dpy, self.window, C.byref(protocol), 1)):
+                raise _Failure("WM_PROTOCOLS")
         self.x.XSelectInput(self.dpy, self.window, _KEY_MASK)
         self.x.XMapWindow(self.dpy, self.window)
-        self._focus(self.window)
+        if not startup_unfocused:
+            self._focus(self.window)
         self.paint()
 
     def _private_window(self, screen, direct):
@@ -359,6 +384,14 @@ class _Painter:
                     raise _Failure("KEY_EVENT")
                 sign = "+" if event.type == _KEY_PRESS else "-"
                 return f"KEY {sign}{event.key.keycode}"
+            if event.type == _CLIENT_MESSAGE and self.wm_protocols:
+                client = event.client
+                if (client.send_event and client.display == self.dpy and client.window == self.window
+                        and client.message_type == self.wm_protocols and client.format == 32):
+                    data = client.data.l
+                    if (data[0] == self.wm_delete_window and data[1] == _CURRENT_TIME
+                            and data[2] == data[3] == data[4] == 0):
+                        return "WM_CLOSE"
         raise _Failure("EVENT_LIMIT")
 
     def _repeat(self):
@@ -482,6 +515,9 @@ class _Painter:
             self._shape(False)
         elif parts == [b"REMAP"]:
             self._remap()
+        elif parts == [b"WITHDRAW_CLOSE"] and self.wm_protocols:
+            # Keep recognizing receipts so a send after withdrawal is observable.
+            self.x.XDeleteProperty(self.dpy, self.window, self.wm_protocols)
         elif parts == [b"CLONE"]:
             self._close_peer(self._open_peer())
         elif len(parts) == 3 and parts[0] == b"FOREIGN" and parts[1] in (b"DOWN", b"UP"):
@@ -517,24 +553,26 @@ def _decimal(raw, limit):
 
 
 def _arguments(args):
-    if args == ["painter"]:
-        return "painter", os.getpid()
-    if args == ["painter", "--semantic-choice"]:
-        return "semantic-choice", os.getpid()
-    if args == ["painter", "--zoom-shutter"]:
-        return "zoom-shutter", os.getpid()
-    if args == ["painter", "--private-truecolor"]:
-        return "private-truecolor", os.getpid()
-    if args == ["painter", "--directcolor"]:
-        return "directcolor", os.getpid()
-    if args == ["painter", "--two-connections"]:
-        return "double", os.getpid()
-    if args == ["painter", "--no-pid"]:
-        return "painter", None
+    if args[:1] == ["painter"]:
+        options = args[1:]
+        flags = set(options)
+        if len(flags) == len(options) and flags <= {"--no-pid", "--startup-unfocused", "--advertise-close"}:
+            pid = None if "--no-pid" in flags else os.getpid()
+            return "painter", pid, "--startup-unfocused" in flags, "--advertise-close" in flags
+        if len(options) == 1:
+            mode = {
+                "--semantic-choice": "semantic-choice",
+                "--zoom-shutter": "zoom-shutter",
+                "--private-truecolor": "private-truecolor",
+                "--directcolor": "directcolor",
+                "--two-connections": "double",
+            }.get(options[0])
+            if mode is not None:
+                return mode, os.getpid(), False, False
     if args == ["peer"]:
-        return "peer", None
+        return "peer", None, False, False
     if len(args) == 3 and args[:2] == ["peer", "--fake-pid"]:
-        return "peer", _decimal(args[2], 0x7FFFFFFF)
+        return "peer", _decimal(args[2], 0x7FFFFFFF), False, False
     raise _Failure("ARGUMENTS")
 
 
@@ -644,9 +682,13 @@ def _serve_semantic(painter, *, zoom_shutter):
 
 def main():
     try:
-        mode, pid = _arguments(sys.argv[1:])
+        mode, pid, startup_unfocused, advertise_close = _arguments(sys.argv[1:])
         with closing(_Connection()) as connection:
-            painter = _Painter(connection, pid, mode) if mode != "peer" or pid is not None else None
+            painter = (
+                _Painter(connection, pid, mode, startup_unfocused=startup_unfocused,
+                         advertise_close=advertise_close)
+                if mode != "peer" or pid is not None else None
+            )
             extra = painter._open_peer() if mode == "double" and painter is not None else None
             try:
                 connection.sync()

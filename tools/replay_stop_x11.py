@@ -34,10 +34,16 @@ _EVENT_LIMIT = 4096
 # watchdog, including the final checked guard and the control acknowledgement.
 _CAPTURE_SECONDS = 2.5
 _TREE_LIMIT = 64
+_WM_PROTOCOL_LIMIT = 64
 _NONEMPTY = 3
 _VIEWABLE = 2
 _ZPIXMAP = 2
+_ATOM = 4
 _CARDINAL = 6
+_CLIENT_MESSAGE = 33
+_POINTER_ROOT = 1
+_REVERT_TO_NONE = 0
+_CURRENT_TIME = 0
 _TRUE_COLOR = 4
 _RGB_MASKS = (0xFF0000, 0x00FF00, 0x0000FF)
 _SHAPE_NOTIFY_MASK = 1
@@ -127,11 +133,21 @@ class _MappingEvent(_EventHeader):
     _fields_ = [("window", _XID), ("request", _I), ("first", _I), ("count", _I)]
 
 
+class _ClientMessageData(C.Union):
+    _fields_ = [("b", C.c_char * 20), ("s", C.c_short * 10), ("l", _L * 5)]
+
+
+class _ClientMessageEvent(_EventHeader):
+    _fields_ = [("window", _XID), ("message_type", _XID), ("format", _I),
+                ("data", _ClientMessageData)]
+
+
 class _Event(C.Union):
     _fields_ = [("header", _EventHeader), ("damage", _DamageEvent),
                 ("property", _PropertyEvent), ("visibility", _VisibilityEvent),
                 ("shape", _ShapeEvent), ("destroy", _DestroyEvent),
-                ("mapping", _MappingEvent), ("pad", _L * 24)]
+                ("mapping", _MappingEvent), ("client_message", _ClientMessageEvent),
+                ("pad", _L * 24)]
 
 
 class _Error(C.Structure):
@@ -187,14 +203,19 @@ class Observer:
 
     def __init__(self, display: str, authority: Path, server: ProcessIdentity,
                  target: ProcessIdentity, audit: Callable[[dict[int, int]], None],
-                 *, target_connections: int = 1):
+                 *, target_connections: int = 1, manage_window: bool = False):
         if re.fullmatch(r":[0-9]{1,5}(?:\.0)?", display) is None:
             raise SeatError("replay-stop requires an explicit local display on screen zero")
         if len({os.getpid(), server.pid, target.pid}) != 3:
             raise SeatError("X server, observer, and target must be separate processes")
         if type(target_connections) is not int or target_connections not in (1, 2):
             raise SeatError("X11 target connection count must be prospectively pinned to one or two")
+        if type(manage_window) is not bool:
+            raise SeatError("X11 window management requires an explicit boolean")
         self._target_connections = target_connections
+        self._manage_window = manage_window
+        self._close_requested = False
+        self._close_advertisement: tuple[int, int, tuple[int, ...]] | None = None
         self._display = display.encode("ascii")
         self._authority = authority
         self._server = server
@@ -224,6 +245,8 @@ class Observer:
             ("XGetWindowAttributes", _I, _P, _XID, C.POINTER(_Attributes)),
             ("XQueryTree", _I, _P, _XID, _XP, _XP, C.POINTER(_XP), C.POINTER(_U)),
             ("XSelectInput", _I, _P, _XID, _L), ("XGetInputFocus", _I, _P, _XP, _IP),
+            ("XSetInputFocus", _I, _P, _XID, _I, _XID),
+            ("XSendEvent", _I, _P, _XID, _I, _L, C.POINTER(_Event)),
             ("XInternAtom", _XID, _P, C.c_char_p, _I),
             ("XGetWindowProperty", _I, _P, _XID, _XID, _L, _L, _I, _XID,
              _XP, _IP, _XP, _XP, C.POINTER(_P)),
@@ -302,23 +325,28 @@ class Observer:
                 if not self._root:
                     raise SeatError("missing X11 root")
                 self._pid_atom = self._x.XInternAtom(self._dpy, b"_NET_WM_PID", True)
-                self._window = self._focused_window()
-                self._geometry = self._inspect_window()
+                self._window = self._managed_window() if self._manage_window else self._focused_window()
+                self._geometry = self._inspect_window(check_focus=not self._manage_window)
                 for colormap in set(self._geometry[4:6]):
                     self._check_rgb_ramps(colormap)
                 self._target.check()
                 self._check_audit()
                 self._x.XSelectInput(self._dpy, self._root, _STRUCTURE | _SUBSTRUCTURE | _COLORMAP)
-                self._x.XSelectInput(self._dpy, self._window,
-                                     _STRUCTURE | _SUBSTRUCTURE | _FOCUS | _PROPERTY
-                                     | _VISIBILITY | _COLORMAP)
                 self._shape.XShapeSelectInput(self._dpy, self._root, _SHAPE_NOTIFY_MASK)
                 self._shape.XShapeSelectInput(self._dpy, self._window, _SHAPE_NOTIFY_MASK)
                 self._damage = self._damage_lib.XDamageCreate(self._dpy, self._window, _NONEMPTY)
                 if not self._damage or self._read_keys():
                     raise SeatError("X11 seat needs a damage subscription and an empty keymap")
                 self._layout = self._keyboard_layout()
-                self._repeat_before = self._repeat()
+                repeat_before = self._repeat()
+                if self._manage_window:
+                    self._bootstrap_focus()
+                # PointerRoot can emit FocusOut on the window under the pointer
+                # when we set focus; subscribe after bootstrap, before ungrabbing.
+                self._x.XSelectInput(self._dpy, self._window,
+                                     _STRUCTURE | _SUBSTRUCTURE | _FOCUS | _PROPERTY
+                                     | _VISIBILITY | _COLORMAP)
+                self._repeat_before = repeat_before
                 self._x.XAutoRepeatOff(self._dpy)
                 self._verify()
             return self
@@ -329,17 +357,22 @@ class Observer:
     @_supervised(cleanup=True)
     def __exit__(self, exc_type, exc, traceback) -> None:
         self._closed = True
+        close = self._close_advertisement if exc_type is None and exc is None else None
+        self._close_advertisement = None
+        close_was_neutral = self._armed_serial is None and not self._owned
         self._armed_serial = None
         if not self._dpy:
             return
         try:
             if self._repeat_before is not None:
+                neutralized = False
                 try:
                     self.neutralize(frozenset(self._owned))
+                    neutralized = True
                 finally:
                     with self._grab(check_errors=False):
                         try:
-                            if exc is None and self._loss is None:
+                            if exc is None and (self._loss is None or close is not None):
                                 self._verify()
                         finally:
                             restore = self._x.XAutoRepeatOn if self._repeat_before else self._x.XAutoRepeatOff
@@ -347,6 +380,14 @@ class Observer:
                             if self._repeat() != self._repeat_before:
                                 raise SeatError("could not restore X11 keyboard repeat")
                             self._sync()
+                        if neutralized and close is not None:
+                            if not close_was_neutral or self._read_keys():
+                                raise SeatError("X11 window close requires an unarmed, neutral seat")
+                            if self._close_protocols() != close:
+                                raise SeatError("X11 close protocol advertisement changed")
+                            self._sync()
+                            self._target.check()
+                            self._send_window_close(close[0], close[1])
         except (SeatError, OSError) as cleanup:
             if exc is None:
                 raise
@@ -473,13 +514,42 @@ class Observer:
             if children:
                 self._x.XFree(children)
 
-    def _focused_window(self) -> int:
+    def _target_owns(self, window: int) -> bool:
+        return any(pid == self._target.pid and window & ~mask == base
+                   for base, mask, pid in self._clients)
+
+    def _input_focus(self) -> int:
         focus, revert = _XID(), _I()
         self._x.XGetInputFocus(self._dpy, C.byref(focus), C.byref(revert))
-        if not any(pid == self._target.pid and focus.value & ~mask == base
-                   for base, mask, pid in self._clients):
-            raise SeatError("focused X11 window does not belong to the admitted client range")
         return focus.value
+
+    def _focused_window(self) -> int:
+        focus = self._input_focus()
+        if not self._target_owns(focus):
+            raise SeatError("focused X11 window does not belong to the admitted client range")
+        return focus
+
+    def _managed_window(self) -> int:
+        window = None
+        for child in self._tree(self._root)[1]:
+            if self._target_owns(child) and self._attributes(child).map_state == _VIEWABLE:
+                if window is not None:
+                    raise SeatError("X11 window management requires one viewable target root child")
+                window = child
+        if window is None:
+            raise SeatError("X11 window management requires one viewable target root child")
+        return window
+
+    def _bootstrap_focus(self) -> None:
+        # Surface and seat admission are complete, under the same server grab.
+        self._sync()
+        self._events()
+        focus = self._input_focus()
+        if focus == self._window:
+            return
+        if focus not in (0, _POINTER_ROOT, self._root):
+            raise SeatError("X11 window management will not take focus from another window")
+        self._x.XSetInputFocus(self._dpy, self._window, _REVERT_TO_NONE, _CURRENT_TIME)
 
     def _check_pid_hint(self) -> None:
         if not self._pid_atom:
@@ -536,12 +606,12 @@ class Observer:
                     != (i * 257, (i ^ 0x55) * 257, (i ^ 0xaa) * 257)):
                 raise SeatError("X11 TrueColor colormap is not canonical RGB888")
 
-    def _inspect_window(self) -> tuple[int, int, int, int, int, int, int]:
+    def _inspect_window(self, *, check_focus: bool = True) -> tuple[int, int, int, int, int, int, int]:
         root = self._attributes(self._root)
         if (root.width, root.height) != _ROOT_SIZE or root.map_state != _VIEWABLE or not root.map_installed:
             raise SeatError("unexpected X11 seat root")
         root_visual = self._true_color(root)
-        if self._focused_window() != self._window:
+        if check_focus and self._focused_window() != self._window:
             raise SeatError("admitted X11 window lost focus")
         parent, children = self._tree(self._window)
         _, siblings = self._tree(self._root)
@@ -632,6 +702,64 @@ class Observer:
             self._events()
         except (OSError, SeatError) as exc:
             self._invalidate(str(exc))
+
+    def _close_protocols(self) -> tuple[int, int, tuple[int, ...]]:
+        protocols = self._x.XInternAtom(self._dpy, b"WM_PROTOCOLS", True)
+        delete = self._x.XInternAtom(self._dpy, b"WM_DELETE_WINDOW", True)
+        if not protocols or not delete:
+            raise SeatError("admitted X11 window does not advertise WM_DELETE_WINDOW")
+        actual, fmt, count, remaining, data = _XID(), _I(), _XID(), _XID(), _P()
+        status = self._x.XGetWindowProperty(
+            self._dpy, self._window, protocols, 0, _WM_PROTOCOL_LIMIT, False, _ATOM,
+            C.byref(actual), C.byref(fmt), C.byref(count), C.byref(remaining), C.byref(data))
+        try:
+            if status != 0:
+                raise SeatError("could not read X11 WM_PROTOCOLS")
+            if not actual.value:
+                raise SeatError("admitted X11 window does not advertise WM_DELETE_WINDOW")
+            if (actual.value != _ATOM or fmt.value != 32 or remaining.value
+                    or count.value > _WM_PROTOCOL_LIMIT or not data):
+                raise SeatError("invalid or excessive X11 WM_PROTOCOLS property")
+            advertised = tuple(C.cast(data, _XP)[:count.value])
+            if delete not in advertised:
+                raise SeatError("admitted X11 window does not advertise WM_DELETE_WINDOW")
+            return protocols, delete, advertised
+        finally:
+            if data:
+                self._x.XFree(data)
+
+    def _send_window_close(self, protocols: int, delete: int) -> None:
+        event = _Event()
+        message = event.client_message
+        message.type = _CLIENT_MESSAGE
+        message.display = self._dpy
+        message.window = self._window
+        message.message_type = protocols
+        message.format = 32
+        message.data.l[0] = delete
+        message.data.l[1] = _CURRENT_TIME
+        if not self._x.XSendEvent(self._dpy, self._window, False, 0, C.byref(event)):
+            raise SeatError("Xlib rejected the X11 WM_DELETE_WINDOW request")
+        self._sync()  # Server-side error check, not a receipt from the target.
+
+    def request_window_close(self) -> None:
+        """After operator retirement, queue one advertised close for clean exit.
+
+        The caller must wait for the target separately; sending is not receipt.
+        """
+        if not self._manage_window or not self._dpy or self._closed:
+            raise SeatError("X11 window close requires an active managed observer")
+        if self._close_requested:
+            self._close_advertisement = None
+            raise SeatError("X11 window close may be requested only once")
+        self._close_requested = True
+        with guarded_call(), self._grab():
+            self._verify()
+            if self._armed_serial is not None or self._owned or self._read_keys():
+                raise SeatError("X11 window close requires an unarmed, neutral seat")
+            advertisement = self._close_protocols()
+            self._sync()
+        self._close_advertisement = advertisement
 
     @property
     def window(self) -> int:

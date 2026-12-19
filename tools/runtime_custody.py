@@ -706,9 +706,24 @@ class Supervisor:
                 'invalid event magic/version/kind')
         require(serial == self.serial + 1, 'event serial gap/overflow')
         live_tid = self.syscalls.live_tid if self.syscalls is not None and self.syscalls.attached else self.pid
-        require(pid == self.pid and live_tid is not None and tid > 0 and (kind == 7
-                or Path('/proc/' + str(live_tid) + '/task/' + str(tid)).exists()),
-                'event process/thread identity mismatch')
+        identity_failure = None
+        if pid != self.pid:
+            identity_failure = 'packet PID differs from the native root'
+        elif live_tid is None:
+            identity_failure = 'no verified live native witness'
+        elif tid <= 0:
+            identity_failure = 'packet TID is invalid'
+        elif kind != 7:
+            # Use only the already admitted witness's task directory. Do not
+            # look up or trust the packet's claimed TID as an independent PID.
+            try:
+                Path(f'/proc/{live_tid}/task/{tid}').stat()
+            except OSError as error:
+                identity_failure = f'cannot verify witness thread-group membership (errno {error.errno})'
+        if identity_failure is not None:
+            raise CustodyError(f'event process/thread identity mismatch: {identity_failure}; '
+                               f'event={KINDS[kind]} serial={serial} root={self.pid} '
+                               f'packet_pid={pid} packet_tid={tid} witness_tid={live_tid}')
         require(length <= 4096 and len(packet) == EVENT.size + length and b'\0' not in packet[EVENT.size:],
                 'event name length/record mismatch')
         name = os.fsdecode(packet[EVENT.size:])

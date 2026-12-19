@@ -52,7 +52,9 @@ jobs:
       - name: Install editor tools and Ninja
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clangd-18 gdb ninja-build
+          sudo apt-get install --yes --no-install-recommends \
+            clangd-18 gdb ninja-build python3-cryptography \
+            xvfb libx11-dev libxext6 libxres1 libxdamage1 libxtst6
           venv="$RUNNER_TEMP/editor-tooling-venv"
           python3 -m venv "$venv"
           "$venv/bin/python" -m pip install 'clang-format==21.1.8' 'ruff==0.17.3'
@@ -135,6 +137,46 @@ jobs:
           build_dir="$RUNNER_TEMP/editor-tooling-build"
           cmake --build "$build_dir" --parallel 2 --target native-tests game-input-tests
           ctest --test-dir "$build_dir" --output-on-failure --no-tests=error -R '^(native-tests|game-input-tests)$'
+      - name: Exercise the ROMless replay-stop seat and sealed origin
+        run: |
+          build_dir="$RUNNER_TEMP/editor-tooling-build"
+          cmake --build "$build_dir" --parallel 2 --target isle-runtime-custody-audit
+          xvfb=/usr/bin/Xvfb
+          # Noble's XKB rules reference these names before its libX11 defines them.
+          # Use the canonical xorgproto 2024.1 aliases; keep Xvfb's audit strict.
+          sudo tee -a /usr/share/X11/XKeysymDB >/dev/null <<'KEYSYMS'
+          XF86CameraAccessEnable: 1008124B
+          XF86CameraAccessDisable: 1008124C
+          XF86CameraAccessToggle: 1008124D
+          XF86NextElement: 1008127B
+          XF86PreviousElement: 1008127C
+          XF86AutopilotEngageToggle: 1008127D
+          XF86MarkWaypoint: 1008127E
+          XF86Sos: 1008127F
+          XF86NavChart: 10081280
+          XF86FishingChart: 10081281
+          XF86SingleRangeRadar: 10081282
+          XF86DualRangeRadar: 10081283
+          XF86RadarOverlay: 10081284
+          XF86TraditionalSonar: 10081285
+          XF86ClearvuSonar: 10081286
+          XF86SidevuSonar: 10081287
+          XF86NavInfo: 10081288
+          KEYSYMS
+          # Bind these fresh fixture seats to the runner's installed Xvfb.
+          # This digest is not a qualified product or desktop identity.
+          xvfb_sha=$(sha256sum -- "$xvfb")
+          xvfb_sha=${xvfb_sha%% *}
+          python=/usr/bin/python3
+          workspace="$PWD/tools/verification_workspace.py"
+          for suite in seat publisher chord origin_x11; do
+            args=(--xvfb "$xvfb" --xvfb-sha256 "$xvfb_sha")
+            if [[ "$suite" == origin_x11 ]]; then
+              args+=(--audit-module "$build_dir/isle-runtime-custody-audit.so")
+            fi
+            "$python" "$workspace" -- "$python" -B "$PWD/tests/replay_stop_${suite}_tests.py" "${args[@]}" -v
+          done
+          "$python" "$workspace" -- "$python" -B "$PWD/tests/replay_stop_watchdog_tests.py" -v
 
   windows-configure:
     runs-on: windows-2022

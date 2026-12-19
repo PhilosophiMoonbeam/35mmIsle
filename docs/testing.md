@@ -12,7 +12,10 @@ cmake --build --preset linux-editor --target native-tests game-input-tests --par
 ctest --preset linux-editor -R '^(native-tests|game-input-tests)$' --output-on-failure --no-tests=error
 ```
 
-The hosted [editor-tooling workflow](../.github/workflows/editor-tooling.yml) includes a Windows configure-only job; it is not runtime qualification.
+The hosted [editor-tooling workflow](../.github/workflows/editor-tooling.yml)
+includes a Windows configure-only job. Its Linux job also runs the ROMless
+replay-stop suites against a fresh authenticated Xvfb seat and a sealed synthetic
+painter. These checks do not qualify installed gameplay or a target desktop.
 
 ### Audit before adding a test
 

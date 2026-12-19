@@ -197,6 +197,44 @@ class ReplayStopSeatTests(unittest.TestCase):
             self.assertEqual(child.request("READ"), "WM_CLOSE")
             self.assertEqual(child.request("READ"), "EMPTY")
 
+    def test_managed_stalled_writer_cannot_delay_key_release(self):
+        scenarios = (
+            ("close", OperatorError, "neutralized, but the journal is not durable"),
+            ("release", TimeoutError, "deadline"),
+            ("refusal", OperatorError, "already held"),
+        )
+        for operation, error, detail in scenarios:
+            with self.subTest(operation=operation), self.seat() as (seat, work, env), self.painter(env) as (child, _):
+                repeat = child.request("REPEAT")
+                with self.observer(seat, child) as x11:
+                    code = x11.keycode(ord(" "))
+                    program = Operator(x11, work / "held-actions.jsonl", {"space": ord(" ")},
+                                       isolate_journal=True)
+                    with self.assertRaisesRegex(error, detail):
+                        with program:
+                            program.arm()
+                            self.assertEqual(child.request("REPAINT"), "ACK")
+                            current, _ = program.collect()
+                            program.keydown(1, current, "space")
+                            pressed = child.request("READ_TIME").split()
+                            self.assertEqual(pressed[:2], ["KEY", f"+{code}"])
+                            writer = program.writer_pid
+                            assert writer is not None
+                            with os.fdopen(os.pidfd_open(writer), "rb") as owned:
+                                signal.pidfd_send_signal(owned.fileno(), signal.SIGSTOP)
+                            if operation == "release":
+                                program.keyup(2, "space")
+                            elif operation == "refusal":
+                                program.keydown(2, current, "space")
+                    released = child.request("READ_TIME").split()
+                    self.assertEqual(released[:2], ["KEY", f"-{code}"])
+                    # X11 stamps both actual events independently of the writer.
+                    self.assertLess((int(released[2]) - int(pressed[2])) & 0xffffffff, 3000)
+                    self.assertEqual(x11.keymap(), frozenset())
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(writer, os.WNOHANG)
+                self.assertEqual(child.request("REPEAT"), repeat)
+
     def test_managed_observer_refuses_unadvertised_close(self):
         with self.seat() as (seat, _, env), self.painter(
             env, "--startup-unfocused", "--advertise-close"

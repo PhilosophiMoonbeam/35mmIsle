@@ -177,6 +177,7 @@ jobs:
             "$python" "$workspace" -- "$python" -B "$PWD/tests/replay_stop_${suite}_tests.py" "${args[@]}" -v
           done
           "$python" "$workspace" -- "$python" -B "$PWD/tests/replay_stop_watchdog_tests.py" -v
+          "$python" "$workspace" -- "$python" -B "$PWD/tests/own_action_journal_tests.py" -v
 
   windows-configure:
     runs-on: windows-2022

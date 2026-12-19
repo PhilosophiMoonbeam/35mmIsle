@@ -18,8 +18,11 @@ from pathlib import Path
 import threading
 import time
 
+from own_action_journal import DurableJournal, JournalError, WriteReceipt
+
 
 _CALL_SECONDS = 2.5
+_JOURNAL_NS = 3_000_000_000
 _IDLE_SECONDS = 300.0
 _MAX_IDS = 1024
 _JOURNAL_BYTES = 512 * 1024
@@ -47,7 +50,8 @@ class Operator:
     Other refusals are terminal; releases then belong to close.
     """
 
-    def __init__(self, observer, path: Path, keysyms: Mapping[str, int]):
+    def __init__(self, observer, path: Path, keysyms: Mapping[str, int], *,
+                 isolate_journal: bool = False):
         self._observer = observer
         self._path = path
         self._keysyms = dict(keysyms)
@@ -61,6 +65,9 @@ class Operator:
         self._busy = False
         self._state = 'new'
         self._fd = None
+        self._isolated_journal = DurableJournal(path) if isolate_journal else None
+        self._isolated_open = False
+        self._journal_deadline_ns = 0
         self._journal_failed = False
         self._seq = 0
         self._bytes_written = 0
@@ -74,19 +81,37 @@ class Operator:
         self._uncertain = frozenset()
         self._cleanup_error = None
 
+    @property
+    def last_durable_receipt(self) -> WriteReceipt | None:
+        """The last accepted isolated write receipt, not a claim about later rows."""
+        journal = self._isolated_journal
+        return journal.last_receipt if journal is not None else None
+
+    @property
+    def writer_pid(self) -> int | None:
+        """The dedicated writer's PID while it is owned by this operator."""
+        journal = self._isolated_journal
+        return journal.pid if journal is not None else None
+
     @contextmanager
     def _serial(self):
         if threading.current_thread() is not self._thread or self._busy:
             raise OperatorError('operator requires its original thread and no concurrent operations')
+        if self._isolated_journal is not None:
+            # One receipt window per operation, even across X11 calls. In
+            # close, leave the rest of the stop window for reaping and repeat.
+            self._journal_deadline_ns = time.monotonic_ns() + _JOURNAL_NS
         self._busy = True
         try:
             yield
         finally:
             self._busy = False
 
+    def _journal_is_open(self):
+        return self._fd is not None or self._isolated_open
+
     def _record(self, event, *, uncertain=None, **fields):
-        fd = self._fd
-        if fd is None or self._journal_failed:
+        if not self._journal_is_open() or self._journal_failed:
             raise OperatorError('journal cannot accept any further records')
         try:
             self._seq += 1
@@ -96,21 +121,35 @@ class Operator:
                 'uncertain': sorted(self._uncertain if uncertain is None else uncertain),
                 **fields,
             }
-            data = memoryview((json.dumps(row, separators=(',', ':')) + '\n').encode('ascii'))
+            data = (json.dumps(row, separators=(',', ':')) + '\n').encode('ascii')
             if self._bytes_written + len(data) > _JOURNAL_BYTES:
                 raise OperatorError('action journal budget exhausted')
-            while data:
-                size = os.write(fd, data)
-                if not size:
-                    raise OperatorError('short journal write')
-                self._bytes_written += size
-                data = data[size:]
-            os.fsync(fd)
+            if self._isolated_journal is not None:
+                self._isolated_journal.append(self._seq, data, self._journal_deadline_ns)
+                self._bytes_written += len(data)
+            else:
+                fd = self._fd
+                rest = memoryview(data)
+                while rest:
+                    size = os.write(fd, rest)
+                    if not size:
+                        raise OperatorError('short journal write')
+                    self._bytes_written += size
+                    rest = rest[size:]
+                os.fsync(fd)
         except BaseException:
             self._journal_failed = True
             raise
 
     def _open_journal(self):
+        if self._isolated_journal is not None:
+            try:
+                self._isolated_journal.open(self._journal_deadline_ns)
+                self._isolated_open = True
+            except BaseException:
+                self._journal_failed = True
+                raise
+            return
         directory = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             self._fd = os.open(self._path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
@@ -124,17 +163,39 @@ class Operator:
         finally:
             os.close(directory)
 
-    def _close_journal(self):
+    def _close_journal(self, *, after=None):
+        if self._isolated_journal is not None:
+            self._isolated_open = False
+            try:
+                self._isolated_journal.close()
+            except JournalError as error:
+                message = f'action journal writer close failed: {error}'
+                if after is None:
+                    raise OperatorError(message) from error
+                after.add_note(message)
+            return
         fd, self._fd = self._fd, None
         if fd is not None:
             os.close(fd)
 
     def _failure(self, action, error, **fields):
         self._state = 'failed'
-        if self._fd is not None and not self._journal_failed and self._cleanup_error is None:
+        cleanup_already_failed = self._cleanup_error is not None
+        if (self._isolated_journal is not None and not cleanup_already_failed
+                and (self._held or self._uncertain)):
+            try:
+                self._release_owned(action, self._held | self._uncertain)
+            except BaseException as cleanup:
+                error.add_note(f'{self._cleanup_error}: {cleanup}')
+        if self._journal_is_open() and not self._journal_failed and not cleanup_already_failed:
             refused = isinstance(error, _Refused)
-            self._record('refused' if refused else 'failed', action=action,
-                         reason=str(error) if refused else type(error).__name__, **fields)
+            try:
+                self._record('refused' if refused else 'failed', action=action,
+                             reason=str(error) if refused else type(error).__name__, **fields)
+            except (OperatorError, JournalError, OSError) as record_error:
+                if self._isolated_journal is None:
+                    raise
+                error.add_note(f'{action} failure record not durable: {record_error}')
 
     def __enter__(self):
         with self._serial():
@@ -155,13 +216,21 @@ class Operator:
                 try:
                     self._failure('open', error)
                 finally:
-                    if self._fd is not None:
-                        self._close_journal()
+                    if self._journal_is_open() or self._isolated_journal is not None:
+                        self._close_journal(after=error)
                 raise
             return self
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, exc_type, exc, traceback):
+        if self._isolated_journal is None or exc is None:
+            self.close()
+            return
+        try:
+            self.close()
+        except OperatorError as cleanup:
+            exc.add_note(f'operator cleanup failed: {cleanup}')
+            for note in getattr(cleanup, '__notes__', ()):
+                exc.add_note(note)
 
     @contextmanager
     def _active(self, action, **fields):
@@ -179,30 +248,48 @@ class Operator:
     def _idle_due(self):
         return not self._idle and time.monotonic() - self._last_activity >= _IDLE_SECONDS
 
-    def _neutralize(self, reason):
-        owned = self._held | self._uncertain
+    def _release_owned(self, reason, owned):
         self._uncertain = owned
-        journal_error = None
-        try:
-            self._record('neutralize_intent', reason=reason)
-        except BaseException as error:
-            # Never let a full or failed journal prevent releasing owned keys.
-            journal_error = error
         try:
             self._observer.neutralize(owned)
+        except BaseException:
+            self._cleanup_error = f'{reason} cleanup failed; unresolved keycodes: {sorted(owned)}'
+            raise
+        self._held = self._uncertain = frozenset()
+
+    def _neutralize(self, reason):
+        owned = self._held | self._uncertain
+        journal_error = None
+        if self._isolated_journal is None:
+            self._uncertain = owned
+            try:
+                self._record('neutralize_intent', reason=reason)
+            except BaseException as error:
+                # Never let a full or failed journal prevent releasing owned keys.
+                journal_error = error
+        # The isolated writer might be stalled without having failed yet.
+        # Release first, then account for the actual result, not a late intent.
+        try:
+            self._release_owned(reason, owned)
         except BaseException as error:
-            self._cleanup_error = (f'{reason} cleanup failed; unresolved keycodes: '
-                                   f'{sorted(self._held | self._uncertain)}')
+            cleanup = OperatorError(self._cleanup_error)
             if not self._journal_failed:
                 try:
                     self._record('cleanup_failed', reason=reason, error=type(error).__name__)
                 except BaseException as record_error:
-                    raise OperatorError(self._cleanup_error + '; failure record not durable') from record_error
-            raise OperatorError(self._cleanup_error) from error
-        self._held = self._uncertain = frozenset()
+                    if self._isolated_journal is None:
+                        raise OperatorError(self._cleanup_error + '; failure record not durable') from record_error
+                    cleanup.add_note(f'{reason} cleanup failure record not durable: {record_error}')
+            raise cleanup from error
+        if self._isolated_journal is not None:
+            try:
+                self._record('neutralized', reason=reason)
+            except (OperatorError, JournalError, OSError) as error:
+                journal_error = error
         if journal_error is not None:
             raise OperatorError(f'{reason} neutralized, but the journal is not durable') from journal_error
-        self._record('neutralized', reason=reason)
+        if self._isolated_journal is None:
+            self._record('neutralized', reason=reason)
 
     def _poll_idle(self):
         if self._idle_due():
@@ -305,9 +392,15 @@ class Operator:
             pending = frozenset((code,))
             if self._idle_due():
                 raise _Refused('idle expired before input intent')
-            self._record('intent', action=event, keycode=code, uncertain=pending, **fields)
-            if self._idle_due():
-                raise _Refused('idle expired before input; no transition attempted')
+            # A new down needs a durable intent. A verified owned release
+            # must not wait for an isolated writer; record only its result.
+            if down or self._isolated_journal is None:
+                self._record('intent', action=event, keycode=code, uncertain=pending, **fields)
+                if self._idle_due():
+                    raise _Refused('idle expired before input; no transition attempted')
+            if down and self._isolated_journal is not None:
+                operation_deadline = self._journal_deadline_ns / 1_000_000_000
+                deadline = operation_deadline if deadline is None else min(operation_deadline, deadline)
             self._next_command += 1
             self._uncertain = pending
             self._observer.transition(code, down, self._held, deadline=deadline)
@@ -319,11 +412,15 @@ class Operator:
     def close(self):
         with self._serial():
             self._state = 'closed'
+            failure = None
             try:
                 if self._cleanup_error is not None:
                     raise OperatorError(self._cleanup_error)
-                if self._fd is not None:
+                if self._journal_is_open():
                     self._neutralize('close')
+            except BaseException as error:
+                failure = error
+                raise
             finally:
-                if self._fd is not None:
-                    self._close_journal()
+                if self._journal_is_open() or self._isolated_journal is not None:
+                    self._close_journal(after=failure)

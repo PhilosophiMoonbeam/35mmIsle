@@ -23,8 +23,9 @@ Send one newline-terminated ASCII command at a time (128 bytes max):
   FOREIGN DOWN|UP <keycode>     send one fixture-owned XTEST key transition
   PID <decimal PID>             replace the painter's optional PID hint
   SYNTH <XID> <damage> <type>    send a synthetic DamageNotify to the painter XID
-  READ                          consume one server event: KEY +code, KEY -code,
-                                WM_CLOSE for WM_DELETE_WINDOW, or EMPTY
+  READ / READ_TIME              consume one server event: KEY +code, KEY -code,
+                                WM_CLOSE for WM_DELETE_WINDOW, or EMPTY.
+                                READ_TIME includes the key event's server time
   WITHDRAW_CLOSE                delete the opted-in window's WM_PROTOCOLS property
   REPEAT                        return REPEAT 0 or REPEAT 1 from the server
   CLOSE                         close the connection, then ACK and exit
@@ -372,7 +373,7 @@ class _Painter:
             )
         self.x.XCopyArea(self.dpy, self.canvas, self.window, self.gc, 0, 0, _WIDTH, _HEIGHT, 0, 0)
 
-    def _read(self):
+    def _read(self, *, include_time=False):
         self.connection.sync()
         event = _Event()
         for _ in range(64):
@@ -383,7 +384,8 @@ class _Painter:
                 if event.key.send_event or event.key.window != self.window:
                     raise _Failure("KEY_EVENT")
                 sign = "+" if event.type == _KEY_PRESS else "-"
-                return f"KEY {sign}{event.key.keycode}"
+                event_time = f" {event.key.time}" if include_time else ""
+                return f"KEY {sign}{event.key.keycode}{event_time}"
             if event.type == _CLIENT_MESSAGE and self.wm_protocols:
                 client = event.client
                 if (client.send_event and client.display == self.dpy and client.window == self.window
@@ -486,8 +488,8 @@ class _Painter:
         self.x.XCloseDisplay(peer)
 
     def command(self, parts):
-        if parts == [b"READ"]:
-            return self._read()
+        if parts in ([b"READ"], [b"READ_TIME"]):
+            return self._read(include_time=parts == [b"READ_TIME"])
         if parts == [b"REPEAT"]:
             return self._repeat()
         if parts == [b"REPAINT"]:

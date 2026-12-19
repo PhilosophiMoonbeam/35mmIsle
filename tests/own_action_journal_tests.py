@@ -10,8 +10,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import own_action_journal
 from own_action_journal import DurableJournal, JournalError
 
 
@@ -82,6 +84,38 @@ class DurableJournalTests(unittest.TestCase):
 
         self.assertIsNone(journal.last_receipt)
         self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_receipt_read_before_deadline_cannot_be_accepted_after_it(self):
+        journal = DurableJournal(self.path)
+        try:
+            journal.open(deadline())
+            pid = journal.pid
+            assert pid is not None
+            accepted = journal.append(1, _OPENED, deadline())
+            receive = own_action_journal._receive
+            until = time.monotonic_ns() + _SECOND
+
+            def delay_after_read(sock, size):
+                # The actual writer fsyncs before sending this packet. Delay
+                # only the broker, after its real socket read has completed.
+                packet = receive(sock, size)
+                received = time.monotonic_ns()
+                self.assertTrue(packet)
+                self.assertLess(received, until)
+                time.sleep((until - received) / _SECOND)
+                self.assertGreaterEqual(time.monotonic_ns(), until)
+                return packet
+
+            with patch.object(own_action_journal, "_receive", delay_after_read):
+                with self.assertRaisesRegex(TimeoutError, "receipt not accepted"):
+                    journal.append(2, _CAPTURED, until)
+            self.assertEqual(journal.last_receipt, accepted)
+            with self.assertRaises(JournalError):
+                journal.append(2, _CAPTURED, deadline())
+        finally:
+            journal.close()
+        self.assert_reaped(pid)
+        self.assertEqual(self.path.read_bytes(), _OPENED + _CAPTURED)
 
     def test_stopped_writer_times_out_without_later_acceptance(self):
         journal = DurableJournal(self.path)

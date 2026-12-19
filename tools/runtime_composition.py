@@ -711,11 +711,17 @@ def capture_sdk(args):
             'SDK public source repository does not match actual selected checkout')
     identity = git_identity(git, source, include_tree=True)
     identity['repository'] = repo
-    compiler_files = list(build.glob('CMakeFiles/*/CMakeCCompiler.cmake'))
-    require(len(compiler_files) == 1, 'SDK selected compiler metadata is missing or ambiguous')
+    # Retain the C compiler identity for C/mixed SDKs and read the real C++
+    # compiler for C++-only producers such as fmt.
+    language = 'C' if 'CMAKE_C_COMPILER' in cache else 'CXX'
+    compiler_key = f'CMAKE_{language}_COMPILER'
+    compiler_files = list(build.glob(f'CMakeFiles/*/CMake{language}Compiler.cmake'))
+    require(compiler_key in cache and len(compiler_files) == 1,
+            'SDK selected compiler metadata is missing or ambiguous')
     metadata = compiler_files[0].read_text(encoding='utf-8')
-    compiler = executable_identity(cache['CMAKE_C_COMPILER'], 'SDK C compiler')
-    for key, cmake_key in (('id', 'CMAKE_C_COMPILER_ID'), ('version', 'CMAKE_C_COMPILER_VERSION')):
+    compiler = executable_identity(cache[compiler_key], f'SDK {language} compiler')
+    for key, suffix in (('id', 'ID'), ('version', 'VERSION')):
+        cmake_key = f'{compiler_key}_{suffix}'
         match = re.search(r'set\(' + cmake_key + r' "([^"\n]+)"\)', metadata)
         require(match, 'SDK actual compiler version/ID metadata is missing')
         compiler[key] = text(match[1], 'SDK compiler ' + key)
@@ -729,7 +735,19 @@ def capture_sdk(args):
                       'build_type': text(cache['CMAKE_BUILD_TYPE'], 'SDK build type'),
                       'recipe_sha256': digest(recipe)}
     project = text(cache['CMAKE_PROJECT_NAME'], 'SDK project name')
-    version = text(cache['CMAKE_PROJECT_VERSION'], 'SDK project version')
+    version = cache.get('CMAKE_PROJECT_VERSION')
+    if not version:
+        # Some producers omit VERSION from project() but emit it in CMake's
+        # package-version metadata from the selected build.
+        names = {f'{project}-config-version.cmake'.casefold(), f'{project}ConfigVersion.cmake'.casefold()}
+        package_versions = [path for path in build.glob('*.cmake') if path.name.casefold() in names]
+        require(len(package_versions) == 1 and package_versions[0].resolve().parent == build,
+                'SDK selected package version file is missing or ambiguous')
+        matches = re.findall(r'^set\(PACKAGE_VERSION "([^"\n]+)"\)$',
+                             package_versions[0].read_text(encoding='utf-8'), re.MULTILINE)
+        require(len(matches) == 1, 'SDK actual package version is missing or ambiguous')
+        version = matches[0]
+    version = text(version, 'SDK project version')
     libraries = {}
     built_hashes = set()
     for path in args.built_library:

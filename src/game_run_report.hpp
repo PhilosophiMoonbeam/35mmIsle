@@ -3,12 +3,14 @@
 
 #include "application_runtime.hpp"
 #include "game_host.hpp"
+#include "host_clock.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace isle::game_run_report {
 // These purposes affect postclosure evidence acceptance only, never GAME input,
@@ -31,6 +33,11 @@ struct FrameIdentity {
     std::uint32_t row = no_row;
 };
 
+struct GtlRetirement {
+    host::ClockStats stats{};
+    bool stopped = false, failed = false;
+};
+
 struct EpochRetirement {
     std::uint64_t application_epoch = 0;
     bool successful = false;
@@ -40,6 +47,7 @@ struct EpochRetirement {
     bool input_stopped = false;
     bool audio_drained = false;
     bool driver_retired = false;
+    std::optional<GtlRetirement> gtl{};
 };
 
 // Concrete opt-in recorder, not a callback registry or controller interface.

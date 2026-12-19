@@ -1,4 +1,5 @@
 #include "game_run_report.hpp"
+#include "host_clock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@
 namespace report = isle::game_run_report;
 namespace app = isle::application;
 namespace host = isle::game_host;
+namespace gtl = isle::host;
 namespace input = isle::game_input;
 namespace save = isle::save;
 namespace fs = std::filesystem;
@@ -101,7 +103,15 @@ std::string write_report(report::Recorder& recorder, const fs::path& directory) 
     return result;
 }
 report::EpochRetirement clean_epoch(std::uint64_t epoch) {
-    return {epoch, true, false, false, true, true, true, true};
+    return {epoch, true, false, false, true, true, true, true, report::GtlRetirement{{}, true, false}};
+}
+gtl::FrameToken submit_gtl_draw(gtl::GtlClock& clock) {
+    require(clock.offer_retraces() == gtl::ClockError::none && clock.poll().kind == gtl::ActionKind::update &&
+        clock.finish_update() == gtl::ClockError::none, "actual GTL update did not finish");
+    const auto draw = clock.poll();
+    require(draw.kind == gtl::ActionKind::draw && clock.accept_draw(draw.token) == gtl::ClockError::none,
+        "actual GTL draw was not accepted");
+    return draw.token;
 }
 host::Shutdown clean_host() {
     return {isle::audio::SdlAudioOutput::CloseDisposition::stream_drained, true, false};
@@ -407,7 +417,7 @@ void service_and_transfer_receipts_balance_without_invented_completions() {
 
     PrivateDirectory output;
     const auto document = write_report(trace.recorder, output.path);
-    require(value(document, "schema").starts_with("\"35mmisle.shipping-terminal.v2\"") &&
+    require(value(document, "schema").starts_with("\"35mmisle.shipping-terminal.v3\"") &&
         lease_balance(document) && flag(document, "evidence_valid") && !trace.recorder.native_complete(),
         "real, balanced lifecycle receipts were rejected or became campaign proof");
     const auto first = epoch_row(document, "epochs", 1);
@@ -533,6 +543,89 @@ void invalid_input_terminals_are_readable_negative_evidence() {
             number(game, "GAME_transfers_acquired") == 1 && number(main, "main_transfers_published") == 1,
             "negative Input evidence suppressed actually observed closure or transfer");
     }
+}
+void gtl_terminal_submission_is_not_a_drained_draw() {
+    gtl::GtlClock clock({});
+    const auto draw = submit_gtl_draw(clock);
+    require(clock.offer_terminal(draw, gtl::Terminal::completed) == gtl::ClockError::none,
+        "actual GTL completion was not admitted");
+    clock.request_stop();
+
+    for (const bool drained : {false, true}) {
+        if (drained) require(clock.poll().kind == gtl::ActionKind::stopped, "GTL did not drain and stop");
+        Trace trace;
+        auto retirement = clean_epoch(trace.epoch);
+        retirement.gtl = report::GtlRetirement{clock.stats(), clock.stopped(), clock.failed()};
+        trace.close(retirement);
+
+        PrivateDirectory output;
+        const auto document = write_report(trace.recorder, output.path);
+        const auto receipt = value(epoch_row(document, "epochs", 1), "GTL");
+        require(flag(receipt, "observed") && flag(receipt, "stopped") == drained && !flag(receipt, "failed") &&
+            number(receipt, "offered") == 1 && number(receipt, "accepted") == 1 &&
+            number(receipt, "abandoned") == 0 && number(receipt, "drained") == (drained ? 1u : 0u) &&
+            number(receipt, "completed") == (drained ? 1u : 0u) &&
+            number(receipt, "failed_draws") == 0 && number(receipt, "cancelled") == 0,
+            "GTL terminal admission was reported as a drained completion before the clock stopped");
+        const auto closure = value(document, "closure");
+        require(lease_balance(document) && flag(closure, "GTL_draw_lease_balance") == drained &&
+            flag(closure, "actual_component_closure") == drained && flag(document, "evidence_valid") == drained,
+            "pending GTL work escaped closure or changed the independent GAME/Host lease balance");
+    }
+}
+void failed_gtl_draw_balances_without_presentation_credit() {
+    gtl::GtlClock clock({});
+    const auto failed = submit_gtl_draw(clock);
+    const auto cancelled = submit_gtl_draw(clock);
+    require(clock.offer_terminal(failed, gtl::Terminal::failed) == gtl::ClockError::none &&
+        clock.offer_terminal(cancelled, gtl::Terminal::cancelled) == gtl::ClockError::none &&
+        clock.poll().kind == gtl::ActionKind::stopped, "actual GTL failure did not drain both accepted draws");
+
+    Trace trace;
+    auto retirement = clean_epoch(trace.epoch);
+    retirement.successful = false;
+    retirement.gtl = report::GtlRetirement{clock.stats(), clock.stopped(), clock.failed()};
+    trace.close(retirement);
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    const auto game = epoch_row(document, "epochs", 1);
+    const auto main = epoch_row(document, "Host_epochs", 1);
+    const auto receipt = value(game, "GTL");
+    require(flag(receipt, "observed") && flag(receipt, "stopped") && flag(receipt, "failed") &&
+        number(receipt, "offered") == 2 && number(receipt, "accepted") == 2 &&
+        number(receipt, "abandoned") == 0 && number(receipt, "drained") == 2 &&
+        number(receipt, "completed") == 0 && number(receipt, "failed_draws") == 1 && number(receipt, "cancelled") == 1,
+        "drained GTL failure and cancellation did not retain distinct zero-completion receipts");
+    const auto closure = value(document, "closure");
+    require(flag(closure, "GTL_draw_lease_balance") && lease_balance(document) && flag(document, "evidence_valid") &&
+        !flag(closure, "actual_component_closure") && !flag(game, "successful") && !trace.recorder.native_complete(),
+        "balanced GTL failure was rejected as evidence or mistaken for successful closure");
+    require(number(game, "Display_offers") == 0 && number(game, "Display_releases") == 0 &&
+        number(main, "Display_handled") == 0 && number(main, "Display_copied") == 0 &&
+        number(document, "GAME_rows") == 0 && number(document, "final_Title_actual_completed_presentations") == 0,
+        "GTL failure or cancellation fabricated a Display borrow, Host copy or presentation");
+}
+void failure_before_gtl_creation_has_no_clock_receipt() {
+    Trace trace;
+    report::EpochRetirement retirement{};
+    retirement.application_epoch = trace.epoch;
+    trace.close(retirement);
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    const auto game = epoch_row(document, "epochs", 1);
+    const auto receipt = value(game, "GTL");
+    require(flag(game, "GAME_retirement_observed") && !flag(game, "Runtime_retired") && !flag(game, "successful") &&
+        !flag(receipt, "observed") && !flag(receipt, "stopped") && !flag(receipt, "failed") &&
+        number(receipt, "offered") == 0 && number(receipt, "accepted") == 0 && number(receipt, "abandoned") == 0 &&
+        number(receipt, "drained") == 0 && number(receipt, "completed") == 0 &&
+        number(receipt, "failed_draws") == 0 && number(receipt, "cancelled") == 0,
+        "early failure without Runtime fabricated a GTL retirement");
+    const auto closure = value(document, "closure");
+    require(flag(closure, "GTL_draw_lease_balance") && lease_balance(document) && flag(document, "evidence_valid") &&
+        !flag(closure, "actual_component_closure") && !trace.recorder.native_complete(),
+        "early failure without GTL was treated as unbalanced work or successful closure");
 }
 void declined_display_borrow_and_cancellation_never_earn_presentation() {
     Trace trace;
@@ -663,7 +756,7 @@ void threshold_and_external_scope_are_exact() {
 void missing_faulted_or_cancelled_boundary_cannot_complete() {
     Publications publications;
     const auto terminal = publications.terminal();
-    for (unsigned variant = 0; variant != 13; ++variant) {
+    for (unsigned variant = 0; variant != 14; ++variant) {
         Trace trace;
         campaign_prefix(trace, publications.missing, terminal, variant == 0 ? 6 : -1, variant == 1);
         finish_title(trace, 120);
@@ -672,7 +765,7 @@ void missing_faulted_or_cancelled_boundary_cannot_complete() {
         bool cancel = true;
         switch (variant) {
         case 2: end.successful = false; break;
-        case 3: end.runtime_retired = false; break;
+        case 3: end.runtime_retired = false; end.gtl.reset(); break;
         case 4: end.input_stopped = false; break;
         case 5: end.audio_drained = false; break;
         case 6: end.driver_retired = false; break;
@@ -682,11 +775,22 @@ void missing_faulted_or_cancelled_boundary_cannot_complete() {
         case 10: cancel = false; break;
         case 11: end.reset_requested = true; break;
         case 12: end.disconnect_requested = true; break;
+        case 13: end.gtl.reset(); break;
         default: break;
         }
         trace.close(end, shutdown, cancel);
         require(trace.recorder.readable() && !trace.recorder.native_complete(),
             "missing/faulted/cancelled native boundary became a positive proof");
+        if (variant == 13) {
+            PrivateDirectory output;
+            const auto document = write_report(trace.recorder, output.path);
+            const auto game = epoch_row(document, "epochs", 1);
+            const auto closure = value(document, "closure");
+            require(flag(game, "Runtime_retired") && !flag(value(game, "GTL"), "observed") &&
+                lease_balance(document) && !flag(closure, "GTL_draw_lease_balance") &&
+                !flag(closure, "actual_component_closure") && !flag(document, "evidence_valid"),
+                "retired Runtime without a GTL snapshot appeared balanced or tainted the GAME/Host receipt");
+        }
     }
     Trace missing_epoch;
     campaign_prefix(missing_epoch, publications.missing, terminal);
@@ -931,6 +1035,9 @@ int main() try {
     rejected_sample_remains_an_acquired_transfer_not_a_completed_read();
     independently_balanced_transfer_tokens_must_match_across_writers();
     invalid_input_terminals_are_readable_negative_evidence();
+    gtl_terminal_submission_is_not_a_drained_draw();
+    failed_gtl_draw_balances_without_presentation_credit();
+    failure_before_gtl_creation_has_no_clock_receipt();
     declined_display_borrow_and_cancellation_never_earn_presentation();
     invalid_display_leases_preserve_the_shutdown_barrier();
     epoch_reused_serial_and_ordinal_remain_distinct();

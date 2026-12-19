@@ -414,12 +414,15 @@ Rejection record:
 
 `--terminal-report campaign|cold-boot DIRECTORY` observes the actual
 `game_main → game_owner::Owner → Runtime` path, not a direct-Runtime diagnostic.
-Disabled mode constructs no recorder. The v2 report reconciles bounded GAME and
+Disabled mode constructs no recorder. The v3 report reconciles bounded GAME and
 main ledgers after join. Input records distinguish an accepted ticket, actual
 publication, cancellation, and a Host transfer returned or withdrawn. Display
 records distinguish the offered borrow, main's copy or decline, and GAME's
 release. A copy ACK or FrameToken release is not presentation credit; actual
 Host completion remains attributed to its original entry across scene retirement.
+The GTL clock also reports each offered draw as abandoned or accepted, and each
+accepted draw as drained with a completed, failed, or cancelled outcome. This
+includes failures before a display offer and is not a separate GPU fence.
 Unresolved or mismatched leases invalidate the evidence without hiding a report
 whose owners have actually retired.
 

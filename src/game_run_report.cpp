@@ -47,6 +47,12 @@ bool terminals_balance(std::uint64_t issued, std::uint64_t a, std::uint64_t b,
     return a <= issued && b <= issued - a && c <= issued - a - b && d == issued - a - b - c;
 }
 
+bool gtl_draws_balance(const host::ClockStats& stats) noexcept {
+    return terminals_balance(stats.draws_offered, stats.submissions, stats.draws_abandoned) &&
+        stats.submissions == stats.terminals &&
+        terminals_balance(stats.terminals, stats.draws_completed, stats.draws_failed, stats.draws_cancelled);
+}
+
 // Only bounded live slots retain tokens. The numeric owner discriminator may
 // be compared post-join without using a pointer to the now-destroyed Service.
 struct InputIssuance {
@@ -436,6 +442,22 @@ struct Json {
     void field(const char* name, std::uint64_t value) noexcept { text(name); number(value); }
     void flag(const char* name, bool value) noexcept { text(name); boolean(value); }
 };
+void emit_gtl(Json& json, const std::optional<GtlRetirement>& snapshot) noexcept {
+    constexpr GtlRetirement unobserved{};
+    const auto& gtl = snapshot ? *snapshot : unobserved;
+    const auto& stats = gtl.stats;
+    json.flag(",\"GTL\":{\"observed\":", snapshot.has_value());
+    json.flag(",\"stopped\":", gtl.stopped);
+    json.flag(",\"failed\":", gtl.failed);
+    json.field(",\"offered\":", stats.draws_offered);
+    json.field(",\"accepted\":", stats.submissions);
+    json.field(",\"abandoned\":", stats.draws_abandoned);
+    json.field(",\"drained\":", stats.terminals);
+    json.field(",\"completed\":", stats.draws_completed);
+    json.field(",\"failed_draws\":", stats.draws_failed);
+    json.field(",\"cancelled\":", stats.draws_cancelled);
+    json.text("}");
+}
 void emit_save(Json& json, const SaveFacts& facts) noexcept {
     json.flag("{\"available\":", facts.available);
     json.flag(",\"fields_valid\":", facts.fields_valid);
@@ -620,7 +642,8 @@ struct Recorder::Impl {
         return true;
     }
     struct Summary {
-        bool evidence_valid = true, component_closure = true, lease_balance = true, native = false;
+        bool evidence_valid = true, component_closure = true, lease_balance = true, gtl_lease_balance = true;
+        bool native = false;
         bool fresh_boot = false, loaded_boot = false, initial_title = false, name = false, oak = false;
         bool continued_oak = false, terminal_save = false, credits = false, active_final_title = false;
         unsigned course_mask = 0;
@@ -639,12 +662,24 @@ struct Recorder::Impl {
             !game.last_unrecorded_epoch && !main.overflow_epoch &&
             game.epoch_count == main.epoch_count && game.leases.last_display == main.leases.last_display &&
             (!main.leases.input.owner || game.leases.input.owner == main.leases.input.owner);
+        summary.gtl_lease_balance = !game.last_unrecorded_epoch;
         if (!game.epoch_count || game.epoch_count != main.epoch_count) summary.component_closure = false;
         for (std::size_t i = 0; i != game.epoch_count; ++i) {
             const auto& epoch = game.epochs[i];
             const auto& end = epoch.retirement;
             if (!epoch.observed_retirement || !end.successful || !end.runtime_retired || !end.input_stopped ||
                 !end.audio_drained || !end.driver_retired) summary.component_closure = false;
+            if (end.gtl) {
+                const auto& gtl = *end.gtl;
+                if (!end.runtime_retired || !gtl.stopped || !gtl_draws_balance(gtl.stats))
+                    summary.gtl_lease_balance = false;
+                // A failed terminal can be fully accounted for without proving native success.
+                if (!gtl.stopped || gtl.failed || gtl.stats.draws_failed) summary.component_closure = false;
+            } else if (!epoch.observed_retirement || end.runtime_retired || end.successful) {
+                // Only observed unsuccessful retirement before Runtime needs no GTL snapshot.
+                summary.gtl_lease_balance = false;
+                summary.component_closure = false;
+            }
             if (i >= main.epoch_count || main.epochs[i].id != epoch.id) {
                 summary.component_closure = false;
                 summary.lease_balance = false;
@@ -685,6 +720,7 @@ struct Recorder::Impl {
             const auto* failure = game.leases.failure ? game.leases.failure : main.leases.failure;
             invalidate(failure ? failure : "GAME/Host lease accounting does not reconcile");
         }
+        if (!summary.gtl_lease_balance) invalidate("GTL draw lease accounting does not reconcile");
         // Qualification is local to the terminal epoch. Earlier/reset epochs
         // remain explicit diagnostics; their masks/results cannot fill its gaps.
         if (game.epoch_count) summary.epoch = game.epochs[game.epoch_count - 1].id;
@@ -1166,7 +1202,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
             !write_bytes(output.files[2], boot_bytes.data(), boot_bytes.size()) || !output.finish(2)))
             return fail("cannot publish whole immutable completed Boot load image");
         Json json{output.files[0]};
-        json.text("{\n\"schema\":\"35mmisle.shipping-terminal.v2\",\n\"purpose\":");
+        json.text("{\n\"schema\":\"35mmisle.shipping-terminal.v3\",\n\"purpose\":");
         json.string(purpose_name(state.purpose));
         json.flag(",\n\"native_boundary_complete\":", summary.native);
         json.flag(",\n\"evidence_valid\":", summary.evidence_valid);
@@ -1188,6 +1224,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
         json.flag(",\"actual_component_closure\":", summary.component_closure);
         json.flag(",\"GAME_Host_lease_balance\":", summary.lease_balance);
         json.flag(",\"pending_identity_remains\":", state.main.has_pending);
+        json.flag(",\"GTL_draw_lease_balance\":", summary.gtl_lease_balance);
         json.text("},\n\"predicate\":{");
         json.field("\"terminal_epoch\":", summary.epoch);
         json.flag(",\"fresh_completed_Boot\":", summary.fresh_boot);
@@ -1273,6 +1310,7 @@ bool Recorder::write(const std::filesystem::path& directory, std::array<char, 51
             json.field(",\"GAME_transfers_withdrawn\":", game.withdrawn_serial != 0);
             json.field(",\"Display_offers\":", game.offered.count);
             json.field(",\"Display_releases\":", game.released);
+            emit_gtl(json, end.gtl);
             json.text("}");
         }
         json.text("\n],\n\"Host_epochs\":[");

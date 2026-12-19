@@ -523,6 +523,13 @@ struct Owner::Impl {
         std::unique_ptr<application::Runtime> runtime;
         std::optional<game::State> state;
         std::optional<NativeDisplay> native_display;
+        const auto retire_runtime=[&] {
+            progress.unbind();runtime.reset();native_display.reset();
+            if (closure) {
+                closure->runtime_retired=true;
+                closure->gtl=game_run_report::GtlRetirement{clock.stats(),clock.stopped(),clock.failed()};
+            }
+        };
         try {
             feedback(station.available()?"connected (F9 to disconnect)":"disconnected (F9 to connect)");
             if (station.available()) input.bind_printer(&station);
@@ -592,9 +599,7 @@ struct Owner::Impl {
                         }
                         if (runtime->error()!=ISLE_GAME_OK) retain(result.message,runtime->message());
                         if (progress.status()==host::ProgressStatus::failed) retain(result.message,progress.message());
-                        progress.unbind();
-                        runtime.reset();native_display.reset();
-                        if (closure) closure->runtime_retired=true;
+                        retire_runtime();
                     }
                 }
             }
@@ -611,8 +616,7 @@ struct Owner::Impl {
                 (void)runtime->pump(host::Progress::raw(tick));
                 (void)NativeDisplay::service(&*native_display);(void)progress.idle();
             }
-            progress.unbind();runtime.reset();native_display.reset();
-            if (closure) closure->runtime_retired=true;
+            retire_runtime();
         }
         state.reset();
         if (initialized) {

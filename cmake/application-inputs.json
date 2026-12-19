@@ -1300,10 +1300,10 @@
       "sha256": "c0946361abeffd8c11368c46c19759d687023ee06155ee1c53acd90c16436572"
     },
     "src/host_clock.hpp": {
-      "sha256": "4ca56a806ffac2e2c36a0239d2142536eb774d6ad8b911a9559ec9de6dbba4ba"
+      "sha256": "14679529f986282b2061b910cdbc2fe1e182fc29d5a3a9c68a74898134c5a2aa"
     },
     "src/host_clock.cpp": {
-      "sha256": "e9cf3932229019f65ca03d701a54d669fd74e91467ec505055bdc5fa47ae3b43"
+      "sha256": "06f52d980f572216944933ecac9d2bd45f27e362d3209d5b7d01b897ce85371a"
     },
     "include/35mmisle/game_input.hpp": {
       "sha256": "c9c3fa95514b009530d2de7f8e485d5a7318670b5e75b5adbd9e4f1b7d4f1c7f"

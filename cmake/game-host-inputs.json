@@ -5,7 +5,7 @@
   "terminal_evidence": {
     "option": "--terminal-report campaign|cold-boot DIRECTORY",
     "path": "The actual shipping game_main/Owner/Runtime path; disabled by default, not the direct-Runtime diagnostic consumer.",
-    "observation": "Bounded separate GAME/main ledgers reconcile Input ticket terminals, returned or withdrawn transfers, and display borrow copy/decline/release per epoch. Only actual completed Host presentation earns presentation credit. Save and Boot use genuine owning publications.",
+    "observation": "Bounded separate GAME/main ledgers reconcile Input ticket terminals, returned or withdrawn transfers, and display borrow copy/decline/release per epoch. GTL records actual draw abandonment and accepted terminal drain separately from display and GPU ownership. Only actual completed Host presentation earns presentation credit. Save and Boot use genuine owning publications.",
     "privacy_and_behavior": "No live payload, Source/profile/Store inspection, controller feedback, automatic stopping, new scheduling or pacing. Serialize only after native-owned shutdown and worker join.",
     "scope": "Native terminal boundary evidence only. First-Mew acquisition timing needs independent public pixels; whole-tree/EOF/sealed-image/lease/Parent acceptance and real second executable Boot remain separate."
   },

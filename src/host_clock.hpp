@@ -23,9 +23,12 @@ enum class ClockError { none, full, closed, invalid, stale, duplicate, not_ready
 enum class Terminal { completed, failed, cancelled };
 enum class ActionKind { wait, update, draw, paused, stopped };
 struct ClockAction { ActionKind kind = ActionKind::wait; FrameToken token{}; };
+// Lifetime totals: resetting a stopped clock preserves these counters.
 struct ClockStats {
     std::uint64_t retraces = 0, dropped_retraces = 0, updates = 0;
     std::uint64_t submissions = 0, skipped_draws = 0, terminals = 0;
+    std::uint64_t draws_offered = 0, draws_abandoned = 0;
+    std::uint64_t draws_completed = 0, draws_failed = 0, draws_cancelled = 0;
 };
 class GtlClock final {
   public:
@@ -60,7 +63,11 @@ class GtlClock final {
     ClockStats stats() const noexcept { return stats_; }
   private:
     enum class Phase { boundary, ticks, updating, context, drawing, paused, draining, stopped };
-    struct Slot { FrameToken token{}; bool active = false, accepted = false, pending = false; };
+    struct Slot {
+        FrameToken token{};
+        bool active = false, accepted = false, pending = false;
+        Terminal terminal = Terminal::completed; // Meaningful only while pending.
+    };
     static bool valid(ClockConfig) noexcept;
     void drain_completions() noexcept;
     bool any_active() const noexcept;

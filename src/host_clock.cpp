@@ -52,9 +52,14 @@ void GtlClock::drain_completions() noexcept {
         completion_head_ = (completion_head_ + 1) % completions_.size();
         --completion_count_;
         auto& slot = slots_[completion.context];
-        // Admission already validated identity and reserved one terminal.
+        // Admission validated the exact token; its slot stays active until drain.
         slot.active = slot.pending = false;
         ++stats_.terminals;
+        switch (slot.terminal) {
+        case Terminal::completed: ++stats_.draws_completed; break;
+        case Terminal::failed: ++stats_.draws_failed; break;
+        case Terminal::cancelled: ++stats_.draws_cancelled; break;
+        }
     }
 }
 ClockAction GtlClock::poll() noexcept {
@@ -104,6 +109,8 @@ ClockAction GtlClock::poll() noexcept {
                 slot.active = true;
                 slot.accepted = slot.pending = false;
                 phase_ = Phase::drawing;
+                // Issued serials bound all lease counters, including across reset.
+                ++stats_.draws_offered;
                 return {ActionKind::draw, slot.token};
             }
             if (stop_requested_) break;
@@ -156,6 +163,7 @@ ClockError GtlClock::abandon_draw(FrameToken token) noexcept {
     if (slot.token != token) return ClockError::stale;
     if (phase_ != Phase::drawing || !slot.active || slot.accepted) return ClockError::not_ready;
     slot.active = false;
+    ++stats_.draws_abandoned;
     stop_requested_ = true;
     phase_ = Phase::draining;
     return ClockError::none;
@@ -172,6 +180,7 @@ ClockError GtlClock::offer_terminal(FrameToken token, Terminal terminal) noexcep
     if (completion_count_ == completions_.size()) return ClockError::full;
     completions_[(completion_head_ + completion_count_) % completions_.size()] = token;
     ++completion_count_;
+    slot.terminal = terminal;
     slot.pending = true;
     if (terminal == Terminal::failed || (terminal == Terminal::cancelled && !stop_requested_)) {
         failed_ = true;

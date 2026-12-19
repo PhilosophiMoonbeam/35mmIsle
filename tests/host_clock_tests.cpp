@@ -10,6 +10,12 @@ using namespace isle::host;
 void check(bool condition, const char* description) {
     if (!condition) throw std::runtime_error(description);
 }
+void check_drained_draws(const GtlClock& clock, std::uint64_t completed, std::uint64_t failed,
+                         std::uint64_t cancelled, const char* description) {
+    const auto stats = clock.stats();
+    check(stats.terminals == completed + failed + cancelled && stats.draws_completed == completed &&
+          stats.draws_failed == failed && stats.draws_cancelled == cancelled, description);
+}
 FrameToken submit(GtlClock& clock) {
     check(clock.offer_retraces() == ClockError::none, "one retrace admitted");
     check(clock.poll().kind == ActionKind::update, "retrace permits update");
@@ -65,28 +71,48 @@ void context_leases() {
     check(clock.offer_retraces(6) == ClockError::full, "ticks stay bounded during context wait");
     check(clock.poll().kind == ActionKind::wait && clock.stats().updates == 3,
           "blocking draw cannot run another update");
-    check(clock.offer_terminal(first, Terminal::completed) == ClockError::none, "real terminal admitted");
-    check(clock.offer_terminal(first, Terminal::completed) == ClockError::duplicate,
-          "duplicate pending terminal cannot retire twice");
+    check(clock.offer_terminal(second, Terminal::completed) == ClockError::none,
+          "newer consumer can complete before the older one");
+    check(clock.offer_terminal(second, Terminal::failed) == ClockError::duplicate,
+          "duplicate pending terminal cannot reclassify completion");
+    check_drained_draws(clock, 0, 0, 0, "queued terminal is not counted before drain");
     const auto third = clock.poll();
-    check(third.kind == ActionKind::draw && third.token.context == 0 && third.token != first,
-          "only retired context reused with new identity");
+    check(third.kind == ActionKind::draw && third.token.context == second.context && third.token != second,
+          "out-of-order drain reuses only the exact retired context");
+    check(clock.stats().draws_offered == 3 && clock.stats().submissions == 2,
+          "offered token counts before transport accepts it");
     check(clock.accept_draw(third.token) == ClockError::none, "third draw admitted");
-    check(clock.offer_terminal(first, Terminal::completed) == ClockError::stale,
+    check(clock.offer_terminal(second, Terminal::failed) == ClockError::stale,
           "old completion cannot retire reused context");
     check(clock.poll().kind == ActionKind::update, "buffered ticks release exactly next update");
     check(clock.finish_update() == ClockError::none && clock.poll().kind == ActionKind::wait,
           "new update still waits for actual terminal");
-    check(clock.stats().updates == 4 && clock.stats().terminals == 1,
-          "one terminal and one drained tick batch have exact effects");
-    check(clock.offer_terminal(second, Terminal::completed) == ClockError::none, "second terminal");
+    check(clock.stats().updates == 4, "one buffered tick batch permits exactly one more update");
+    check_drained_draws(clock, 1, 0, 0, "only the exact drained completion counts, not duplicate or stale reports");
+    check(clock.offer_terminal(first, Terminal::completed) == ClockError::none, "older consumer finally completes");
     const auto fourth = clock.poll();
-    check(fourth.kind == ActionKind::draw && fourth.token.context == 1, "second context retires independently");
+    check(fourth.kind == ActionKind::draw && fourth.token.context == first.context && fourth.token != first,
+          "older context retires independently");
+    check(clock.offer_terminal(fourth.token, Terminal::failed) == ClockError::not_ready,
+          "an unaccepted draw cannot have a consumer terminal");
+    check(clock.abandon_draw(third.token) == ClockError::not_ready && clock.stats().draws_abandoned == 0,
+          "abandon cannot count an already accepted draw");
     check(clock.abandon_draw(fourth.token) == ClockError::none, "unadmitted producer can cancel safely");
+    const auto abandoned = clock.stats();
+    check(abandoned.draws_offered == 4 && abandoned.submissions == 3 && abandoned.draws_abandoned == 1,
+          "abandon resolves an offer without accepting it");
     check(clock.poll().kind == ActionKind::wait, "stop waits for remaining accepted consumer");
     check(clock.offer_terminal(third.token, Terminal::cancelled) == ClockError::none, "last consumer ceased");
+    check_drained_draws(clock, 2, 0, 0, "queued cancellation and producer abandon are not drained terminals");
     check(clock.poll().kind == ActionKind::stopped && !clock.failed(), "cancelled shutdown drains without fake completion");
+    check(clock.offer_terminal(third.token, Terminal::completed) == ClockError::duplicate,
+          "already drained token cannot be counted again");
+    check_drained_draws(clock, 2, 0, 1, "stopped clock counts cancellation separately from completion");
     check(clock.reset({}) == ClockError::none, "quiescent reset opens new epoch");
+    const auto reset = clock.stats();
+    check(reset.draws_offered == 4 && reset.submissions == 3 && reset.draws_abandoned == 1,
+          "reset retains cumulative offers, admissions and abandons");
+    check_drained_draws(clock, 2, 0, 1, "reset retains cumulative terminal outcomes");
     const auto replacement = submit(clock);
     check(replacement.epoch != first.epoch && replacement.serial > third.token.serial,
           "reset preserves lifetime serial and changes epoch");
@@ -95,6 +121,13 @@ void context_leases() {
     const auto foreign_token = submit(foreign);
     check(clock.offer_terminal(foreign_token, Terminal::completed) == ClockError::stale,
           "same-slot foreign owner cannot complete this service");
+    clock.request_stop();
+    check(clock.offer_terminal(replacement, Terminal::completed) == ClockError::none &&
+          clock.poll().kind == ActionKind::stopped, "only the replacement token can retire the new lease");
+    const auto stopped = clock.stats();
+    check(stopped.draws_offered == 5 && stopped.submissions == 4 && stopped.draws_abandoned == 1,
+          "next stopped epoch adds to prior lease totals");
+    check_drained_draws(clock, 3, 0, 1, "next stopped epoch adds only the new completion");
 }
 void opportunistic_and_pause() {
     GtlClock clock({1, 1, 2, false, 0});
@@ -104,8 +137,9 @@ void opportunistic_and_pause() {
           "opportunistic update continues with busy contexts");
     check(clock.finish_update() == ClockError::none && clock.poll().kind == ActionKind::wait,
           "opportunistic draw skips rather than waits");
-    check(clock.stats().updates == 3 && clock.stats().submissions == 2 && clock.stats().skipped_draws == 1,
-          "skipped draw does not skip game logic");
+    const auto skipped = clock.stats();
+    check(skipped.updates == 3 && skipped.draws_offered == 2 && skipped.submissions == 2 &&
+          skipped.skipped_draws == 1, "skipped draw still runs game logic but never issues a draw lease");
     check(clock.request_pause() == ClockError::none && clock.resume() == ClockError::not_ready,
           "early resume is not a stored wake acknowledgement");
     check(clock.offer_retraces() == ClockError::none && clock.poll().kind == ActionKind::update,
@@ -128,9 +162,11 @@ void failure_and_wrap() {
           "pause with a live accepted consumer");
     check(paused.offer_terminal(paused_frame, Terminal::failed) == ClockError::none,
           "execution failure delivered while paused");
+    check_drained_draws(paused, 0, 0, 0, "failed offer closes admission without prematurely counting a drain");
     check(paused.offer_retraces() == ClockError::closed && paused.failed() &&
           paused.poll().kind == ActionKind::stopped,
           "failure immediately closes admission and wakes paused shutdown without resume");
+    check_drained_draws(paused, 0, 1, 0, "paused shutdown drains exactly one failed draw");
     GtlClock clock({1, 1, 2, true, UINT32_MAX});
     const auto first = submit(clock);
     check(clock.frame() == 0, "original frame low word wraps deliberately");
@@ -140,8 +176,11 @@ void failure_and_wrap() {
     check(clock.poll().kind == ActionKind::wait && clock.failed(), "failure stops but preserves other borrow");
     check(clock.reset({}) == ClockError::not_ready, "reset cannot invalidate live consumer");
     check(clock.offer_terminal(second, Terminal::cancelled) == ClockError::none, "peer execution ceased");
-    check(clock.poll().kind == ActionKind::stopped && clock.stats().terminals == 2,
-          "failed generation resolves every accepted consumer");
+    check_drained_draws(clock, 0, 1, 0, "first failed draw drained while the peer cancellation remains queued");
+    check(clock.poll().kind == ActionKind::stopped, "failed generation resolves every accepted consumer");
+    check_drained_draws(clock, 0, 1, 1, "failure and peer cancellation count as distinct terminal outcomes");
+    check(clock.reset({}) == ClockError::none && !clock.failed(), "reset clears stop failure for the new epoch");
+    check_drained_draws(clock, 0, 1, 1, "reset retains both drained outcomes from failed epoch");
     GtlClock cancelled({});
     check(cancelled.offer_retraces() == ClockError::none && cancelled.poll().kind == ActionKind::update,
           "update reserved before cancellation");

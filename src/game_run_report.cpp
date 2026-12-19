@@ -529,9 +529,11 @@ struct Recorder::Impl {
         game_host::Shutdown shutdown{};
         MainLeases leases{};
     };
+    // The element types provide their own defaults. Avoid aggregate
+    // initialization of these large arrays, which exhausts the MSVC heap.
     struct GamePartition {
-        std::array<GameRow, boundary_capacity> rows{};
-        std::array<GameEpoch, boundary_capacity> epochs{};
+        std::array<GameRow, boundary_capacity> rows;
+        std::array<GameEpoch, boundary_capacity> epochs;
         std::size_t row_count = 0, epoch_count = 0;
         LeasePartition<GameLiveLeases> leases{};
         std::uint64_t last_unrecorded_epoch = 0;
@@ -544,8 +546,8 @@ struct Recorder::Impl {
         std::uint64_t first_durable_mew_generation = 0;
     } game;
     struct MainPartition {
-        std::array<MainRow, boundary_capacity> rows{};
-        std::array<MainEpoch, boundary_capacity> epochs{};
+        std::array<MainRow, boundary_capacity> rows;
+        std::array<MainEpoch, boundary_capacity> epochs;
         std::size_t high_row = 0, epoch_count = 0;
         LeasePartition<MainLiveLeases> leases{};
         std::uint64_t overflow_epoch = 0;

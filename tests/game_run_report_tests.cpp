@@ -1012,6 +1012,8 @@ void bounded_exhaustion_stays_negative_without_changing_caller() {
     report::Recorder recorder(report::Purpose::campaign);
     for (std::size_t i = 0; i != report::boundary_capacity; ++i) {
         app::EntryIntent entry{static_cast<std::uint64_t>(i) + 1, ISLE_APPLICATION_ENTRY_TITLE, 8};
+        if (i + 1 == report::boundary_capacity)
+            require(recorder.game_frame(1, entry, 1).row == i, "final in-capacity entry was not recorded");
         app::SceneRetirementView view{};
         view.entry = &entry;
         recorder.game_retired(1, view);

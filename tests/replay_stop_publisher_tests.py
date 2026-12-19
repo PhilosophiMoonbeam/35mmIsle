@@ -380,8 +380,14 @@ class ReplayStopPublisherTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.exercise(mode)
 
+    def test_short_hold_releases_without_another_capture(self):
+        self.exercise("lease")
+
+    def test_short_hold_releases_while_capture_reply_is_blocked(self):
+        self.exercise("backpressure")
+
     def test_holds_release_before_finish_or_author_exit(self):
-        for mode in sorted(HOLD_CASES):
+        for mode in sorted(HOLD_CASES - {"lease", "backpressure"}):
             with self.subTest(mode=mode):
                 self.exercise(mode)
 

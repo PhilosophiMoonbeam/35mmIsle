@@ -503,13 +503,42 @@ class NativeCustodyTests(unittest.TestCase):
 
     def test_unadmitted_provider_is_refused_before_constructor_or_behavior(self):
         self.manifest()
-        receipt = self.run_target(target=self.evil)
+        alias = self.evil.with_name('unapproved\nprovider.so')
+        self.evil.rename(alias)
+        with self.supervisor(target=alias) as supervisor:
+            handle_event = supervisor.event
+
+            def handle_after_fatal_exit(packet):
+                if custody.EVENT.unpack_from(packet)[2] == 7:
+                    # Order the real wait status before interpretation of the
+                    # queued terminal packet; an ACK must not be needed to exit.
+                    deadline = time.monotonic() + 2
+                    while not supervisor.reaped:
+                        supervisor.reap()
+                        self.assertLess(time.monotonic(), deadline, 'native FATAL did not exit')
+                        if not supervisor.reaped:
+                            time.sleep(.001)
+                handle_event(packet)
+
+            supervisor.event = handle_after_fatal_exit
+            receipt = supervisor.run()
         self.assertFalse(receipt['admitted'])
         self.assertTrue(receipt['activated'])
         self.assertTrue(receipt['preinit'])
+        self.assertIn('event process/thread identity mismatch: no verified live native witness;',
+                      receipt['failure'])
+        self.assertTrue(receipt['failure'].endswith(
+            f'; unverified terminal detail: unapproved search alias: {os.fsencode(alias)!r}'))
+        *accepted, terminal = self.events()
+        self.assertFalse(terminal['accepted'])
+        self.assertEqual(receipt['event_count'], accepted[-1]['serial'])
+        self.assertEqual(receipt['target_exit_code'], 126)
         self.assertNotIn('UNADMITTED_CONSTRUCTOR', receipt['streams']['stdout']['preview_utf8'])
         self.assertNotIn('native-answer=', receipt['streams']['stdout']['preview_utf8'])
         self.assertTrue(receipt['target_reaped'])
+        self.assertTrue(receipt['owned_tree_retired'])
+        self.assertTrue(receipt['retained_through_reaping'])
+        self.assertTrue(receipt['retained_fds_closed'])
 
     def test_absolute_namespace_root_bypass_is_refused(self):
         self.manifest()

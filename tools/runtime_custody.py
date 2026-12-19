@@ -54,6 +54,7 @@ ACK = struct.Struct('<4Q')
 ROLES = {'application': 1, 'loader': 2, 'auditor': 3, 'provider': 4}
 KINDS = {1: 'activate', 2: 'search', 3: 'open', 4: 'activity',
          5: 'preinit', 6: 'close', 7: 'fatal'}
+_FATAL_LABELS = {0: 'message', 1: 'unapproved search alias', 2: 'unapproved open object name'}
 PAGE = os.sysconf('SC_PAGE_SIZE')
 SEALS = 15
 # Linux UAPI commands; Python need not export the build host's optional macros.
@@ -282,6 +283,16 @@ def _origin_readable(channel):
     poll = select.poll()
     poll.register(channel, select.POLLIN)
     return bool(poll.poll(0))
+
+
+def _fatal_detail(packet, namespace, index, bias, flags, cookie, length):
+    label = _FATAL_LABELS.get(flags)
+    if (label is None or namespace != NO_NAMESPACE or index != NO_IMAGE
+            or bias != 0 or cookie != 0 or length > 4096 or len(packet) != EVENT.size + length
+            or packet.find(b'\0', EVENT.size) != -1):
+        return None
+    # repr(bytes) is single-line and preserves even non-UTF-8 alias bytes.
+    return f'{label}: {packet[EVENT.size:]!r}'
 
 
 class Supervisor:
@@ -721,19 +732,26 @@ class Supervisor:
             except OSError as error:
                 identity_failure = f'cannot verify witness thread-group membership (errno {error.errno})'
         if identity_failure is not None:
-            raise CustodyError(f'event process/thread identity mismatch: {identity_failure}; '
-                               f'event={KINDS[kind]} serial={serial} root={self.pid} '
-                               f'packet_pid={pid} packet_tid={tid} witness_tid={live_tid}')
+            refusal = (f'event process/thread identity mismatch: {identity_failure}; '
+                       f'event={KINDS[kind]} serial={serial} root={self.pid} '
+                       f'packet_pid={pid} packet_tid={tid} witness_tid={live_tid}')
+            if kind == 7 and pid == self.pid and tid > 0 and live_tid is None:
+                detail = _fatal_detail(packet, namespace, index, bias, flags, cookie, length)
+                if detail is not None:
+                    refusal += '; unverified terminal detail: ' + detail
+            raise CustodyError(refusal)
         require(length <= 4096 and len(packet) == EVENT.size + length and b'\0' not in packet[EVENT.size:],
                 'event name length/record mismatch')
-        name = os.fsdecode(packet[EVENT.size:])
         require(index == NO_IMAGE or index < len(self.images), 'event image index out of range')
-        require(kind == 7 or ((kind == 1) == (not self.activated)), 'missing/repeated activation')
+        if kind == 7:
+            detail = _fatal_detail(packet, namespace, index, bias, flags, cookie, length)
+            require(detail is not None, 'malformed native audit fatal')
+            raise CustodyError('native audit fatal: ' + detail)
+        require((kind == 1) == (not self.activated), 'missing/repeated activation')
+        name = os.fsdecode(packet[EVENT.size:])
         record = {'serial': serial, 'kind': KINDS[kind], 'pid': pid, 'tid': tid,
                   'namespace_id': namespace, 'image_index': index, 'load_bias': bias,
                   'flags': flags, 'cookie': cookie, 'name': name}
-        if kind == 7:
-            raise CustodyError('native audit fatal: ' + name + ' (reason ' + str(flags) + ')')
         opened = None
         if kind == 1:
             require(index == self.auditor.index and namespace == NO_NAMESPACE and cookie == 0

@@ -36,6 +36,11 @@ enum IsleCustodyEventKind {
     ISLE_CUSTODY_CLOSE = 6,
     ISLE_CUSTODY_FATAL = 7
 };
+enum IsleCustodyFatalFlags {
+    ISLE_CUSTODY_FATAL_MESSAGE = 0,
+    ISLE_CUSTODY_FATAL_SEARCH_ALIAS = 1,
+    ISLE_CUSTODY_FATAL_OPEN_NAME = 2
+};
 
 struct IsleCustodyConfig {
     uint64_t magic, version, total_bytes, supervisor_pid;
@@ -53,7 +58,10 @@ struct IsleCustodyAlias {
  * a trailing NUL. Each nonfatal event must receive the matching accepted ACK
  * before its loader callback returns. An unknown request/object, invalid config,
  * short/malformed channel record, rejected ACK or overflow terminates the whole
- * target with exit_group(126); no permissive host fallback is allowed. */
+ * target with exit_group(126); no permissive host fallback is allowed. FATAL
+ * is a best-effort terminal diagnostic with no ACK. Its flags distinguish
+ * generic message bytes, rejected search alias bytes, and rejected open name
+ * bytes. The payload is bounded by ISLE_CUSTODY_MAX_NAME. */
 /* OPEN alone supplies an actual namespace/load bias. Other callbacks use
  * NO_NAMESPACE/zero and a referrer token; the supervisor joins its OPEN ledger.
  * OPEN assigns ((unique_object_serial << 9) | (image_index + 1)); low nine bits

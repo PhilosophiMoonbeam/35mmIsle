@@ -127,24 +127,29 @@ static long send_record(const struct IsleCustodyEvent *event, const char *name,
                            (long)(uintptr_t)&message, flags | MSG_NOSIGNAL);
 }
 
-__attribute__((noreturn)) static void fatal(const char *reason)
+__attribute__((noreturn)) static void reject(uint64_t flags, const char *detail,
+                                            uint64_t length)
 {
-    uint64_t length = 0;
-    uint64_t serial;
+    uint64_t serial = next_event_serial();
     struct IsleCustodyEvent event;
-    while (length < ISLE_CUSTODY_MAX_NAME && reason[length] != '\0') {
-        ++length;
-    }
-    serial = next_event_serial();
     if (serial != 0) {
         make_event(&event, serial, ISLE_CUSTODY_FATAL,
                    ISLE_CUSTODY_NO_NAMESPACE, ISLE_CUSTODY_NO_IMAGE,
-                   0, 0, 0, length);
+                   0, flags, 0, length);
         /* A dead/rejected channel must not prevent process termination. A
          * successfully queued seqpacket survives exit for the parent to drain. */
-        (void)send_record(&event, reason, length, MSG_DONTWAIT);
+        (void)send_record(&event, detail, length, MSG_DONTWAIT);
     }
     terminate_process();
+}
+
+__attribute__((noreturn)) static void fatal(const char *reason)
+{
+    uint64_t length = 0;
+    while (length < ISLE_CUSTODY_MAX_NAME && reason[length] != '\0') {
+        ++length;
+    }
+    reject(ISLE_CUSTODY_FATAL_MESSAGE, reason, length);
 }
 
 static void lock_callback(void)
@@ -534,7 +539,7 @@ char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag)
     image = find_alias(custody_bytes, custody_aliases, custody_config->alias_count,
                        name, length);
     if (image == ISLE_CUSTODY_NO_IMAGE) {
-        fatal("loader requested an unapproved exact alias");
+        reject(ISLE_CUSTODY_FATAL_SEARCH_ALIAS, name, length);
     }
     path = (const char *)(custody_bytes + custody_images[image].path_offset);
     emit_event(ISLE_CUSTODY_SEARCH, ISLE_CUSTODY_NO_NAMESPACE, image, 0, flag,
@@ -581,7 +586,7 @@ unsigned int la_objopen(struct link_map *map, Lmid_t lmid, uintptr_t *cookie)
                                 custody_config->alias_count, map->l_name, length);
         }
         if (image == ISLE_CUSTODY_NO_IMAGE) {
-            fatal("loader opened an unapproved object name");
+            reject(ISLE_CUSTODY_FATAL_OPEN_NAME, map->l_name, length);
         }
     }
     if (object_serial == (UINT64_MAX >> 9)) {

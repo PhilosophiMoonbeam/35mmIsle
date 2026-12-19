@@ -24,6 +24,7 @@ from replay_stop_operator import Operator, OperatorError
 from replay_stop_seat import ProcessIdentity, Seat, SeatError
 from replay_stop_watchdog import WatchdogError, run_guarded
 from replay_stop_x11 import Observer
+from replay_stop_x11_fixture import create_synthetic_damage_mailbox
 
 
 FIXTURE = Path(__file__).with_name("replay_stop_x11_fixture.py")
@@ -316,7 +317,10 @@ class ReplayStopSeatTests(unittest.TestCase):
         with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, _):
             with self.observer(seat, child, manage_window=True) as x11:
                 with self.assertRaisesRegex(
-                    TimeoutError, "no verified fresh X11 target damage before initial paint deadline"
+                    TimeoutError,
+                    r"^no verified fresh X11 target damage before initial paint deadline\b.*"
+                    r"\bXDamage prearm=[0-9]+ armed=0 synthetic=0 stale_serial=0 "
+                    r"foreign_resource=0 shape_or_extent=0 eligible=0$",
                 ):
                     x11.wait_for_initial_paint(0.15)
                 self.assertEqual(child.request("READ"), "EMPTY")
@@ -324,6 +328,31 @@ class ReplayStopSeatTests(unittest.TestCase):
                     x11.wait_for_initial_paint(0.15)
                 with self.assertRaisesRegex(SeatError, "initial paint deadline"):
                     x11.arm()
+
+    def test_managed_initial_paint_counts_but_refuses_synthetic_damage(self):
+        with self.seat() as (seat, _, env), self.painter(env, "--startup-unfocused") as (child, xid):
+            with self.observer(seat, child, manage_window=True) as x11:
+                code = x11.keycode(ord(" "))
+                mailbox = create_synthetic_damage_mailbox(x11._dpy, x11._root)
+                # Leave time to arm before the XSendEvent and to drain it before the deadline.
+                child.send(f"SYNTH {mailbox} {xid} {x11.damage} {x11.damage_event_type} 750")
+                with self.assertRaises(TimeoutError) as refused:
+                    try:
+                        x11.wait_for_initial_paint(2.0)
+                    finally:
+                        self.assertEqual(child.read(), "ACK")
+                self.assertRegex(
+                    str(refused.exception),
+                    r"^no verified fresh X11 target damage before initial paint deadline\b.*"
+                    r"\bXDamage prearm=[0-9]+ armed=1 synthetic=1 stale_serial=0 "
+                    r"foreign_resource=0 shape_or_extent=0 eligible=0$",
+                )
+                with self.assertRaisesRegex(SeatError, "initial paint deadline"):
+                    x11.arm()
+                with self.assertRaisesRegex(SeatError, "initial paint deadline"):
+                    x11.transition(code, True, frozenset())
+                self.assertEqual(child.request("KEYMAP"), "KEYMAP EMPTY")
+                self.assertEqual(child.request("READ"), "EMPTY")
 
     def test_managed_observer_refuses_unadvertised_close(self):
         with self.seat() as (seat, _, env), self.painter(
@@ -398,9 +427,12 @@ class ReplayStopSeatTests(unittest.TestCase):
     def test_matching_synthetic_damage_is_not_fresh(self):
         with self.seat() as (seat, _, env), self.painter(env) as (child, xid):
             with self.observer(seat, child) as x11:
+                mailbox = create_synthetic_damage_mailbox(x11._dpy, x11._root)
                 x11.arm()
-                self.assertEqual(child.request(f"SYNTH {xid} {x11.damage} {x11.damage_event_type}"), "ACK")
-                with self.assertRaises((SeatError, TimeoutError)):
+                self.assertEqual(
+                    child.request(f"SYNTH {mailbox} {xid} {x11.damage} {x11.damage_event_type}"), "ACK"
+                )
+                with self.assertRaisesRegex(TimeoutError, "no fresh X11 target damage before capture deadline"):
                     x11.collect(0.15)
 
     def test_matching_pid_hint_does_not_authorize_wrong_window_owner(self):

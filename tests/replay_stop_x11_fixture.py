@@ -23,7 +23,9 @@ Send one newline-terminated ASCII command at a time (128 bytes max):
   CLONE                         open and close one actual same-PID X11 connection
   FOREIGN DOWN|UP <keycode>     send one fixture-owned XTEST key transition
   PID <decimal PID>             replace the painter's optional PID hint
-  SYNTH <XID> <damage> <type>    send a synthetic DamageNotify to the painter XID
+  SYNTH <mailbox> <XID> <damage> <type> [ms]
+                                send the mailbox owner a synthetic DamageNotify
+                                for the painter XID, optionally delayed (1–5000 ms)
   READ / READ_TIME              consume one server event: KEY +code, KEY -code,
                                 WM_CLOSE for WM_DELETE_WINDOW, or EMPTY.
                                 READ_TIME includes the key event's server time
@@ -55,7 +57,6 @@ _ZOOM_PALETTE = (0x401650, 0xCAAA31, 0x245FB5, 0xC03459)
 _BASELINE, _CHANGED, _ZOOMED = 0, 1, 2
 _KEY_PRESS, _KEY_RELEASE = 2, 3
 _KEY_MASK = (1 << 0) | (1 << 1)
-_FOCUS_CHANGE_MASK = 1 << 21
 _REVERT_TO_PARENT = 2
 _CURRENT_TIME = 0
 _XA_CARDINAL = 6
@@ -230,6 +231,20 @@ def _xlib():
         ("XFree", i, p),
         ("XSync", i, _DPY, i),
     ))
+
+
+def create_synthetic_damage_mailbox(display, root):
+    """Create an unmapped window on the receiving connection; it owns the lifetime."""
+    i, u, ul = C.c_int, C.c_uint, C.c_ulong
+    x = _load("libX11.so.6", (
+        ("XCreateSimpleWindow", _XID, _DPY, _XID, i, i, u, u, u, ul, ul),
+        ("XSync", i, _DPY, i),
+    ))
+    window = x.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+    if not window:
+        raise _Failure("DAMAGE_MAILBOX")
+    x.XSync(display, False)
+    return window
 
 
 @_IO_ERROR_HANDLER
@@ -409,7 +424,7 @@ class _Painter:
             raise _Failure("KEYBOARD")
         return f"REPEAT {state.global_auto_repeat}"
 
-    def _synthetic_damage(self, window, damage, kind):
+    def _synthetic_damage(self, mailbox, window, damage, kind):
         if window != self.window:
             raise _Failure("COMMAND")
         if self.damage_lib is None:
@@ -428,8 +443,9 @@ class _Painter:
             level=_DAMAGE_REPORT_NONEMPTY, timestamp=1, area=_Rectangle(0, 0, _WIDTH, _HEIGHT),
             geometry=_Rectangle(_X, _Y, _WIDTH, _HEIGHT),
         )
-        # XSendEvent routes by the selected core mask, not by the Damage object.
-        if not self.x.XSendEvent(self.dpy, window, False, _FOCUS_CHANGE_MASK, C.byref(event)):
+        # Filtered extension events do not route via core event selections.
+        # A zero mask sends directly to the mailbox owner without changing the payload.
+        if not self.x.XSendEvent(self.dpy, mailbox, False, 0, C.byref(event)):
             raise _Failure("DAMAGE")
 
     def _shape(self, shaped):
@@ -555,10 +571,12 @@ class _Painter:
                 raise _Failure("KEYBOARD")
         elif len(parts) == 2 and parts[0] == b"PID":
             self.set_pid(_decimal(parts[1], 0x7FFFFFFF))
-        elif len(parts) == 4 and parts[0] == b"SYNTH":
+        elif len(parts) in (5, 6) and parts[0] == b"SYNTH":
+            if len(parts) == 6:
+                time.sleep(_decimal(parts[5], 5000) / 1000)
             self._synthetic_damage(
                 _decimal(parts[1], 0xFFFFFFFF), _decimal(parts[2], 0xFFFFFFFF),
-                _decimal(parts[3], 127),
+                _decimal(parts[3], 0xFFFFFFFF), _decimal(parts[4], 127),
             )
         else:
             raise _Failure("COMMAND")

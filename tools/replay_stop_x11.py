@@ -244,6 +244,7 @@ class Observer:
         self._repeat_before = None
         self._armed_serial = None
         self._initial_paint_attempted = False
+        self._initial_damage_counts: dict[str, int] | None = None
         self._fresh = False
         self._remaining_events = _EVENT_LIMIT
         self._owned: dict[int, None] = {}  # Acquisition order, including unconfirmed downs.
@@ -708,6 +709,7 @@ class Observer:
 
     def _events(self) -> None:
         arm = self._armed_serial
+        damage_counts = self._initial_damage_counts
         count = self._x.XEventsQueued(self._dpy, 0)  # QueuedAlready: do not block.
         limit = self._remaining_events if arm is not None else _EVENT_LIMIT
         if count > limit:
@@ -718,18 +720,34 @@ class Observer:
         for _ in range(count):
             self._x.XNextEvent(self._dpy, C.byref(event))
             head = event.header
-            if head.synthetic:
-                continue
             if head.type == self._damage_event:
-                damage = event.damage
-                area, geometry = damage.area, damage.geometry
-                if (arm is not None and head.serial >= arm and damage.drawable == self._window
-                        and damage.damage == self._damage and damage.level == _NONEMPTY
-                        and geometry.x == self._geometry[0] and geometry.y == self._geometry[1]
-                        and geometry.width == _WIDTH and geometry.height == _HEIGHT
-                        and area.width and area.height and area.x < _WIDTH and area.y < _HEIGHT
-                        and area.x + area.width > 0 and area.y + area.height > 0):
-                    self._fresh = True
+                if arm is None:
+                    result = "prearm"
+                elif head.synthetic:
+                    result = "synthetic"
+                elif head.serial < arm:
+                    result = "stale_serial"
+                else:
+                    damage = event.damage
+                    if damage.drawable != self._window or damage.damage != self._damage:
+                        result = "foreign_resource"
+                    else:
+                        area, geometry = damage.area, damage.geometry
+                        if (damage.level == _NONEMPTY
+                                and geometry.x == self._geometry[0] and geometry.y == self._geometry[1]
+                                and geometry.width == _WIDTH and geometry.height == _HEIGHT
+                                and area.width and area.height and area.x < _WIDTH and area.y < _HEIGHT
+                                and area.x + area.width > 0 and area.y + area.height > 0):
+                            self._fresh = True
+                            result = "eligible"
+                        else:
+                            result = "shape_or_extent"
+                if damage_counts is not None:
+                    if arm is not None:
+                        damage_counts["armed"] += 1
+                    damage_counts[result] += 1
+            elif head.synthetic:
+                continue
             elif head.type == self._shape_event:
                 shape = event.shape
                 if shape.window in (self._root, self._window) and shape.kind in (0, 1):
@@ -884,6 +902,9 @@ class Observer:
         deadline = time.monotonic() + timeout
         # Reserve part of the same deadline for a final audit on quiet seats.
         passive_until = deadline - min(0.25, timeout / 4)
+        counts = dict.fromkeys(("prearm", "armed", "synthetic", "stale_serial",
+                                "foreign_resource", "shape_or_extent", "eligible"), 0)
+        self._initial_damage_counts = counts
         try:
             with guarded_call(deadline=deadline), self._grab():
                 self._verify_initial_paint_seat()
@@ -905,11 +926,15 @@ class Observer:
             if not self._fresh or time.monotonic() >= deadline:
                 raise TimeoutError
         except TimeoutError:
-            self._loss = "no verified fresh X11 target damage before initial paint deadline"
+            self._loss = (
+                "no verified fresh X11 target damage before initial paint deadline; XDamage "
+                + " ".join(f"{name}={value}" for name, value in counts.items())
+            )
             raise TimeoutError(self._loss) from None
         except OSError as exc:
             self._invalidate(f"X11 observation I/O failed: {exc}")
         finally:
+            self._initial_damage_counts = None
             self._armed_serial = None
             self._fresh = False
 

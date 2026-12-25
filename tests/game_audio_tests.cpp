@@ -616,7 +616,7 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
             sink.limit = accepted_on_failure;
             sink.fail_submit = true;
             accepted += accepted_on_failure;
-            check(s.submit() == a::Error::execution_failed && s.submit() == a::Error::execution_failed &&
+            check(s.submit() == a::Error::output_failed && s.submit() == a::Error::output_failed &&
                   s.state() == g::Session::State::failed && service.has_lease() && sink.submissions == attempts + 2 &&
                   sink.offered_frames == task.frame_count - prefix && sink.accepted == accepted &&
                   s.accepted_frames() == accepted,
@@ -852,7 +852,8 @@ void source_epoch_admission_and_equal_timestamps() {
         if (executor_failure) sink.fail_initialize = true;
         else sink.state = g::Output::State::failed;
         a::TaskView task;
-        check(made.session->build(task) == a::Error::execution_failed && task.token.serial == 0 &&
+        const auto expected = executor_failure ? a::Error::execution_failed : a::Error::output_failed;
+        check(made.session->build(task) == expected && task.token.serial == 0 &&
               made.session->source_frame_epoch() == 0,
               "lost actual executor/output admission fails before publishing any source-frame epoch");
     }

@@ -74,8 +74,8 @@ struct AudioObservation {
     ga::Session* session = nullptr;
     std::uint64_t frames = 0, non_silent_frames = 0, vi = 0, offers = 0, last_offer_epoch = 0;
     std::uint64_t releases = 0, endpoint_blocks = 0, old_voice_checks = 0, old_voice_epoch = 0;
-    unsigned finishes = 0, polls = 0;
-    bool silent_bootstrap = false, old_voices_retired = false;
+    unsigned finishes = 0, polls = 0, inspections_until_loss = 0;
+    bool silent_bootstrap = false, old_voices_retired = false, endpoint_lost = false;
     ga::Output::Acceptance last_submit, last_endpoint_submit;
     ga::Output::State last_poll = ga::Output::State::ready;
     std::optional<PcmStall> stall;
@@ -149,7 +149,10 @@ struct AudioObservation {
             old_voice_epoch = session->source_frame_epoch();
             old_voices_retired = session->service().voices_retired();
         }
-        return endpoint.inspect(endpoint.owner);
+        auto info = endpoint.inspect(endpoint.owner);
+        if (inspections_until_loss && --inspections_until_loss == 0) endpoint_lost = true;
+        if (endpoint_lost) info.state = ga::Output::State::failed;
+        return info;
     }
 
     ga::Output output() noexcept {
@@ -192,6 +195,39 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
     auto host = open_dummy_audio_host(host_data);
     const auto endpoint = host->audio_output();
     std::packaged_task<std::pair<std::uint64_t,std::uint64_t>()> exercise([&snapshot,endpoint] {
+        for (const bool endpoint_lost : {true, false}) {
+            AudioObservation failed{endpoint};
+            auto candidate = ga::Driver::create(snapshot,failed.output());
+            require(bool(candidate),candidate.message.data());
+            auto& driver = *candidate.driver;
+            auto& session = driver.session();
+            require(driver.pump() && session.service().has_lease(),
+                    "actual failure scenario did not retain completed bootstrap PCM");
+            failed.endpoint_lost = endpoint_lost;
+            const auto ordinal = endpoint_lost ? 1u : 0u;
+            const auto expected = endpoint_lost ? ga::DriverError::output : ga::DriverError::execution;
+            require(!driver.notify_retrace(ordinal,0) && driver.error() == expected,
+                    endpoint_lost ? "lost playback endpoint was misreported as a retrace failure" :
+                                    "invalid retrace with healthy output was misreported as an endpoint failure");
+            require(!driver.pump() && !failed.offers && !session.accepted_frames() &&
+                    session.service().has_lease(),
+                    "audio failure accepted or silently discarded the owned bootstrap PCM");
+            require(!driver.retire() && driver.error() == expected && !failed.finishes && !failed.polls,
+                    "audio retirement replaced the first failure or tried to drain the unavailable producer");
+        }
+        {
+            AudioObservation failed{endpoint};
+            auto candidate = ga::Driver::create(snapshot,failed.output());
+            require(bool(candidate),candidate.message.data());
+            auto& driver = *candidate.driver;
+            // The endpoint passes pump admission, then fails before the Session builds.
+            failed.inspections_until_loss = 2;
+            require(!driver.pump() && driver.error() == ga::DriverError::output &&
+                    !driver.session().service().has_lease() && !failed.offers,
+                    "playback endpoint lost before task build was misreported or published PCM");
+            require(!driver.retire() && !failed.finishes && !failed.polls,
+                    "failed build tried to drain the unavailable producer");
+        }
         AudioObservation observed{endpoint};
         auto made = ga::Driver::create(snapshot,observed.output());
         require(bool(made),made.message.data());

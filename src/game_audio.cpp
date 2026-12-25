@@ -471,8 +471,8 @@ a::Error Session::update() noexcept {
 std::uint32_t Session::native_ai_frames() const noexcept { return ai_[0]; }
 a::Error Session::retrace(std::uint64_t ordinal, std::uint64_t ns) noexcept {
     if (state_ == State::failed) return error_;
-    if (output_.inspect(output_.owner).state == Output::State::failed ||
-        !executor_.ready(executor_.owner, service_->rdram_words())) return fail(a::Error::execution_failed);
+    if (output_.inspect(output_.owner).state == Output::State::failed) return fail(a::Error::output_failed);
+    if (!executor_.ready(executor_.owner, service_->rdram_words())) return fail(a::Error::execution_failed);
     if (ordinal == 0 || ordinal <= last_retrace_ || (clock_started_ && ns < now_ns_)) return fail(a::Error::invalid_service);
     if (retrace_notifications_ == std::numeric_limits<std::uint64_t>::max()) return fail(a::Error::identity_exhausted);
     if (clock_started_) {
@@ -519,8 +519,8 @@ a::Error Session::build(a::TaskView& task) noexcept {
     if (state_ == State::failed) return error_;
     if (state_ == State::draining || state_ == State::drained || service_->has_lease()) return a::Error::none;
     if (!initial_build_ && !tick_pending_) return a::Error::none;
-    if (output_.inspect(output_.owner).state != Output::State::ready ||
-        !executor_.ready(executor_.owner, service_->rdram_words())) return fail(a::Error::execution_failed);
+    if (output_.inspect(output_.owner).state != Output::State::ready) return fail(a::Error::output_failed);
+    if (!executor_.ready(executor_.owner, service_->rdram_words())) return fail(a::Error::execution_failed);
     if ((state_ == State::stopping || restarting_) && retired()) {
         if (restarting_) {
             const auto reset = reconfigure_ ? service_->reset(restart_effects_) : service_->reset();
@@ -535,7 +535,7 @@ a::Error Session::build(a::TaskView& task) noexcept {
             if (registered != a::Error::none) return fail(registered);
             restarting_ = false;
         } else {
-            if (!output_.finish(output_.owner)) return fail(a::Error::execution_failed);
+            if (!output_.finish(output_.owner)) return fail(a::Error::output_failed);
             state_ = State::draining;
             return a::Error::none;
         }
@@ -595,7 +595,7 @@ a::Error Session::submit() noexcept {
         (accepted.result == Output::Submit::accepted && accepted.accepted_frames != remaining)) return fail(a::Error::invalid_state);
     if (accepted_frames_ > std::numeric_limits<std::uint64_t>::max() - accepted.accepted_frames) return fail(a::Error::identity_exhausted);
     submitted_ += accepted.accepted_frames; accepted_frames_ += accepted.accepted_frames;
-    if (accepted.result == Output::Submit::failed) return fail(a::Error::execution_failed);
+    if (accepted.result == Output::Submit::failed) return fail(a::Error::output_failed);
     if (submitted_ != pcm_.frame_count) return a::Error::none;
     if (ai_[0] == 0) ai_[0] = pcm_.frame_count;
     else if (ai_[1] == 0) ai_[1] = pcm_.frame_count;
@@ -659,7 +659,7 @@ a::Error Session::poll_drain() noexcept {
     if (state_ == State::failed) return error_;
     if (state_ != State::draining) return a::Error::invalid_state;
     const auto state = output_.poll(output_.owner);
-    if (state == Output::State::failed) return fail(a::Error::execution_failed);
+    if (state == Output::State::failed) return fail(a::Error::output_failed);
     if (state != Output::State::draining && state != Output::State::drained) return fail(a::Error::invalid_state);
     if (state == Output::State::drained) state_ = State::drained;
     return a::Error::none;

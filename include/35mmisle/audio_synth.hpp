@@ -20,7 +20,7 @@ enum class Error {
     voice_unavailable, descriptor_capacity, client_capacity, invalid_state,
     stale_handle, unbound, task_busy, stale_task, invalid_service,
     command_capacity, address_range, execution_failed, needs_reset,
-    allocation_failure, identity_exhausted
+    allocation_failure, identity_exhausted, output_failed
 };
 struct Coefficients {
     std::array<std::uint16_t, 128> pan{};

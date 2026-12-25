@@ -137,6 +137,7 @@ struct Driver::Impl {
         const auto result = audio_session->build(built);
         if (result != audio::Error::none) {
             if (built.token.serial) (void)audio_session->complete(built.token, false);
+            if (result == audio::Error::output_failed) return fail(DriverError::output, "Audio endpoint failed");
             return fail(DriverError::execution, "Audio source task build failed");
         }
         if (built.token.serial && !execute_audio(built)) return false;
@@ -199,8 +200,9 @@ DriverError Driver::error() const noexcept { return impl_->error; }
 const char* Driver::message() const noexcept { return impl_->message.data(); }
 bool Driver::notify_retrace(std::uint64_t ordinal, std::uint64_t ns) noexcept {
     if (!impl_->active()) return false;
-    return impl_->audio_session->retrace(ordinal, ns) == audio::Error::none ||
-        impl_->fail(DriverError::execution, "Source audio retrace rejected");
+    const auto result = impl_->audio_session->retrace(ordinal, ns);
+    if (result == audio::Error::output_failed) return impl_->fail(DriverError::output, "Audio endpoint failed");
+    return result == audio::Error::none || impl_->fail(DriverError::execution, "Source audio retrace rejected");
 }
 bool Driver::pump() noexcept { return impl_->pump(); }
 bool Driver::stop() noexcept {

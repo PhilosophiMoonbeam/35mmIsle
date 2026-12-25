@@ -125,6 +125,9 @@ public:
     a::Error global_sound_volume(std::uint8_t, bool current_only = false) noexcept;
     a::Error global_sound_reverb(std::uint8_t, bool current_only = false) noexcept;
     int playing_sound(unsigned slot) const noexcept;
+    // Logical request identity from admission, before a native descriptor
+    // binds. Zero means no current request; the reusable GAME slot is not an identity.
+    std::uint64_t sound_request_serial(unsigned slot) const noexcept;
     void high_quality(bool value) noexcept { high_quality_ = value; }
 
     // Ordinals strictly increase, timestamps are monotonic. Native AI ledger:
@@ -178,6 +181,7 @@ private:
     a::Error sound_control(unsigned slot, a::Error) noexcept;
     bool retired() noexcept;
     struct Sound {
+        std::uint64_t request_serial = 0;
         int playing = -1, starting = -1, bound_sound = -1;
         std::uint8_t priority = 0, idle = 255;
         Parameters parameters{};
@@ -197,6 +201,7 @@ private:
     std::unique_ptr<a::AudioService> service_;
     a::PlayerId sfx_{};
     std::array<a::PlayerId, 2> csp_{};
+    std::uint64_t last_sound_request_ = 0;
     std::array<Sound, sound_slots> sounds_{};
     std::array<Song, 2> songs_{};
     std::array<std::int16_t, a::AudioService::max_frames * 2> scratch_{};

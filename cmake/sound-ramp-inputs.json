@@ -427,8 +427,8 @@
     "src/engine.c": "79f6693014be4f741a4a7abae3edb425cdeecf4578762333a57a32dbc355141d",
     "src/scene_services.hpp": "d2fd5c8639b85e7bd4d0d06ebb7c77c29e5aa7611ee754b9b46296f6edf749ae",
     "src/scene_services.cpp": "bcadd42d078e43272192867d2eaf151abb1f9a83c92f6e99e0c5132e6c5ff097",
-    "src/game_audio.hpp": "fd2dcafe3675be71f47b48a4f7d5b1cbbd2d46c0efc661fb0cf8e43577426c9f",
-    "src/game_audio.cpp": "379445cc7dd669b7de9cd73f748e9218967925d83f64403b21fcb493571f55b3",
+    "src/game_audio.hpp": "6a7db659360095478ec82d02b1cbd5936d4d139020ebb458f269740613def540",
+    "src/game_audio.cpp": "3634b560a336e330a04cbb7e355699a1166c840ec053d80c17e07fb13adcf9fb",
     "include/35mmisle/engine.h": "b5722a948478c27089db170edd0993885dc07f9e77e96d90cdc8792821095f62"
   },
   "native_support_digest_owner": "Main refreshes all shared native-support digests only after final integration; this private provider does not modify them."

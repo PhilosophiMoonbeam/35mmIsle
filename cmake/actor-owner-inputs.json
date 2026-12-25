@@ -231,10 +231,10 @@
       "sha256": "bcadd42d078e43272192867d2eaf151abb1f9a83c92f6e99e0c5132e6c5ff097"
     },
     "src/environment_sound.hpp": {
-      "sha256": "68902effa9e6917d41491f2b5a02929b894ef0a1c31d0f9b1380ccd6bd3fcfc5"
+      "sha256": "5533e7629ad62fcbcc8ec3c32239e647d97be283d9bd98f889d1594302f239ee"
     },
     "src/environment_sound.cpp": {
-      "sha256": "191e3ccf62d0d5bd6b5d625d5bb060d42c26b69ff95c518f5e69ed95a14c4853"
+      "sha256": "c9162b32a9dca61f8698e69217182282d914f870cc7af8cb757b9ea4796e2a77"
     },
     "tools/prepare_actor_control.py": {
       "sha256": "b49ca8664ab9dc4c7cf6ed50728a444fd7618a88b07839a2349cbf4e3e2496f6"

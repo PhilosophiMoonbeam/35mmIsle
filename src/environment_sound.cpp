@@ -189,26 +189,31 @@ bool Environment::play(Source source,std::uint8_t category,std::int32_t sound,
         {static_cast<std::uint16_t>(std::min(volume,32767)),static_cast<std::uint8_t>(std::min(pan,127)),0,multiplier},handle),
         "environmental sound play")) return false;
     if (handle!=-1) {
-        record->identity=key(source.identity); record->source=source; record->handle=handle;
+        record->identity=key(source.identity); record->source=source; record->slot=static_cast<unsigned>(handle);
+        record->request_serial=services_.audio.sound_request_serial(record->slot);
         record->category=category&3; record->hearing_range=range;
         record->sound=static_cast<std::uint16_t>(sound); record->fixed=false; record->occupied=true;
     }
     return true; // A source-priority refusal returns -1 without faulting audio.
 }
+bool Environment::owns_sound(const Record& record) const noexcept {
+    return record.occupied && services_.audio.sound_request_serial(record.slot)==record.request_serial;
+}
+bool Environment::stop_record(Record& record,const char* purpose) noexcept {
+    const bool result=!owns_sound(record) || services_.check(services_.audio.stop_sound(record.slot),purpose);
+    record.identity=0; record.source={}; record.occupied=false;
+    return result;
+}
 bool Environment::stop_category(IsleGameObject* source,std::uint8_t category) noexcept {
     bool result=true;
-    for (auto* record=records_;record;record=record->next) if (record->identity==key(source) && record->identity && record->category==category) {
-        result=services_.check(services_.audio.stop_sound(static_cast<unsigned>(record->handle)),"environmental sound category stop") && result;
-        record->identity=0; record->source={}; record->occupied=false;
-    }
+    for (auto* record=records_;record;record=record->next) if (record->identity==key(source) && record->identity && record->category==category)
+        result=stop_record(*record,"environmental sound category stop") && result;
     return result;
 }
 bool Environment::stop(IsleGameObject* source) noexcept {
     bool result=true;
-    for (auto* record=records_;record;record=record->next) if (record->identity==key(source) && record->identity) {
-        result=services_.check(services_.audio.stop_sound(static_cast<unsigned>(record->handle)),"environmental sound source stop") && result;
-        record->identity=0; record->source={}; record->occupied=false;
-    }
+    for (auto* record=records_;record;record=record->next) if (record->identity==key(source) && record->identity)
+        result=stop_record(*record,"environmental sound source stop") && result;
     return result;
 }
 void Environment::fix_parameters(IsleGameObject* source) noexcept {
@@ -224,22 +229,21 @@ void Environment::release_identity(IsleGameObject* source) noexcept {
 }
 int Environment::sound_handle(std::int32_t sound) const noexcept {
     for (auto* record=records_;record;record=record->next)
-        if (record->occupied && record->sound==sound) return record->handle;
+        if (record->sound==sound && owns_sound(*record)) return static_cast<int>(record->slot);
     return -1;
 }
 bool Environment::update() noexcept {
     if (!player_ || !camera_) return true;
     for (auto* record=records_;record;record=record->next) if (record->occupied) {
-        const auto sound=services_.audio.playing_sound(static_cast<unsigned>(record->handle));
-        if (sound==-1 || sound!=record->sound) {
-            record->identity=0; record->source={}; record->fixed=true; record->occupied=false;
+        if (!owns_sound(*record)) {
+            record->identity=0; record->source={}; record->occupied=false;
         } else if (!record->fixed) {
             std::int32_t volume=0,pan=0;
             if (!volume_pan(record->source,record->hearing_range,volume,pan) ||
-                !services_.check(services_.audio.sound_volume(static_cast<unsigned>(record->handle),static_cast<std::uint32_t>(volume)),
+                !services_.check(services_.audio.sound_volume(record->slot,static_cast<std::uint32_t>(volume)),
                                  "environmental sound volume")) return false;
             if (!(record->hearing_range&0x80) &&
-                !services_.check(services_.audio.sound_pan(static_cast<unsigned>(record->handle),static_cast<std::uint32_t>(pan)),
+                !services_.check(services_.audio.sound_pan(record->slot,static_cast<std::uint32_t>(pan)),
                                  "environmental sound pan")) return false;
         }
     }

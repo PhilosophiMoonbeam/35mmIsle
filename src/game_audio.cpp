@@ -299,6 +299,7 @@ a::Error Session::play_sound(std::uint32_t id, Parameters parameters, int& slot)
         if (error != a::Error::none) return fail(error);
     }
     s.playing = s.starting = static_cast<int>(id); s.priority = priority; s.idle = 0; s.parameters = parameters;
+    s.request_serial = ++last_sound_request_;
     slot = selected;
     return a::Error::none;
 }
@@ -383,6 +384,9 @@ a::Error Session::global_sound_reverb(std::uint8_t value, bool current_only) noe
     return sound_control(0, a::Error::none);
 }
 int Session::playing_sound(unsigned slot) const noexcept { return slot < sounds_.size() ? sounds_[slot].playing : -1; }
+std::uint64_t Session::sound_request_serial(unsigned slot) const noexcept {
+    return slot < sounds_.size() && sounds_[slot].playing >= 0 ? sounds_[slot].request_serial : 0;
+}
 
 a::Error Session::update() noexcept {
     auto player = service_->player(sfx_);

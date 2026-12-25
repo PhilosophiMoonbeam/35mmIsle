@@ -70,7 +70,8 @@ private:
         Record* next = nullptr;
         std::uintptr_t identity = 0;
         Source source{};
-        int handle = -1;
+        std::uint64_t request_serial = 0;
+        unsigned slot = 0;
         std::uint16_t sound = 0;
         std::uint8_t hearing_range = 0, category = 0;
         bool fixed = false, occupied = false;
@@ -87,6 +88,8 @@ private:
     UpdatePublication* updates_ = nullptr;
     Record* records_ = nullptr;
     Record* allocate() noexcept;
+    bool owns_sound(const Record&) const noexcept;
+    bool stop_record(Record&, const char*) noexcept;
     bool volume_pan(Source, std::uint8_t, std::int32_t&, std::int32_t&) noexcept;
     static void tick(IsleGameObject*, void*) noexcept;
     static void joined(IsleGameObject*, void*) noexcept;

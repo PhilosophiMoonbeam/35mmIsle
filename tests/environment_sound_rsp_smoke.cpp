@@ -123,6 +123,30 @@ void run(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
             require(services.set_lifecycle(source_object,{before_retire,after_join,&lifetime}),"real source retirement observer failed");
             require(services.process(source_object,park,&lifetime,ISLE_GAME_STACKFUL,8) &&
                     services.process(source_object,park,&lifetime,ISLE_GAME_STACKFUL,5),"real source continuation creation failed");
+
+            // Equal-priority requests can replace the oldest GAME slot before
+            // a native descriptor binds, even when both requests use the same sample.
+            for (bool update_first : {false,true}) {
+                require(environment.play({source_object,source,&distance},1,0x34),"environmental steal subject failed");
+                const auto original=environment.sound_handle(0x34);
+                require(original>=0,"environmental steal subject lacked a logical slot");
+                int replacement=-1;
+                for (unsigned i=0;i<g::sound_slots;++i)
+                    require(session.play_sound(0x34,{},replacement),"competing actual sound request failed");
+                require(replacement==original,"equal-priority sound did not steal the old actor slot");
+                if (update_first) {
+                    distance=-1;
+                    require(environment.update(),"stolen environmental sound still used the old actor's distance");
+                    distance=200;
+                    require(environment.stop_category(source_object,1),"stale environmental category stop failed");
+                } else {
+                    require(environment.stop(source_object),"stale environmental source stop failed");
+                }
+                require(session.playing_sound(static_cast<unsigned>(replacement))==0x34 &&
+                        environment.sound_handle(0x34)==-1,"retired environmental owner stopped or still claimed a replacement sound");
+                require(session.stop_sounds(),"competing actual sounds did not clear");
+            }
+
             // Source1006 starts actual environmental sound0x34, using Beach's
             // initialized descriptor, not a synthetic wave or playback backend.
             require(environment.play({source_object,source,&distance},1,0x34),"actual categorized source sound failed");

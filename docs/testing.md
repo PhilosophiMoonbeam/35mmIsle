@@ -91,7 +91,9 @@ For ad hoc, non-interactive Linux verification that produces scratch output, use
 python3 tools/verification_workspace.py -- python3 /absolute/path/to/check.py
 ```
 
-The command runs in a disposable disk-backed directory; use `ISLE_REPO_ROOT` or absolute paths to reuse an existing compatible build. Keep logs, captures, and other verification outputs out of commits and packages.
+ The command runs in a disposable disk-backed directory; use `ISLE_REPO_ROOT` or absolute paths to reuse an existing compatible build. Keep logs, captures, and other verification outputs out of commits and packages.
+ 
+ Use `--managed-cleanup SECONDS` before `--` when a command owns external resources that can outlive its process group. On interruption, the wrapper signals the owner first and allows up to that many seconds for cleanup before killing the group. The owner must create the empty, owner-only mode-`0400` file at `ISLE_VERIFICATION_CLEANUP_RECEIPT` only after those resources are gone. Missing or invalid receipts retain the private workspace so the owner can recover cleanup state.
 
 ## Slow Path — release qualification
 

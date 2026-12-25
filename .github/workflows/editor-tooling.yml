@@ -131,7 +131,10 @@ jobs:
           }
           CPP
       - name: Check Python tools and tests
-        run: ruff check --no-cache --no-fix tools tests
+        run: |
+          ruff check --no-cache --no-fix tools tests
+          python3 -B tools/verification_workspace.py -- \
+            python3 -B "$PWD/tests/verification_workspace_tests.py"
       - name: Build and run the targeted native tests
         run: |
           build_dir="$RUNNER_TEMP/editor-tooling-build"

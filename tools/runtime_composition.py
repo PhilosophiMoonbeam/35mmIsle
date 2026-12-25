@@ -666,7 +666,7 @@ def generate(inputs_path, stage_path, libraries_json):
               'distribution_disposition': {
                   'snap_basis': 'Maintainer states clean-room reverse engineering, no official source, lawful US distribution basis; historical missing-basis issue 16.8.7 closed',
                   'scope': 'Maintainer disposition, not independent legal clearance or blanket MIT relicensing',
-                  'publication': 'Preview8 candidate retention is manual and opt-in; final publication is a separate maintainer action',
+                  'publication': 'Preview8 candidate retention requires explicit authorization; final publication is a separate maintainer action',
                   'third_party': 'Actual selected notices and component obligations remain applicable',
                   'private_inputs': 'ROMs, extracted assets, SDKs, profiles, captures and secrets excluded',
                   'runtime': 'Hosted MSVC compiler/package checks do not qualify Windows 11 or game fidelity'},

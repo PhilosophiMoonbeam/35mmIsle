@@ -25,10 +25,10 @@ Apache-2.0 WITH LLVM-exception license and selected third-party notices are
 bundled under `share/licenses/35mmisle/dependencies/llvm`. GNU lightning,
 Windows mman and their private relink companion are not new Runtime inputs.
 Historical release/relink evidence retains its original source/backend scope.
-Ordinary push/PR workflows never publish. Explicit manual candidate retention
-permits maintainer download, inspection and exact-hash smoke before the
-separately authorized final public preview; it is not Windows 11/device/game
-fidelity qualification.
+Ordinary push and PR workflows do not retain candidates. Explicit candidate
+retention allows download, inspection and exact-hash smoke before the separately
+authorized final public preview; it is not Windows 11, device or game fidelity
+qualification.
 
 ## Evidence baseline
 

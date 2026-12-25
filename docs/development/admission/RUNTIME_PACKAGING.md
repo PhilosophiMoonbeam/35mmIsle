@@ -72,11 +72,13 @@ is not an independent legal opinion or blanket MIT grant. It is not an
 automatic R1 hold on public preview8. Actual component notices/obligations,
 archive privacy and runtime evidence retain their own scopes.
 
-The existing hosted workflow accepts the manual boolean
-`retain_preview8_candidate` (default **false**). Only `workflow_dispatch` with
-that explicit opt-in retains existing full-host Windows ZIP and Linux TGZ
-candidates for **14 days**. Push/PR runs do not upload. No release is created,
-and workflow permissions remain `contents: read`.
+The hosted workflow retains full-host Windows ZIP and Linux TGZ candidates for
+**14 days** only with explicit authorization: a repository Actions variable
+`PREVIEW8_CANDIDATE_SHA` matching the exact first push to the canonical default
+branch, or `workflow_dispatch` with `retain_preview8_candidate=true` (default
+**false**). Ordinary pushes and PR runs do not upload. A downloadable artifact
+is not accepted until the exact run's full matrix passes. Neither path creates
+a release; workflow permissions remain `contents: read`.
 
 Before upload, `tools/prepare_runtime_candidate.py` compares every member of
 the exact ZIP/TGZ with the independently extracted install-time inventory,

@@ -250,12 +250,20 @@ and extracted Runtime, not which GPU renders on an actual Windows 11 machine.
 
 ### Preview8 candidate retention
 
-The existing [native workflow](../.github/workflows/native.yml) keeps ordinary
-push/PR packages runner-local. A maintainer may dispatch it at an immutable full
-source commit with `retain_preview8_candidate=true`. Only the existing Windows
-and Linux full-host jobs retain their already checked Runtime ZIP/TGZ, exact
-composition, committed project source archive, candidate receipt and SHA256SUMS
-for 14 days. No additional release workflow or write-scoped token is involved.
-Download and inspect/smoke these exact files before the separately authorized
-final `gh` release publication. See [packaging boundaries](development/admission/RUNTIME_PACKAGING.md#preview8-native-llvm-composition-and-candidates).
+The [native workflow](../.github/workflows/native.yml) keeps ordinary push and
+PR packages runner-local. To retain a preauthorized candidate without a second
+CI run, set the repository Actions variable `PREVIEW8_CANDIDATE_SHA` to the
+full commit SHA **before** pushing that commit to the canonical repository's
+default branch. Leave it set until that Native run finishes, then remove it.
+Only the first attempt may retain packages through this path. For a commit
+already pushed, or a failed retention attempt, use a separate manual dispatch
+at the exact commit with `retain_preview8_candidate=true` after active CI ends.
+
+Only the Windows and Linux full-host jobs retain their checked Runtime ZIP/TGZ,
+exact composition, committed project source archive, candidate receipt and
+SHA256SUMS for 14 days. Files may be downloadable before other jobs finish;
+do not accept or use them until the exact run's full matrix passes. Download,
+inspect, and smoke those exact files before separately authorized release
+publication. Neither path creates a release or needs a write-scoped workflow
+token. See [packaging boundaries](development/admission/RUNTIME_PACKAGING.md#preview8-native-llvm-composition-and-candidates).
 

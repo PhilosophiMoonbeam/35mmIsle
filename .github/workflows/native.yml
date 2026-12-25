@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       retain_preview8_candidate:
-        description: 'Retain checked preview8 Windows/Linux candidates for maintainer download (no release publication)'
+        description: 'Retain checked preview8 Windows/Linux candidates (no release publication)'
         required: true
         default: false
         type: boolean
@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 
-# Hosted runners only. Manual candidate uploads are explicit Runtime/source files, never build trees.
+# Hosted runners only. Authorized candidate uploads are explicit Runtime/source files, never build trees.
 jobs:
   linux:
     # Wait for the existing host job to seed LLVM; still run checks if that host job fails.
@@ -195,6 +195,27 @@ jobs:
       run:
         shell: pwsh
     steps:
+      - &authorize_candidate_push
+        name: Check exact push candidate authorization
+        id: candidate_push
+        # Canonical project repository only. No PR metadata can opt in.
+        if: >-
+          github.event_name == 'push' &&
+          github.repository_id == '1419845031' &&
+          github.run_attempt == '1' &&
+          !github.event.deleted &&
+          github.event.after == github.sha &&
+          vars.PREVIEW8_CANDIDATE_SHA != '' &&
+          vars.PREVIEW8_CANDIDATE_SHA == github.sha
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CANDIDATE_SHA: ${{ vars.PREVIEW8_CANDIDATE_SHA }}
+        run: |
+          # Actions expression string comparisons are case-insensitive.
+          if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]; then
+            echo 'authorized=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check out native sources
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -405,12 +426,15 @@ jobs:
           "ISLE_RUNTIME_EXTRACTED=$product" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       # Compiler/package proof only; no Windows 11 gameplay or release qualification.
       - name: Seal explicitly authorized preview8 Windows candidate
-        if: github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate
+        id: seal_candidate
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate) ||
+          steps.candidate_push.outputs.authorized == 'true'
         run: |
           python -B tools/prepare_runtime_candidate.py --archive "$env:ISLE_RUNTIME_ARCHIVE" --extracted "$env:ISLE_RUNTIME_EXTRACTED" --source . --revision "${{ github.sha }}" --output "$env:RUNNER_TEMP/preview8-candidate"
           if ($LASTEXITCODE -ne 0) { throw "Candidate privacy/payload sealing failed" }
-      - name: Retain checked Windows candidate for maintainer download
-        if: github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate
+      - name: Retain checked Windows candidate
+        if: steps.seal_candidate.outcome == 'success'
         # actions/upload-artifact v7.0.1, resolved against upstream tag.
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -429,6 +453,7 @@ jobs:
       CC: gcc
       CXX: g++
     steps:
+      - *authorize_candidate_push
       - name: Check out native sources
         # actions/checkout v6.1.0; immutable action pin shared with the core matrix.
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -627,10 +652,13 @@ jobs:
           printf 'ISLE_RUNTIME_ARCHIVE=%s\nISLE_RUNTIME_EXTRACTED=%s\n' "${archives[0]}" "$portable" >> "$GITHUB_ENV"
       # System loader/graphics/audio drivers remain host prerequisites, not bundled SDKs.
       - name: Seal explicitly authorized preview8 Linux candidate
-        if: github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate
+        id: seal_candidate
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate) ||
+          steps.candidate_push.outputs.authorized == 'true'
         run: python3 -B tools/prepare_runtime_candidate.py --archive "$ISLE_RUNTIME_ARCHIVE" --extracted "$ISLE_RUNTIME_EXTRACTED" --source . --revision "${{ github.sha }}" --output "$RUNNER_TEMP/preview8-candidate"
-      - name: Retain checked Linux candidate for maintainer download
-        if: github.event_name == 'workflow_dispatch' && inputs.retain_preview8_candidate
+      - name: Retain checked Linux candidate
+        if: steps.seal_candidate.outcome == 'success'
         # actions/upload-artifact v7.0.1, resolved against upstream tag.
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

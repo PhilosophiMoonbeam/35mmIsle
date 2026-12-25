@@ -83,6 +83,9 @@ bool SequenceReader::prime(Track& track, SequenceReadResult& result) const noexc
     track.due += delta;
     return true;
 }
+std::uint32_t SequenceReader::encoded_division(const SequenceEntry& entry) noexcept {
+    return entry.encoded.size() >= header_bytes ? be32(entry.encoded, 64) : 0;
+}
 SequenceReadResult SequenceReader::start(const SequenceEntry& entry) noexcept {
     SequenceReadResult result;
     if (entry.encoded.size() < header_bytes) {
@@ -91,7 +94,7 @@ SequenceReadResult SequenceReader::start(const SequenceEntry& entry) noexcept {
     if (entry.encoded.size() > std::numeric_limits<std::uint32_t>::max()) {
         fail(result, SequenceReadError::invalid_header, 0); return result;
     }
-    const auto division = be32(entry.encoded, 64);
+    const auto division = encoded_division(entry);
     if (division == 0) {
         fail(result, SequenceReadError::invalid_header, 64); return result;
     }

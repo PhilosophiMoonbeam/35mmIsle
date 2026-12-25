@@ -188,6 +188,8 @@ private:
         unsigned phase = 0;
         float volume = 32512.0f, volume_step = 0;
         std::uint32_t volume_ticks = 0;
+        std::uint32_t pending_tempo = 0;
+        bool stop_posted = false;
     };
     Resources resources_;
     Output output_;

@@ -39,6 +39,8 @@ class SequenceReader final {
 public:
     static constexpr std::size_t track_count = 16;
     static constexpr std::size_t counter_capacity = 2048;
+    // Header-only query: zero for a missing or invalid division, without opening tracks.
+    static std::uint32_t encoded_division(const SequenceEntry&) noexcept;
     SequenceReadResult start(const SequenceEntry&) noexcept;
     SequenceStep next(SequenceEvent&, SequenceReadResult&) noexcept;
     std::uint64_t ticks() const noexcept { return tick_; }

@@ -195,13 +195,15 @@ a::Error Session::publish(unsigned p, a::Error error) noexcept {
 a::Error Session::play_song(unsigned p, std::uint32_t song) noexcept {
     if (p >= songs_.size() || song >= resources_.sequences.sequences().size()) return a::Error::invalid_parameter;
     if (control() != a::Error::none) return a::Error::invalid_state;
-    songs_[p].requested = static_cast<int>(song); songs_[p].phase = 1;
+    auto& request = songs_[p];
+    request.requested = static_cast<int>(song); request.phase = 1; request.pending_tempo = 0;
     return a::Error::none;
 }
 a::Error Session::stop_song(unsigned p) noexcept {
     if (p >= songs_.size()) return a::Error::invalid_parameter;
     if (state_ == State::failed || state_ == State::draining || state_ == State::drained) return a::Error::invalid_state;
-    songs_[p].requested = -1; songs_[p].phase = 1;
+    auto& request = songs_[p];
+    request.requested = -1; request.phase = 1; request.pending_tempo = 0;
     return a::Error::none;
 }
 a::Error Session::stop_bgm() noexcept {
@@ -220,7 +222,16 @@ a::Error Session::bgm_volume(unsigned p, std::uint32_t value, std::uint32_t retr
 }
 a::Error Session::bgm_tempo(unsigned p, std::uint32_t value) noexcept {
     if (p >= songs_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
-    return publish(p, service_->sequence_player(csp_[p]).stage_tempo(value));
+    auto& song = songs_[p];
+    auto player = service_->sequence_player(csp_[p]);
+    const auto requested = song.requested >= 0 ? std::optional{static_cast<std::uint32_t>(song.requested)} : std::nullopt;
+    const auto valid = player.validate_tempo(value, requested);
+    if (valid != a::Error::none) return valid;
+    if (requested && (song.phase == 1 || song.phase == 2)) {
+        song.pending_tempo = value;
+        return a::Error::none;
+    }
+    return publish(p, player.stage_tempo(value));
 }
 a::Error Session::get_bgm_tempo(unsigned p, std::uint32_t& value) const noexcept {
     if (p >= songs_.size()) return a::Error::invalid_parameter;
@@ -416,19 +427,27 @@ a::Error Session::update() noexcept {
         if (error != a::Error::none) return fail(error);
         switch (song.phase) {
         case 1:
-            // Native stopping is a real release/drain state, not the original
-            // SDK's opaque state value. Re-posting stop here would restart its
-            // fifty-ms release every service and prevent source retirement.
-            if (status.playback == a::csp::Playback::playing) error = music.stage_stop();
-            else if (status.playback == a::csp::Playback::stopped)
+            // CSP may already be draining its natural release. Send the
+            // explicit Stop once; reposting would keep restarting its tail.
+            if (status.playback == a::csp::Playback::stopped) {
+                song.stop_posted = false;
                 song.phase = song.requested < 0 ? 0u : 2u;
+            } else if (!song.stop_posted) {
+                error = music.stage_stop();
+                if (error == a::Error::none) song.stop_posted = true;
+            }
             break;
         case 2:
             error = music.stage_sequence(static_cast<std::uint32_t>(song.requested));
+            if (error == a::Error::none && song.pending_tempo)
+                error = music.stage_tempo(song.pending_tempo);
             if (error == a::Error::none) error = music.stage_play();
             for (std::uint8_t channel = 0; error == a::Error::none && channel < 16; ++channel)
                 error = music.stage_channel_priority(channel, global_priority_);
-            if (error == a::Error::none) song.phase = 3;
+            if (error == a::Error::none) {
+                song.pending_tempo = 0;
+                song.phase = 3;
+            }
             break;
         case 3:
             if (status.playback == a::csp::Playback::stopped) { song.phase = 0; song.requested = -1; }

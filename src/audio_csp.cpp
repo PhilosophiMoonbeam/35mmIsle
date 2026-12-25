@@ -161,11 +161,18 @@ void program(CspChannel& channel, const Bank& bank, std::uint8_t index, bool per
         channel.controls.priority = channel.instrument->priority;
     }
 }
-Error set_tempo(CspCheckpoint& p, std::uint32_t tempo) noexcept {
-    const float product = static_cast<float>(tempo) * p.quarter_per_tick;
+bool valid_control_tempo(std::uint32_t tempo) noexcept {
+    return tempo > 0 && tempo <= 0x7fffffff;
+}
+std::uint32_t tempo_period(std::uint32_t tempo, float quarter_per_tick) noexcept {
+    const float product = static_cast<float>(tempo) * quarter_per_tick;
     if (!std::isfinite(product) || product < 1.0f ||
-        static_cast<double>(product) > std::numeric_limits<std::uint32_t>::max()) return Error::invalid_parameter;
-    const auto next = static_cast<std::uint32_t>(product);
+        static_cast<double>(product) > std::numeric_limits<std::uint32_t>::max()) return 0;
+    return static_cast<std::uint32_t>(product);
+}
+Error set_tempo(CspCheckpoint& p, std::uint32_t tempo) noexcept {
+    const auto next = tempo_period(tempo, p.quarter_per_tick);
+    if (!next) return Error::invalid_parameter;
     // Only duration offs are tick-retimed. A pending reader event keeps its
     // already posted deadline; the original public callback experiments reject
     // a fractional microsecond ratio for offs.
@@ -590,8 +597,34 @@ Error SequencePlayer::stage_volume(std::uint16_t value) noexcept {
     if (value > 0x7fff) return Error::invalid_parameter;
     return post(context_, id_, {CspControlKind::volume, 0, value});
 }
+Error SequencePlayer::validate_tempo(std::uint32_t value, std::optional<std::uint32_t> song) const noexcept {
+    if (!valid_control_tempo(value)) return Error::invalid_parameter;
+    CspCheckpoint* p; const CspResources* r;
+    const auto error = access(context_, id_, p, r);
+    if (error != Error::none) return error;
+    if (!song) {
+        // A GAME request can be cancelled after bind has already been
+        // published. The tempo behind it still sees that newer division.
+        const auto last_bind = [](std::span<const CspControl> controls) -> std::optional<std::uint32_t> {
+            for (auto it = controls.rbegin(); it != controls.rend(); ++it)
+                if (it->kind == CspControlKind::bind) return it->value;
+            return {};
+        };
+        song = last_bind(std::span(p->inbox).first(p->inbox_count));
+        if (!song) song = last_bind(std::span(p->published).first(p->published_count));
+    }
+    auto ratio = p->quarter_per_tick;
+    if (song && (!p->bound || p->song != *song)) {
+        const auto sequences = r->config.sequences.sequences();
+        if (*song >= sequences.size()) return Error::invalid_parameter;
+        const auto division = SequenceReader::encoded_division(sequences[*song]);
+        if (!division) return Error::invalid_resource;
+        ratio = 1.0f / static_cast<float>(division);
+    } else if (!p->bound) return Error::invalid_state;
+    return tempo_period(value, ratio) ? Error::none : Error::invalid_parameter;
+}
 Error SequencePlayer::stage_tempo(std::uint32_t value) noexcept {
-    if (value == 0 || value > 0x7fffffff) return Error::invalid_parameter;
+    if (!valid_control_tempo(value)) return Error::invalid_parameter;
     return post(context_, id_, {CspControlKind::tempo, 0, value});
 }
 namespace {

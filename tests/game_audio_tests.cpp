@@ -39,7 +39,7 @@ g::Resources resources(std::uint32_t release_us = 6000) {
 // players. This CPU fixture acknowledges ownership only; actual song identity
 // and PCM influence are qualified by the private RSP Flute consumer.
 constexpr std::array<std::uint32_t, 4> flute_tempos{240000, 320000, 400000, 480000};
-g::Resources flute_resources(bool short_song = false) {
+g::Resources flute_resources(bool short_song = false, std::uint32_t second_division = 48) {
     auto result = resources(0);
     constexpr std::uint32_t table_bytes = 36, payload_bytes = 85, stride = 86;
     auto bytes = std::make_shared<a::Bytes>(table_bytes + flute_tempos.size() * stride);
@@ -49,7 +49,7 @@ g::Resources flute_resources(bool short_song = false) {
         const auto offset = table_bytes + song * stride;
         f::put32(*bytes, 4 + song * 8, offset);
         f::put32(*bytes, 8 + song * 8, payload_bytes);
-        f::put32(*bytes, offset, 68); f::put32(*bytes, offset + 64, 48);
+        f::put32(*bytes, offset, 68); f::put32(*bytes, offset + 64, song == 1 ? second_division : 48);
         const auto tempo = flute_tempos[song];
         const unsigned duration = short_song ? 16 : 127;
         const std::array<unsigned, 17> track{
@@ -175,6 +175,79 @@ bool cpu_tick(g::Session& session, std::uint64_t ordinal, std::uint64_t ns) {
         check(session.source_frame_epoch() == task.service_id, "completion and PCM acceptance retain the actual built service identity");
     }
     return true;
+}
+void tempo_follows_the_requested_song() {
+    Consumer sink; sink.limit = 1024;
+    auto made = make(sink);
+    if (!made) { check(false, "tempo fixture creates"); return; }
+    auto& session = *made.session;
+    constexpr std::uint32_t tempo = 240000;
+    check(session.play_song(0, 0) == a::Error::none && session.bgm_tempo(0, tempo) == a::Error::none,
+          "the GAME facade accepts tempo for a requested but not yet bound song");
+    check(session.bgm_tempo(0, 47) == a::Error::invalid_parameter,
+          "division 48 rejects a sub-microsecond tick without replacing the pending tempo");
+    std::uint64_t tick = 0;
+    auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60); };
+    for (unsigned i = 0; i < 8; ++i)
+        if (!step()) return;
+    std::uint32_t actual = 0;
+    check(session.bgm_playing(0) && session.get_bgm_tempo(0, actual) == a::Error::none && actual == tempo,
+          "new music remains playable and commits the requested tempo");
+    check(session.bgm_tempo(0, 47) == a::Error::invalid_parameter,
+          "the same unrepresentable tempo cannot poison already-playing music");
+    check(session.play_song(1, 0) == a::Error::none && session.bgm_tempo(1, tempo * 2) == a::Error::none &&
+          session.stop_song(1) == a::Error::none, "stop cancels the second pending cue and its tempo together");
+    for (unsigned i = 0; i < 8; ++i)
+        if (!step()) return;
+    check(!session.bgm_playing(1) && session.get_bgm_tempo(1, actual) == a::Error::none && actual == 0 &&
+          session.get_bgm_tempo(0, actual) == a::Error::none && actual == tempo,
+          "cancelled pending tempo cannot start or change either music player");
+}
+void tempo_checks_a_published_binding_after_cancellation() {
+    Consumer sink; sink.limit = 1024;
+    const std::array sections{a::effects::Section{0, 160, 1000, -1000, 2000}};
+    auto made = g::Session::create(flute_resources(true, 96), {a::effects::Routing::network, 512, sections},
+                                  sink.output(), sink.executor());
+    if (!made) { check(false, "replacement tempo fixture creates"); return; }
+    auto& session = *made.session;
+    check(session.play_song(0, 0) == a::Error::none, "request the short division-48 cue");
+    std::uint64_t tick = 0;
+    auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60); };
+    for (unsigned i = 0; i < 20; ++i)
+        if (!step()) return;
+    std::uint32_t tempo = 0;
+    check(!session.bgm_playing(0) && session.get_bgm_tempo(0, tempo) == a::Error::none && tempo == flute_tempos[0],
+          "the stopped division-48 player retains its committed binding");
+    check(session.play_song(0, 1) == a::Error::none, "request its division-96 replacement");
+    if (!step() || !step()) return;
+    check(session.get_bgm_tempo(0, tempo) == a::Error::none && tempo == flute_tempos[0],
+          "the replacement publishes before its bind is committed");
+    check(session.stop_song(0) == a::Error::none && session.bgm_tempo(0, 48) == a::Error::invalid_parameter &&
+          session.bgm_tempo(0, 96) == a::Error::none,
+          "validation uses the published division, not the stopped cue or a cleared GAME request");
+    for (unsigned i = 0; i < 10; ++i)
+        if (!step()) return;
+    check(session.state() == g::Session::State::ready && !session.bgm_playing(0),
+          "valid edit and cancellation retire without failing the audio session");
+}
+void stop_retargets_the_natural_release() {
+    Consumer sink; sink.limit = 1024;
+    auto made = make(sink, 500000);
+    if (!made) { check(false, "long-release fixture creates"); return; }
+    auto& session = *made.session;
+    check(session.play_song(0, 0) == a::Error::none, "start the authored finite song");
+    std::uint64_t tick = 0;
+    auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60); };
+    // At the default tempo, the 48-tick track reaches EOT near 500 ms,
+    // well before the authored 500 ms release tail finishes.
+    for (unsigned i = 0; i < 35; ++i)
+        if (!step()) return;
+    check(session.bgm_playing(0), "natural end has not discarded the authored release");
+    check(session.stop() == a::Error::none, "GAME requests explicit Stop during the natural release");
+    for (unsigned i = 0; i < 10 && session.state() != g::Session::State::draining; ++i)
+        if (!step()) return;
+    check(session.state() == g::Session::State::draining && sink.finishes == 1 && session.service().voices_retired(),
+          "one explicit Stop shortens the remaining tail to 50 ms and lets the real GAME consumer drain");
 }
 void local_bootstrap_and_first_update(bool tick_before_build) {
     Consumer sink; sink.limit = 1024;
@@ -871,6 +944,8 @@ void live_priority_steal_retirement() {
 }
 int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
+    tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
+    stop_retargets_the_natural_release();
     local_bootstrap_and_first_update(false); local_bootstrap_and_first_update(true);
     reordered_sfx_descriptor_reuse();
     absent_sound_and_idle_aging(); unbound_controls_preserve_pending_sound();

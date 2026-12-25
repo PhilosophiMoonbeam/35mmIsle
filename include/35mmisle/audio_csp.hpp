@@ -42,6 +42,9 @@ public:
     Error stage_play() noexcept;
     Error stage_stop() noexcept;
     Error stage_volume(std::uint16_t) noexcept; // Direct Q15; game callers cap at 0x7f00.
+    // Without a song, check the newest staged binding or the committed one.
+    Error validate_tempo(std::uint32_t microseconds_per_quarter,
+                         std::optional<std::uint32_t> song = {}) const noexcept;
     Error stage_tempo(std::uint32_t microseconds_per_quarter) noexcept;
     Error stage_channel_program(std::uint8_t channel, std::uint8_t) noexcept;
     Error stage_channel_pan(std::uint8_t channel, std::uint8_t) noexcept;

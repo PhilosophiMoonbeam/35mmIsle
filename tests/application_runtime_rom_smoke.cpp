@@ -3670,7 +3670,7 @@ int run(const std::filesystem::path& rom,const std::filesystem::path& root,Mode 
         require(bool(config),"owned Host renderer-precedence config write failed");
     }
     g::Config options;options.data_directory=root/"host";options.input=g::InputMode::diagnostic_disabled;
-    auto platform=g::Host::create(snapshot,std::move(options));
+    auto platform=g::Host::create(std::move(options));
     require(bool(platform),platform.message.data());
     auto& host=*platform.host;
     auto audio_owner=isle::game_audio::Driver::create(snapshot,host.audio_output());

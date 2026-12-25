@@ -432,7 +432,7 @@ int run(int argc, Argument** argv) {
         return 2;
     }
     const auto snapshot = isle::rom::read_snapshot(std::filesystem::path(argv[1]));
-    auto platform = isle::game_host::Host::create(snapshot, options.host);
+    auto platform = isle::game_host::Host::create(options.host);
     if (!platform) { std::cerr << platform.message.data() << '\n'; return 1; }
     auto& host = *platform.host;
     auto audio_owner = isle::game_audio::Driver::create(snapshot,host.audio_output());

@@ -331,7 +331,7 @@ static int run_owned(const std::filesystem::path& rom, const std::filesystem::pa
         g::Config options;
         options.data_directory = root/"host";
         options.input = g::InputMode::control_deck;
-        auto platform = g::Host::create(snapshot,std::move(options));
+        auto platform = g::Host::create(std::move(options));
         require(bool(platform),platform.message.data());
         auto& host = *platform.host;
         auto audio_owner = game_audio::Driver::create(snapshot,host.audio_output());

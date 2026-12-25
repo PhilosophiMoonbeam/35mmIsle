@@ -252,7 +252,7 @@ int run(int argc,Argument** argv) {
     try {
         for (;;) {
             owner.begin_host_acquisition(application_epoch);
-            auto made=isle::game_host::Host::create(snapshot,host_config);
+            auto made=isle::game_host::Host::create(host_config);
             if (!made) {
                 owner.diagnostic_failure(made.message.data());
                 std::cerr<<made.message.data()<<'\n';return finish(1);

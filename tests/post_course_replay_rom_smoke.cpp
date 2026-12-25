@@ -417,7 +417,7 @@ int run(const fs::path& rom_path,const fs::path& root) {
     require(fs::create_directory(root/"host") && fs::create_directory(root/"profile") && fs::create_directory(root/"artifacts"),"new private owned child directories");
     const auto rom=isle::rom::read_snapshot(rom_path);
     isle::game_host::Config config; config.data_directory=root/"host"; config.input=isle::game_host::InputMode::diagnostic_disabled;
-    auto platform=isle::game_host::Host::create(rom,config); require(bool(platform),platform.message.data());
+    auto platform=isle::game_host::Host::create(config); require(bool(platform),platform.message.data());
     auto& host=*platform.host;
     auto audio_owner=isle::game_audio::Driver::create(rom,host.audio_output());
     require(bool(audio_owner),audio_owner.message.data());

@@ -176,12 +176,11 @@ struct AudioObservation {
     }
 };
 
-std::unique_ptr<g::Host> open_dummy_audio_host(const isle::rom::Snapshot& snapshot,
-                                               const std::filesystem::path& host_data) {
+std::unique_ptr<g::Host> open_dummy_audio_host(const std::filesystem::path& host_data) {
     g::Config configuration;
     configuration.data_directory = host_data;
     configuration.input = g::InputMode::diagnostic_disabled;
-    auto platform = g::Host::create(snapshot,std::move(configuration));
+    auto platform = g::Host::create(std::move(configuration));
     require(bool(platform),platform.message.data());
     const auto& info = platform.host->audio_info();
     require(info.physical_device == 0 && std::string_view(info.driver.data()) == "dummy",
@@ -190,7 +189,7 @@ std::unique_ptr<g::Host> open_dummy_audio_host(const isle::rom::Snapshot& snapsh
 }
 
 int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
-    auto host = open_dummy_audio_host(snapshot,host_data);
+    auto host = open_dummy_audio_host(host_data);
     const auto endpoint = host->audio_output();
     std::packaged_task<std::pair<std::uint64_t,std::uint64_t>()> exercise([&snapshot,endpoint] {
         AudioObservation observed{endpoint};
@@ -711,7 +710,7 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
 
 int run_audio_owner_stall_reset(const isle::rom::Snapshot& snapshot, const std::filesystem::path& root,
                                 Time::time_point deadline) {
-    auto host = open_dummy_audio_host(snapshot,root/"host");
+    auto host = open_dummy_audio_host(root/"host");
     const auto endpoint = host->audio_output();
     // Reserve time to report the worker's wall timeout before the join watchdog.
     std::packaged_task<void()> exercise([&] {
@@ -786,7 +785,7 @@ int run(const std::filesystem::path& rom, const std::filesystem::path& root, Sce
     g::Config configuration;
     configuration.data_directory = root/"host";
     configuration.input = g::InputMode::diagnostic_disabled;
-    auto platform = g::Host::create(snapshot,std::move(configuration));
+    auto platform = g::Host::create(std::move(configuration));
     require(bool(platform),platform.message.data());
     auto& host = *platform.host;
     auto audio_owner = isle::game_audio::Driver::create(snapshot,host.audio_output());

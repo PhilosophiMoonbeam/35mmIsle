@@ -42,7 +42,7 @@ struct CreateResult;
 // owned here; GAME users and their Driver must retire before this endpoint.
 class Host final {
 public:
-    static CreateResult create(const rom::Snapshot&, Config = {}) noexcept;
+    static CreateResult create(Config = {}) noexcept;
     ~Host();
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;

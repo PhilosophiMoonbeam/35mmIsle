@@ -447,7 +447,7 @@ struct Host::Impl {
 
 Host::Host(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 Host::~Host() = default;
-CreateResult Host::create(const rom::Snapshot&, Config config) noexcept {
+CreateResult Host::create(Config config) noexcept {
     CreateResult result;
     std::unique_ptr<Impl> impl;
     try {

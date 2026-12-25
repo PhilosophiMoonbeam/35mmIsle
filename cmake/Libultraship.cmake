@@ -154,12 +154,47 @@ file(SHA256 "${_isle_lifetime_patch}" _isle_lifetime_digest)
 file(SHA256 "${_isle_controller_deadzone_patch}" _isle_controller_deadzone_digest)
 file(SHA256 "${_isle_lus_archive}" _isle_lus_archive_digest)
 
-# Upstream downloads stb without a digest. Replace precisely that acquisition statement
-# in the staging snapshot; this is an acquisition check, not a source behavior change.
+# Keep incomplete transfers out of both the compiler and the runtime notice inputs.
+function(isle_acquire_stb_image header)
+    set(pin 0bc88af4de5fb022db643c2d8e549a0927749354)
+    set(expected c54b15a689e6a1f32c75e2ec23afa442e3e0e37e894b73c1974d08679b20dd5c)
+    if(EXISTS "${header}" AND NOT IS_SYMLINK "${header}")
+        file(SHA256 "${header}" actual)
+        if(actual STREQUAL expected)
+            return()
+        endif()
+    endif()
+
+    set(staged "${header}.download")
+    file(REMOVE "${header}" "${staged}")
+    # EXPECTED_HASH aborts on HTTP errors before we can inspect the transfer status.
+    file(DOWNLOAD "https://raw.githubusercontent.com/nothings/stb/${pin}/stb_image.h"
+        "${staged}" TLS_VERIFY ON STATUS status)
+    list(GET status 0 code)
+    if(code EQUAL 22)
+        message(STATUS "stb_image.h raw download failed (${status}); using GitHub Contents API")
+        file(DOWNLOAD "https://api.github.com/repos/nothings/stb/contents/stb_image.h?ref=${pin}"
+            "${staged}" TLS_VERIFY ON STATUS status
+            HTTPHEADER "User-Agent: 35mmIsle" HTTPHEADER "Accept: application/vnd.github.raw+json")
+        list(GET status 0 code)
+    endif()
+    if(NOT code EQUAL 0)
+        file(REMOVE "${staged}")
+        message(FATAL_ERROR "stb_image.h download failed: ${status}")
+    endif()
+    file(SHA256 "${staged}" actual)
+    if(NOT actual STREQUAL expected)
+        file(REMOVE "${staged}")
+        message(FATAL_ERROR "stb_image.h SHA-256 mismatch: expected ${expected}, got ${actual}")
+    endif()
+    file(RENAME "${staged}" "${header}")
+endfunction()
+
+# Replace only the unchecked upstream acquisition statement in the staging snapshot.
 set(_isle_common "${_isle_lus_staging}/cmake/dependencies/common.cmake")
 file(READ "${_isle_common}" _isle_common_text)
 set(_isle_stb_old [=[file(DOWNLOAD "https://github.com/nothings/stb/raw/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h" "${STB_DIR}/stb_image.h")]=])
-set(_isle_stb_new [=[file(DOWNLOAD "https://raw.githubusercontent.com/nothings/stb/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h" "${STB_DIR}/stb_image.h" EXPECTED_HASH SHA256=c54b15a689e6a1f32c75e2ec23afa442e3e0e37e894b73c1974d08679b20dd5c TLS_VERIFY ON)]=])
+set(_isle_stb_new [=[isle_acquire_stb_image("${STB_DIR}/stb_image.h")]=])
 string(FIND "${_isle_common_text}" "${_isle_stb_old}" _isle_stb_location)
 if(_isle_stb_location LESS 0)
     message(FATAL_ERROR "The pinned stb acquisition statement changed unexpectedly")

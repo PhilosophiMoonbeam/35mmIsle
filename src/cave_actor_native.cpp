@@ -338,7 +338,7 @@ IsleCaveActorServices make_cave_actor_services() noexcept {
             return invoke(s, [&](Host& h) { return audio_status(h.audio().bgm_channel_volume(std::uint32_t(player),channel,std::int8_t(volume))); });
         },
         .bgm_reverb = +[](Source* s, std::int32_t player, std::int32_t reverb) noexcept {
-            return invoke(s, [&](Host& h) { return audio_status(h.audio().bgm_reverb(std::uint32_t(player),std::uint32_t(reverb))); });
+            return invoke(s, [&](Host& h) { return audio_status(h.audio().bgm_extra_reverb(std::uint32_t(player),std::int8_t(reverb))); });
         },
         .global_reverb = +[](Source* s, std::int32_t reverb) noexcept {
             return invoke(s, [&](Host& h) { return audio_status(h.audio().global_sound_reverb(std::uint8_t(reverb))); });

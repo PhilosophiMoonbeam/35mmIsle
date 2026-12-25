@@ -283,12 +283,28 @@ SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> 
         fail(ErrorKind::frame_counter_overflow, "try_submit", "Accepted source-frame counter would overflow");
         return Submit::error;
     }
+    const auto max_queued_before_put = info_.max_queued_source_frames - frames;
     std::size_t queued = 0;
     if (!queued_frames(queued) || !consume_removal()) return Submit::error;
-    if (frames > info_.max_queued_source_frames - queued) {
-        // Let SDL make room when a whole block cannot fit before the target.
-        if (prime_source_frames_ && queued && !resume()) return Submit::error;
-        return Submit::would_block;
+    if (queued > max_queued_before_put) {
+        const int available = SDL_GetAudioStreamAvailable(stream_);
+        if (available < 0) {
+            fail_sdl("SDL_GetAudioStreamAvailable");
+            return Submit::error;
+        }
+        if (available > 0) {
+            // Release only the startup pause so SDL can make room.
+            if (!consume_removal() || (prime_source_frames_ && !resume())) return Submit::error;
+            return Submit::would_block;
+        }
+        // SDL can retain input until more arrives for resampling. Recheck after
+        // sampling availability: the device may have made room in the meantime.
+        if (!queued_frames(queued) || !consume_removal()) return Submit::error;
+        if (queued > max_queued_before_put) {
+            fail(ErrorKind::invalid_argument, "try_submit",
+                 "Whole block cannot fit the queue bound while SDL needs more input to produce output");
+            return Submit::error;
+        }
     }
     // A single writer and asynchronous consumption make admission conservative.
     // The bound above also guarantees SDL's signed byte length cannot overflow.

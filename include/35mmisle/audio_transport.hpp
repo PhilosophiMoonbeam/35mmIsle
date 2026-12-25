@@ -92,9 +92,10 @@ public:
     const Error& error() noexcept;
     const Info& info() const noexcept { return info_; }
     Queue query() noexcept;
-    // Nonempty native-endian interleaved S16 stereo, whole block or WouldBlock.
-    // An odd sample count or block larger than the entire configured bound is
-    // an explicit terminal argument error, never an indefinitely blocked block.
+    // Nonempty native-endian interleaved S16 stereo, accepted whole or not at all.
+    // would_block means playback can consume queued output to make room.
+    // Invalid blocks and blocks that cannot fit while SDL needs more input to
+    // produce output fail with terminal invalid_argument.
     // Success copies synchronously in SDL; the caller may reuse its scratch.
     // No allocation or extra PCM copy is performed by this leaf per submission.
     Submit try_submit(std::span<const std::int16_t> samples) noexcept;

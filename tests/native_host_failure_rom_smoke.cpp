@@ -1,11 +1,13 @@
-// Opt-in ROM-backed NativeHost error/retirement regression, not a Manager route
+// Opt-in ROM-backed NativeHost component regressions, not a Manager route
 // or an earned-progress, course-completion, display/device or Windows proof.
+#include "cave_scene.hpp"
 #include "tunnel_scene.hpp"
 #include "application_manager.hpp"
 #include "application_photos.hpp"
 #include "menu_resources.hpp"
 #include "player_source_fixture.h"
 #include "actual_audio_driver.hpp"
+#include "audio_fixture.hpp"
 #include "rainbow_lifecycle.hpp"
 #include "player_photo.hpp"
 #include "player_render_source.h"
@@ -91,7 +93,77 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
     std::cout<<"Rainbow_actual_pending_Photo_renderer_failure=passed PhotoScene_FIFO_drain_native_join=passed"
         <<" renderer_error="<<error<<" first_error="<<diagnostic<<'\n';
 }
-void run(const std::filesystem::path& rom_path,const std::filesystem::path& profile,bool rainbow) {
+constexpr unsigned cave_cue = 13;
+enum class Mode { tunnel_failure, rainbow_failure, cave_player_reverb };
+
+void install_authored_cave_music(game_audio::Resources& resources) {
+    // Alias the S1 slots to a single authored CC91 + note, not the Original
+    // score. Check the actual cue selection separately on the Player below.
+    constexpr unsigned offset=4+8*(cave_cue+1), track=68;
+    constexpr std::array<unsigned,12> note{
+        0, 0xb0, 91, 1, 0, 0x90, 60, 100, 48, 48, 0xff, 0x2f};
+    auto bytes=std::make_shared<audio::Bytes>(offset+track+note.size());
+    audio_test::put16(*bytes,0,0x5331);
+    audio_test::put16(*bytes,2,cave_cue+1);
+    for (unsigned slot=0;slot<=cave_cue;++slot) {
+        audio_test::put32(*bytes,4+slot*8,offset);
+        audio_test::put32(*bytes,8+slot*8,track+note.size());
+    }
+    audio_test::put32(*bytes,offset,track);
+    audio_test::put32(*bytes,offset+64,48);
+    for (std::size_t i=0;i<note.size();++i) (*bytes)[offset+track+i]=std::byte(note[i]);
+    auto songs=audio::hydrate_sequences(bytes);
+    auto bank=audio_test::Fixture{}.decode();
+    require(bool(songs) && bool(bank),"Authored Cave music fixture did not decode");
+    resources.sequences=std::move(songs.asset);
+    resources.music=std::move(bank.asset);
+    resources.coefficients=audio_test::coefficients();
+}
+
+template<class AudioStep>
+void cave_player_reverb(const rom::Snapshot& snapshot,application::Manager& manager,
+        game::State& state,game_input::Service& input,game_audio::Session& audio,
+        host::GtlClock& clock,application::Photos& photos,world::ModuleState& module,AudioStep& audio_step) {
+    auto made=cave::Lifecycle::create(snapshot,manager,state,input,audio,clock,photos,module,0,true,
+        course::EntryNativeProfile::hosted_canonical_image);
+    require(bool(made),made.message.data());
+    auto& entry=*made.lifecycle;
+    native(entry.resume(),entry.message());
+    require(entry.pending_setup(),"Typed Cave entry did not request its actual SceneSetup");
+    native(entry.initialize_scene(),entry.message());
+    auto& actors=entry.adapter().actors;
+    native(isle_cave_actor_invoke_movement(&actors,0,0.f),"Cave entrance movement failed");
+    native(isle_cave_actor_invoke_movement(&actors,0,0.01f),"Cave cue-selection movement failed");
+    const auto selected=entry.native_host()->root()->source().LevelBGMSongID;
+    require(selected==cave_cue,"Cave movement did not select its entrance cue");
+    // Bind only the selected authored note. Cancel entrance SFX before the
+    // first retrace, and drive binding explicitly rather than time the cart.
+    audio_ok(audio.stop_sounds(),"Cave entrance SFX isolation failed");
+    audio_ok(audio.play_song(0,static_cast<unsigned>(selected)),"Selected Cave cue request failed");
+
+    constexpr int expected_mix=1+20; // Authored CC91 plus Original player offset.
+    const auto pan=audio_test::coefficients().pan;
+    int mix=-1;
+    for (unsigned n=0;n<24 && mix<0;++n) {
+        const auto task=audio_step();
+        const auto words=audio.service().rdram_words();
+        for (auto at=task.command_address;at<task.command_address+task.command_bytes;at+=8) {
+            if ((words[at/4]&0xffff0000u)!=0x09080000u) continue;
+            for (unsigned m=0;m<pan.size();++m) {
+                if ((words[at/4]&0xffffu)==pan[m] && words[at/4+1]==pan[127u-m]) {
+                    mix=static_cast<int>(m);
+                    break;
+                }
+            }
+        }
+    }
+    native(entry.retire(),"Typed Cave retirement failed");
+    if (mix!=expected_mix)
+        throw std::runtime_error("Cave bound cue AUX mix: expected 21, observed "+std::to_string(mix));
+    std::cout<<"Cave_actual_movement_cue=13 authored_CC91=1 RSP_AUX_mix="<<mix<<'\n';
+}
+
+void run(const std::filesystem::path& rom_path,const std::filesystem::path& profile,Mode mode) {
     require(std::filesystem::is_directory(profile) && !std::filesystem::is_symlink(profile) &&
         std::filesystem::is_empty(profile),"Host failure profile must be a fresh empty directory");
     const auto snapshot=rom::read_snapshot(rom_path);
@@ -99,6 +171,7 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     auto hydrated=game_audio::hydrate(snapshot); require(bool(hydrated),"Host failure audio hydration failed");
     std::array<audio::effects::Section,8> sections; audio::effects::Config effects;
     audio_ok(game_audio::native_startup_effects(hydrated.resources,sections,effects),"Host failure audio effects admission failed");
+    if (mode==Mode::cave_player_reverb) install_authored_cave_music(hydrated.resources);
     private_audio::Capture pcm; private_audio::Execution execution{snapshot,nullptr,{}};
     auto made_audio=game_audio::Session::create(std::move(hydrated.resources),effects,pcm.output(),execution.executor());
     require(bool(made_audio),"Host failure actual Audio Session creation failed");
@@ -121,6 +194,7 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
             throw std::runtime_error(diagnostic);
         }
         if (task.token.serial) { private_audio::execute(audio_session,execution,task); ++tasks; }
+        return task;
     };
     game::State state(profile); require(state.initialize(1),"Host failure fresh State initialization failed");
     game_input::Service input; game_input::HostFrame ports{};
@@ -132,7 +206,9 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     require(bool(made_manager),made_manager.message.data());
     auto& manager=*made_manager.manager;
     application::Photos photos(snapshot,*state.save()); world::ModuleState module;
-    if (rainbow) {
+    if (mode==Mode::cave_player_reverb) {
+        cave_player_reverb(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
+    } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
         // application route: menu_ui_scene.cpp::menu_music requests song17.
         // Rainbow's first Source update changes its persistent main tempo;
@@ -216,9 +292,12 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
 }
 }
 int main(int argc,char** argv) {
-    if (argc!=3 && !(argc==4 && std::string_view(argv[3])=="rainbow-photo-camera")) {
-        std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE [rainbow-photo-camera]\n"; return 1;
+    const std::string_view selection=argc==4 ? argv[3] : "";
+    if (argc!=3 && !(argc==4 && (selection=="rainbow-photo-camera" || selection=="cave-player-reverb"))) {
+        std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE [rainbow-photo-camera|cave-player-reverb]\n"; return 1;
     }
-    try { run(argv[1],argv[2],argc==4); return 0; }
+    const auto mode=selection=="cave-player-reverb" ? Mode::cave_player_reverb :
+        selection=="rainbow-photo-camera" ? Mode::rainbow_failure : Mode::tunnel_failure;
+    try { run(argv[1],argv[2],mode); return 0; }
     catch (const std::exception& error) { std::cerr<<"native-host-failure-rom-smoke: "<<error.what()<<'\n'; return 1; }
 }

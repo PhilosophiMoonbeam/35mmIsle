@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -54,8 +55,10 @@ void submit_and_consume(Output& output) {
     require(output.pause(), "pause actual logical consumer");
     require(output.try_submit(pcm) == Output::Submit::accepted, "consumer accepts a complete bounded PCM block");
     const auto queued = output.query();
-    require(queued && queued.paused && queued.queued_source_frames == 256, "paused consumer retains source-frame occupancy");
-    require(output.try_submit(pcm) == Output::Submit::would_block, "full queue must backpressure without copying another block");
+    require(queued && queued.paused && queued.queued_source_frames == 256 && queued.available_output_bytes > 0,
+            "paused consumer retains source frames with output ready to consume");
+    require(output.try_submit(pcm) == Output::Submit::would_block, "full queue with consumable output must backpressure");
+    require(SDL_AudioDevicePaused(output.info().logical_device), "backpressure must not release a manual pause");
     require(output.resume(), "resume actual logical consumer");
     // Flush is intentionally deferred: SDL resampling can retain a short tail.
 }
@@ -145,7 +148,8 @@ void dummy_priming(int device_rate) {
     finish(output, 1);
 
     opened(output, {device_rate, 3, 0, true});
-    require(output.info().device.freq == device_rate && output.info().device_buffer_frames > 3,
+    require(output.info().device.freq == device_rate && output.info().stream_output.freq == device_rate &&
+            output.info().device_buffer_frames > 3,
             "limited-bound case requires matching rates and a period larger than the bound");
     require(SDL_SetAudioPostmixCallback(output.info().logical_device, Postmix::observe, &postmix),
             "observe PCM read by the actual SDL dummy consumer");
@@ -167,18 +171,49 @@ void dummy_priming(int device_rate) {
     require(postmix.frames.load() == 4 && !postmix.mismatch.load(), "dummy consumed exact PCM without loss or repetition");
 }
 
+void dummy_resampler_backpressure(int source_rate) {
+    Output output;
+    const Output::Config config{source_rate, 3, 0, true};
+    const std::array<std::int16_t, 4> block{4096, -4096, 8192, -8192};
+    opened(output, config);
+    require(output.info().source.freq != output.info().stream_output.freq,
+            "limited-bound conversion test requires actual resampling");
+    require(output.try_submit(block) == Output::Submit::accepted, "accept the first two-frame block");
+    const auto queued = output.query();
+    require(queued && queued.paused && queued.accepted_source_frames == 2 &&
+            queued.queued_source_frames == 2 && queued.available_output_bytes == 0,
+            "SDL retains the first two frames without producing output");
+    require(output.try_submit(block) == Output::Submit::error &&
+            output.state() == Output::State::failed && output.error().kind == Output::ErrorKind::invalid_argument &&
+            std::string_view(output.error().operation.data()) == "try_submit",
+            "a whole block that cannot fit or make progress fails instead of blocking forever");
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted &&
+            output.error().kind == Output::ErrorKind::invalid_argument,
+            "close aborts and retains the incompatible-block failure");
+
+    opened(output, config);
+    require(output.try_submit(block) == Output::Submit::accepted &&
+            output.try_submit(std::span{block}.first<2>()) == Output::Submit::accepted,
+            "the final frame fits despite SDL needing more source input");
+    finish(output, 3);
+}
+
 void dummy() {
     Output output;
     opened(output);
     const auto logical = output.info().logical_device;
     const auto device_rate = output.info().device.freq;
+    const int converted_source_rate = output.info().stream_output.freq == 32006 ? 44100 : 32006;
     require(!output.query().paused, "default configuration starts without preroll");
     submit_and_consume(output);
     finish(output, 256);
 
     // SDL accepts logical IDs in its open API, but this transport's explicit
     // endpoint contract accepts only currently enumerated physical playback IDs.
-    opened(output, {32006, 256, first_playback(false)});
+    opened(output, {converted_source_rate, 256, first_playback(false)});
+    require(output.info().source.freq != output.info().stream_output.freq,
+            "manual backpressure test requires actual resampling");
     Output rejected;
     require(!rejected.open({32006, 256, output.info().logical_device}) &&
             rejected.error().kind == Output::ErrorKind::unavailable_device &&
@@ -199,6 +234,7 @@ void dummy() {
     submit_and_consume(output);
     finish(output, 256);
     dummy_priming(device_rate);
+    dummy_resampler_backpressure(converted_source_rate);
 }
 std::string command() {
     std::string line;

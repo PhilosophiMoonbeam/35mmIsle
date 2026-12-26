@@ -562,7 +562,35 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
      }
  
      SDL_SetEventEnabled(SDL_EVENT_DROP_FILE, true);
-@@ -406,7 +402,7 @@
+@@ -395,6 +391,27 @@
+         flags = flags | SDL_WINDOW_METAL;
+     }
+ 
++    if (!SDL_WINDOWPOS_ISUNDEFINED(posX) && !SDL_WINDOWPOS_ISUNDEFINED(posY) &&
++        !SDL_WINDOWPOS_ISCENTERED(posX) && !SDL_WINDOWPOS_ISCENTERED(posY)) {
++        int displayCount = 0;
++        if (SDL_DisplayID* displays = SDL_GetDisplays(&displayCount)) {
++            const auto right = static_cast<int64_t>(posX) + mWindowWidth;
++            const auto bottom = static_cast<int64_t>(posY) + mWindowHeight;
++            bool haveBounds = false;
++            bool visible = false;
++            for (int i = 0; i < displayCount && !visible; ++i) {
++                SDL_Rect bounds{};
++                if (!SDL_GetDisplayBounds(displays[i], &bounds)) continue;
++                haveBounds = true;
++                visible = posX < static_cast<int64_t>(bounds.x) + bounds.w && right > bounds.x &&
++                          posY < static_cast<int64_t>(bounds.y) + bounds.h && bottom > bounds.y;
++            }
++            SDL_free(displays);
++            // Recover an orphaned saved position before acquiring the window.
++            if (haveBounds && !visible) posX = posY = SDL_WINDOWPOS_CENTERED;
++        }
++    }
++
+     SDL_PropertiesID windowProperties = SDL_CreateProperties();
+     SDL_SetStringProperty(windowProperties, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+     SDL_SetNumberProperty(windowProperties, SDL_PROP_WINDOW_CREATE_X_NUMBER, posX);
+@@ -406,7 +423,7 @@
      SDL_DestroyProperties(windowProperties);
      if (mWnd == nullptr) {
          SPDLOG_ERROR("Error creating SDL window: {}", SDL_GetError());
@@ -571,7 +599,20 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
      }
  #ifdef _WIN32
      // Get Windows window handle and use it to subclass the window procedure.
-@@ -432,8 +428,9 @@
+@@ -418,12 +435,6 @@
+ #endif
+     Fast::GuiWindowInitData window_impl;
+ 
+-    SDL_DisplayID display_in_use = SDL_GetDisplayForWindow(mWnd);
+-    if (display_in_use == 0) { // Fallback to default if out of bounds
+-        posX = 100;
+-        posY = 100;
+-    }
+-
+     if (use_opengl) {
+         SDL_GetWindowSizeInPixels(mWnd, &mWindowWidth, &mWindowHeight);
+ 
+@@ -432,8 +443,9 @@
          }
  
          mCtx = SDL_GL_CreateContext(mWnd);
@@ -583,7 +624,7 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
          SDL_GL_SetSwapInterval(mVsyncEnabled ? 1 : 0);
  
          window_impl.Opengl = { mWnd, mCtx };
-@@ -520,6 +517,10 @@
+@@ -520,6 +532,10 @@
  
  void GfxWindowBackendSDL::SetMouseCapture(bool capture) {
      SDL_SetWindowRelativeMouseMode(mWnd, capture);
@@ -594,7 +635,7 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
      // Keep the cursor fixed while captured. Relative mode alone constrains it to
      // the window, but does not preserve the centering behavior expected here.
      const SDL_Rect* cursorClip = nullptr;
-@@ -636,26 +637,62 @@
+@@ -636,26 +652,62 @@
      } else {
          SPDLOG_ERROR("gfx_sdl: Gui is not a Fast3dGui; cannot dispatch window event");
      }
@@ -663,7 +704,7 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
 +            }
  #ifdef __APPLE__
              SDL_GetWindowSize(mWnd, &mWindowWidth, &mWindowHeight);
-@@ -689,16 +726,7 @@
+@@ -689,16 +741,7 @@
          HandleSingleEvent(event);
      }
  
@@ -681,7 +722,7 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
  }
  
  bool GfxWindowBackendSDL::IsFrameReady() {
-@@ -814,7 +842,7 @@
+@@ -814,7 +857,7 @@
  }
  
  bool GfxWindowBackendSDL::IsFullscreen() {

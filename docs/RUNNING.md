@@ -191,11 +191,11 @@ without stretching or cropping.
 
 The current mode and last logical windowed rectangle (position and size) survive
 normal close and native host recreation. Fullscreen does not replace that saved
-rectangle: returning to windowed mode restores it. Normal use and recovery do
-not require JSON edits.
+rectangle. If the saved window would open entirely off-screen after a display
+change, the game instead starts centered, at the saved size. Normal use and
+recovery do not require JSON edits.
 
 ### Opt-in diagnostic labels
-
 Add `--diagnostics` to an ordinary application launch; no configuration or JSON
 editing is required:
 

@@ -5,7 +5,17 @@ bash:
   gitGuard: true
 
 lsp:
+  requestTimeout: 40
   lazy: true
   diagnosticsOnWrite: true
   diagnosticsOnEdit: false
   formatOnWrite: false
+
+task:
+  agentAdvisor:
+    architect: "off"
+    task: true
+    security-reviewer: opencode-go/deepseek-v4.1-flash
+  agentPrewalk:
+    task: openai-codex/gpt-6.3-astra
+  disabledAgents: []

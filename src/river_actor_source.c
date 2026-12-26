@@ -91,8 +91,7 @@ IsleGameResult isle_river_actor_prepare(IsleRiverActorSource* s, void* owner, co
     s->D_802E3DA0_6CBB80=river_signed32(river_be32(p));
     p=river_wire(rom, bytes, UINT32_C(0x802e4230), 4);
     s->D_802E4230_6CC010=NULL;
-    p=river_wire(rom, bytes, UINT32_C(0x802e4470), 4);
-    s->D_802E4470_6CC250=river_signed32(river_be32(p));
+    s->D_802E4470_6CC250=(IsleSoundRequest){0};
     p=river_wire(rom, bytes, UINT32_C(0x802e4474), 4);
     s->D_802E4474_6CC254=river_be32(p);
     p=river_wire(rom, bytes, UINT32_C(0x802e4498), 6);
@@ -126,8 +125,8 @@ IsleGameResult isle_river_actor_prepare(IsleRiverActorSource* s, void* owner, co
     memset(s->D_8033F670_7272E0,0,sizeof(s->D_8033F670_7272E0));
     s->D_8033F678_727458=NULL;
     s->D_8033F67C_72745C=0;
-    s->D_8033F680_727460=0;
-    s->D_8033F681_727461=0;
+    s->D_8033F680_727460=(IsleSoundRequest){0};
+    s->D_8033F681_727461=(IsleSoundRequest){0};
     memset(s->D_8033F690_7272E0,0,sizeof(s->D_8033F690_7272E0));
     s->D_8033F698_727478=(IsleSoundRequest){0};
     s->D_8033F699_727479=(IsleSoundRequest){0};
@@ -374,27 +373,43 @@ void isle_river_actor_ground(IsleRiverActorSource* s, float x, float z, IsleActo
 int32_t isle_river_actor_sound(IsleRiverActorSource* s, int32_t id) {
     int32_t value = {0};
     isle_river_actor_enter(s);
-    isle_river_actor_checked(s, s->services->sound(s, id, &value));
+    isle_river_actor_checked(s, s->services->sound(s, id, &value, NULL));
     return value;
 }
 
 int32_t isle_river_actor_sound_params(IsleRiverActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
     int32_t value = {0};
     isle_river_actor_enter(s);
-    isle_river_actor_checked(s, s->services->sound_params(s, id, volume, pan, pitch, priority, &value));
+    isle_river_actor_checked(s, s->services->sound_params(s, id, volume, pan, pitch, priority, &value, NULL));
     return value;
 }
 
-int32_t isle_river_actor_sound_active(IsleRiverActorSource* s, int32_t handle) {
-    int32_t value = {0};
+IsleSoundRequest isle_river_actor_sound_request(IsleRiverActorSource* s, int32_t id) {
+    int32_t slot = -1;
+    IsleSoundRequest request = {0};
     isle_river_actor_enter(s);
-    isle_river_actor_checked(s, s->services->sound_active(s, handle, &value));
+    isle_river_actor_checked(s, s->services->sound(s, id, &slot, &request));
+    return request;
+}
+
+IsleSoundRequest isle_river_actor_sound_params_request(IsleRiverActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
+    int32_t slot = -1;
+    IsleSoundRequest request = {0};
+    isle_river_actor_enter(s);
+    isle_river_actor_checked(s, s->services->sound_params(s, id, volume, pan, pitch, priority, &slot, &request));
+    return request;
+}
+
+int32_t isle_river_actor_sound_active(IsleRiverActorSource* s, IsleSoundRequest request) {
+    int32_t value = -1;
+    isle_river_actor_enter(s);
+    isle_river_actor_checked(s, s->services->sound_active(s, request, &value));
     return value;
 }
 
-void isle_river_actor_sound_stop(IsleRiverActorSource* s, int32_t handle) {
+void isle_river_actor_sound_stop(IsleRiverActorSource* s, IsleSoundRequest request) {
     isle_river_actor_enter(s);
-    isle_river_actor_checked(s, s->services->sound_stop(s, handle));
+    isle_river_actor_checked(s, s->services->sound_stop(s, request));
 }
 
 void isle_river_actor_bgm_play(IsleRiverActorSource* s, int32_t player, int32_t song) {
@@ -412,9 +427,9 @@ void isle_river_actor_bgm_volume_smooth(IsleRiverActorSource* s, int32_t player,
     isle_river_actor_checked(s, s->services->bgm_volume_smooth(s, player, volume, frames));
 }
 
-void isle_river_actor_sound_volume_smooth(IsleRiverActorSource* s, int32_t handle, int32_t from, int32_t to, int32_t frames) {
+void isle_river_actor_sound_volume_smooth(IsleRiverActorSource* s, IsleSoundRequest request, int32_t from, int32_t to, int32_t frames) {
     isle_river_actor_enter(s);
-    isle_river_actor_checked(s, s->services->sound_volume_smooth(s, handle, from, to, frames));
+    isle_river_actor_checked(s, s->services->sound_volume_smooth(s, request, from, to, frames));
 }
 
 void isle_river_actor_sound_global_volume(IsleRiverActorSource* s, int32_t volume) {

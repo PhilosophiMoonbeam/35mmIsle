@@ -5470,7 +5470,7 @@
     {
       "symbol": "D_8034E0B0_827640",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/7A8DD0.c:45-45"
@@ -5478,7 +5478,7 @@
     {
       "symbol": "D_8034E0B1_827641",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/7A8DD0.c:46-46"
@@ -5520,7 +5520,7 @@
     {
       "symbol": "D_802EC710_7C5CA0",
       "source_type": "s32",
-      "native_type": "int32_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": false,
       "Source": "src/valley/7AA110.c:15-15"
@@ -6221,13 +6221,13 @@
     "resource_data_exclusion": "The24 model C files have0 functions; their data assets are already handled by the selected native Valley catalog/real decoders, not copied as console layouts. No selector excluded.",
     "original_empty_functions": "Both file-local nullsub definitions compiled with separate exact file/function/line provenance and no fabricated global guest identity."
   },
-  "generator_sha256": "616863ef363b0765348c6ca1598d405deee619ac57ff33345dde61c4e5740684",
+  "generator_sha256": "19b99d5be1a39ea5aba4fee17243bb18ba26a8ad405318f3b3501b291bd49adc",
   "native_support": {
     "src/valley_actor_source.h": {
-      "sha256": "52eb79681a42a01899ad9354b0523de22e8e897d6938c3101d3d8ad12ce0a3e0"
+      "sha256": "4c472883858ffb60b6b4b9b513e5262b87090b7ce0e335af41a2e2820164bcb2"
     },
     "src/valley_actor_source.c": {
-      "sha256": "3bdcdc8fd822af0e2bb67ff81a7168d41b95d953624a890f2eb10394edb07526"
+      "sha256": "41d663ccd02fbebf53ea1a29926a8dcc0c094c3411b46e7d41f938e2f7a64e45"
     },
     "src/valley_actor.hpp": {
       "sha256": "a57710e99a3e6b8d3511baf27f05c1ae387e1004d8a4401c5cf56c53cb1613a2"
@@ -6299,10 +6299,10 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/valley_actor_native_source.h": {
-      "sha256": "53c6b6461faf4b9cc2b6d0b081ce0f951002479fc3700d335fd8f42b5213d18b"
+      "sha256": "1db454cb046a58b72273123d5aa60acb6565a3c939ec4ccd2c552676c115ac9e"
     },
     "src/valley_actor_native.cpp": {
-      "sha256": "72f0cee45ca88146aa2f8607dc1b82df952bfbc7a14ed943db82e629954c1ae9"
+      "sha256": "b7f84897b8fa922574ffe0d93a1b27f8796c22b344a1a5ae0e953246763b07d0"
     }
   }
 }

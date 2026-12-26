@@ -27080,7 +27080,7 @@
       "source_byte_start": 9450,
       "source_byte_end_exclusive": 11144,
       "source_sha256": "a5bc3a59979905532630a23d3a0c9bf23db79e52ae8278d07234efbeb00ab033",
-      "native_sha256": "162eec70533fa72ccf508aaa1366237e6d5cd6c22a6980ac5de3edea29a8fbff",
+      "native_sha256": "191dd1a9c4983f51bf44f2b282e5890e0d602e39083a1ca564e5f6984ad55f34",
       "native_declaration": "void func_802D04CC_7A9A5C(IsleGameObject* obj)",
       "source_abi": "POKEMON_FUNC(func_802D04CC_7A9A5C)",
       "rewrites": [
@@ -27176,8 +27176,8 @@
         },
         {
           "first_codepoint": 230,
-          "last_codepoint_exclusive": 235,
-          "replace": "_p"
+          "last_codepoint_exclusive": 240,
+          "replace": "_request"
         },
         {
           "first_codepoint": 241,
@@ -27252,7 +27252,7 @@
         {
           "first_codepoint": 449,
           "last_codepoint_exclusive": 449,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 450,
@@ -27286,8 +27286,8 @@
         },
         {
           "first_codepoint": 517,
-          "last_codepoint_exclusive": 522,
-          "replace": "_p"
+          "last_codepoint_exclusive": 527,
+          "replace": "_request"
         },
         {
           "first_codepoint": 528,
@@ -27307,7 +27307,7 @@
         {
           "first_codepoint": 632,
           "last_codepoint_exclusive": 640,
-          "replace": "volume_smooth"
+          "replace": "request_volume_smooth"
         },
         {
           "first_codepoint": 641,
@@ -27372,7 +27372,7 @@
         {
           "first_codepoint": 833,
           "last_codepoint_exclusive": 841,
-          "replace": "volume_smooth"
+          "replace": "request_volume_smooth"
         },
         {
           "first_codepoint": 842,
@@ -27437,7 +27437,7 @@
         {
           "first_codepoint": 1125,
           "last_codepoint_exclusive": 1133,
-          "replace": "volume_smooth"
+          "replace": "request_volume_smooth"
         },
         {
           "first_codepoint": 1134,
@@ -28845,7 +28845,7 @@
       "source_byte_start": 956,
       "source_byte_end_exclusive": 1660,
       "source_sha256": "b6475021b2d7d6efc7e2a1589a51f8f05eeda33cce42bd5d3cd0c46a63b36c76",
-      "native_sha256": "b085aafd6213eb20119bc4c602526f6409afeb7540eddeb1783787b12087204d",
+      "native_sha256": "25f8ee4de38c94c12d8c6da1181ca6dbf890c52ea16390ccd8269037884208fe",
       "native_declaration": "void func_802D0BFC_7AA18C(IsleGameObject* obj)",
       "source_abi": "POKEMON_FUNC(func_802D0BFC_7AA18C)",
       "rewrites": [
@@ -29018,6 +29018,11 @@
           "first_codepoint": 321,
           "last_codepoint_exclusive": 323,
           "replace": "ctor_s"
+        },
+        {
+          "first_codepoint": 327,
+          "last_codepoint_exclusive": 328,
+          "replace": "_request_default("
         },
         {
           "first_codepoint": 328,
@@ -29425,7 +29430,7 @@
       "source_byte_start": 2358,
       "source_byte_end_exclusive": 2647,
       "source_sha256": "344b8dadc4b630a713f6d260e0728f261a7147244d70cc09a19c6fb38575232a",
-      "native_sha256": "63f2a01e6033edd93d4d0f65fe4a1019c144eadfd74364ba9b00bf750069495e",
+      "native_sha256": "192d4798bbff6099043a86cbef503227947eb296b7942bc046201104fae1acfa",
       "native_declaration": "void func_802D0F0C_7AA49C(IsleGameObject* obj)",
       "source_abi": "POKEMON_FUNC(func_802D0F0C_7AA49C)",
       "rewrites": [
@@ -29490,6 +29495,11 @@
           "replace": "a->"
         },
         {
+          "first_codepoint": 159,
+          "last_codepoint_exclusive": 165,
+          "replace": ".slot != UINT8_MAX"
+        },
+        {
           "first_codepoint": 169,
           "last_codepoint_exclusive": 169,
           "replace": "isle_v"
@@ -29512,7 +29522,7 @@
         {
           "first_codepoint": 183,
           "last_codepoint_exclusive": 184,
-          "replace": "_active(a, a->"
+          "replace": "_request_active(a, a->"
         },
         {
           "first_codepoint": 201,
@@ -29537,7 +29547,7 @@
         {
           "first_codepoint": 231,
           "last_codepoint_exclusive": 231,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 232,
@@ -34533,7 +34543,7 @@
     }
   ],
   "preamble": "/* Complete pinned Valley Original C closure; no SDK layouts or asset bodies. */\n#include \"engine_internal.h\"\n#include \"valley_actor_source.h\"\n#include <math.h>\n#include <float.h>\n#include <stdio.h>\n#include <string.h>\n#define PI 3.14159265358979323846\n#define TAU (2.0 * PI)\n#define M_PI_F 3.14159265358979323846f\n#define FLOAT_MAX FLT_MAX\n#define FLOAT_NEG_MAX (-FLT_MAX)\n#define ABS(value) (((value)<0)?-(value):(value))\n#define SIGN(value) (((value)>=0)?1:-1)\n#define SQ(value) ((value)*(value))\n#define UNUSED\n#define A_BUTTON 0x8000u\n#define B_BUTTON 0x4000u\n#define START_BUTTON 0x1000u\nenum {\n    BGM_PLAYER_AUX=1,\n    BGM_PLAYER_MAIN=0,\n    END_LEVEL_REASON_FINISH=2,\n    GOBJ_FLAG_2=2,\n    GOBJ_FLAG_HIDDEN=1,\n    ITEM_ID_PESTER_BALL=162,\n    LINK_0=0,\n    OBJID_0=0,\n    PFID_HAS_DASH_ENGINE=5,\n    PLAYER_CMD_FINISH=6,\n    POKEMON_FLAG_200=512,\n    POKEMON_FLAG_800=2048,\n    POKEMON_PROCESS_FLAG_1000=4096,\n    PokemonID_ARTICUNO=147,\n    PokemonID_GOLDEEN=118,\n    PokemonID_MAGIKARP=129,\n    PokemonID_STARMIE=121,\n    PokemonID_STARYU=120,\n    SCENE_CAMERA_CHECK=9,\n    SCENE_OAKS_LAB_2=13,\n    SCENE_VALLEY=5,\n    SONG_ID_19=19,\n    SONG_ID_20=20,\n    SOUND_ID_114=114,\n    SOUND_ID_162=162,\n    SOUND_ID_174=174,\n    SOUND_ID_21=21,\n    SOUND_ID_30=30,\n    SOUND_ID_33=33,\n    SOUND_ID_36=36,\n    SOUND_ID_38=38,\n    SOUND_ID_39=39,\n    SOUND_ID_40=40,\n    SOUND_ID_41=41,\n    SOUND_ID_77=77,\n    SOUND_ID_83=83,\n    SURFACE_TYPE_0019FF=6655,\n    SURFACE_TYPE_007F66=32614,\n    SURFACE_TYPE_337FB2=3375026,\n};\n",
-  "output_sha256": "041c888876e0062ac1e16e5bccd0f9a2dec0a29fa25f05ced82ed9439eb24680",
+  "output_sha256": "bc17ca3d829fca0de732ee3c78714ca5f587be989fe8e436ba54f804d6a42dbf",
   "field_ownership": [
     {
       "symbol": "D_802D2828_7ABDB8",
@@ -35010,7 +35020,7 @@
     {
       "symbol": "D_8034E0B0_827640",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/7A8DD0.c:45-45"
@@ -35018,7 +35028,7 @@
     {
       "symbol": "D_8034E0B1_827641",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/7A8DD0.c:46-46"
@@ -35060,7 +35070,7 @@
     {
       "symbol": "D_802EC710_7C5CA0",
       "source_type": "s32",
-      "native_type": "int32_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": false,
       "Source": "src/valley/7AA110.c:15-15"
@@ -35671,24 +35681,6 @@
         ]
       ]
     ],
-    "sound_active": [
-      "int32_t",
-      [
-        [
-          "int32_t",
-          "handle"
-        ]
-      ]
-    ],
-    "sound_stop": [
-      "void",
-      [
-        [
-          "uint32_t",
-          "handle"
-        ]
-      ]
-    ],
     "sound_stop_all": [
       "void",
       []
@@ -35712,27 +35704,6 @@
         [
           "uint8_t",
           "volume"
-        ]
-      ]
-    ],
-    "sound_volume_smooth": [
-      "int32_t",
-      [
-        [
-          "int32_t",
-          "handle"
-        ],
-        [
-          "uint32_t",
-          "from"
-        ],
-        [
-          "uint32_t",
-          "to"
-        ],
-        [
-          "int32_t",
-          "frames"
         ]
       ]
     ],
@@ -36505,6 +36476,15 @@
           "frames"
         ]
       ]
+    ],
+    "sound_request_default": [
+      "IsleSoundRequest",
+      [
+        [
+          "uint32_t",
+          "sound"
+        ]
+      ]
     ]
   },
   "native_lifetime": "fixed-address owner outside native Storage; actual admission/retirement and independent lifecycle joins required",
@@ -36667,13 +36647,13 @@
     "resource_data_exclusion": "The24 model C files have0 functions; their data assets are already handled by the selected native Valley catalog/real decoders, not copied as console layouts. No selector excluded.",
     "original_empty_functions": "Both file-local nullsub definitions compiled with separate exact file/function/line provenance and no fabricated global guest identity."
   },
-  "generator_sha256": "90664a3a157d9bfb9d3851f50775dfdb64977b2ad98f4d81a439454cdad733b9",
+  "generator_sha256": "9b17de12dcca9308ea6df3d1ac17a0b0a5887ff74788eb9472663cb1dad31362",
   "native_support": {
     "src/valley_actor_source.h": {
-      "sha256": "52eb79681a42a01899ad9354b0523de22e8e897d6938c3101d3d8ad12ce0a3e0"
+      "sha256": "4c472883858ffb60b6b4b9b513e5262b87090b7ce0e335af41a2e2820164bcb2"
     },
     "src/valley_actor_source.c": {
-      "sha256": "3bdcdc8fd822af0e2bb67ff81a7168d41b95d953624a890f2eb10394edb07526"
+      "sha256": "41d663ccd02fbebf53ea1a29926a8dcc0c094c3411b46e7d41f938e2f7a64e45"
     },
     "src/valley_actor.hpp": {
       "sha256": "a57710e99a3e6b8d3511baf27f05c1ae387e1004d8a4401c5cf56c53cb1613a2"
@@ -36745,10 +36725,10 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/valley_actor_native_source.h": {
-      "sha256": "53c6b6461faf4b9cc2b6d0b081ce0f951002479fc3700d335fd8f42b5213d18b"
+      "sha256": "1db454cb046a58b72273123d5aa60acb6565a3c939ec4ccd2c552676c115ac9e"
     },
     "src/valley_actor_native.cpp": {
-      "sha256": "72f0cee45ca88146aa2f8607dc1b82df952bfbc7a14ed943db82e629954c1ae9"
+      "sha256": "b7f84897b8fa922574ffe0d93a1b27f8796c22b344a1a5ae0e953246763b07d0"
     }
   }
 }

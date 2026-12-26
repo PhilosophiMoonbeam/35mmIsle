@@ -385,7 +385,7 @@
       },
       {
         "symbol": "D_802E4470_6CC250",
-        "native_type": "int32_t",
+        "native_type": "IsleSoundRequest",
         "Source": "src/river/6C7E50.c:20-20"
       },
       {
@@ -507,13 +507,15 @@
         "symbol": "D_8033F680_727460",
         "source_type": "u8",
         "extent": [],
-        "Source": "src/river/6C9680.c:27-27"
+        "Source": "src/river/6C9680.c:27-27",
+        "native_type": "IsleSoundRequest"
       },
       {
         "symbol": "D_8033F681_727461",
         "source_type": "u8",
         "extent": [],
-        "Source": "src/river/6C9680.c:28-28"
+        "Source": "src/river/6C9680.c:28-28",
+        "native_type": "IsleSoundRequest"
       },
       {
         "symbol": "D_8033F690_7272E0",
@@ -916,10 +918,10 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/river_actor_source.h": {
-      "sha256": "d98d7679cf617b5740f2e4ec928ccbacd70905f7d21be65395babe177bd921d3"
+      "sha256": "3b4c30ee6da2baaeba712a1c5f9f6cd8fbeb8ecd9d39a2a9c796e34afea2ab55"
     },
     "src/river_actor_source.c": {
-      "sha256": "c8405a6f3d4ca09222f8e065f559189601fb51370dd9449fc2730dc6ab8fbe88"
+      "sha256": "b389bd0cf72318a9556b3c7e099195824314c8b9fa42107468547668545ae8ea"
     },
     "src/river_actor.hpp": {
       "sha256": "200afa1506d9569d736cd9265f6b560c6c2b514fba2606a4c136faa8f771fc7c"
@@ -1320,19 +1322,23 @@
       },
       {
         "name": "sound",
-        "signature": "IsleGameResult (*sound)(IsleRiverActorSource*, int32_t, int32_t*);",
+        "signature": "IsleGameResult (*sound)(IsleRiverActorSource*, int32_t, int32_t*, IsleSoundRequest*);",
         "native_value_result": "int32_t",
         "arguments": [
           [
             "int32_t",
             "id"
+          ],
+          [
+            "IsleSoundRequest*",
+            "retained"
           ]
         ],
         "fault_rule": "Return from C++ before C checked; first failure latches; never wait/throw/nonlocal transfer through C++"
       },
       {
         "name": "sound_params",
-        "signature": "IsleGameResult (*sound_params)(IsleRiverActorSource*, int32_t, int32_t, int32_t, float, int32_t, int32_t*);",
+        "signature": "IsleGameResult (*sound_params)(IsleRiverActorSource*, int32_t, int32_t, int32_t, float, int32_t, int32_t*, IsleSoundRequest*);",
         "native_value_result": "int32_t",
         "arguments": [
           [
@@ -1354,30 +1360,34 @@
           [
             "int32_t",
             "priority"
+          ],
+          [
+            "IsleSoundRequest*",
+            "retained"
           ]
         ],
         "fault_rule": "Return from C++ before C checked; first failure latches; never wait/throw/nonlocal transfer through C++"
       },
       {
         "name": "sound_active",
-        "signature": "IsleGameResult (*sound_active)(IsleRiverActorSource*, int32_t, int32_t*);",
+        "signature": "IsleGameResult (*sound_active)(IsleRiverActorSource*, IsleSoundRequest, int32_t*);",
         "native_value_result": "int32_t",
         "arguments": [
           [
-            "int32_t",
-            "handle"
+            "IsleSoundRequest",
+            "request"
           ]
         ],
         "fault_rule": "Return from C++ before C checked; first failure latches; never wait/throw/nonlocal transfer through C++"
       },
       {
         "name": "sound_stop",
-        "signature": "IsleGameResult (*sound_stop)(IsleRiverActorSource*, int32_t);",
+        "signature": "IsleGameResult (*sound_stop)(IsleRiverActorSource*, IsleSoundRequest);",
         "native_value_result": "void",
         "arguments": [
           [
-            "int32_t",
-            "handle"
+            "IsleSoundRequest",
+            "request"
           ]
         ],
         "fault_rule": "Return from C++ before C checked; first failure latches; never wait/throw/nonlocal transfer through C++"
@@ -1436,12 +1446,12 @@
       },
       {
         "name": "sound_volume_smooth",
-        "signature": "IsleGameResult (*sound_volume_smooth)(IsleRiverActorSource*, int32_t, int32_t, int32_t, int32_t);",
+        "signature": "IsleGameResult (*sound_volume_smooth)(IsleRiverActorSource*, IsleSoundRequest, int32_t, int32_t, int32_t);",
         "native_value_result": "void",
         "arguments": [
           [
-            "int32_t",
-            "handle"
+            "IsleSoundRequest",
+            "request"
           ],
           [
             "int32_t",
@@ -15550,7 +15560,7 @@
       "first": 42,
       "last": 60,
       "source_sha256": "f866ec17bfcdcfc98659d5a594c6bf0a05ba95eaa73027163136cf60cee29a46",
-      "native_sha256": "6ea6b5bda9b429ab46570656b09773b66890cb944ff5329d4215f108695db1b0",
+      "native_sha256": "d0eceedc71a8307a7bb2691b5b2c95b41b3d9a463d79f2709f709a871746c3c9",
       "native_declaration": "void func_802E00EC_6C7ECC(IsleGameObject* obj)",
       "source_abi": "void func_802E00EC_6C7ECC(GObj* obj)",
       "native_abi": "void func_802E00EC_6C7ECC(IsleGameObject* obj)",
@@ -15611,9 +15621,14 @@
           "occurrences": 1
         },
         {
+          "find": "auPlaySound(0x27)",
+          "replace": "isle_river_actor_sound_request(s, 0x27)",
+          "occurrences": 1
+        },
+        {
           "find": "auPlaySound(",
           "replace": "isle_river_actor_sound(s, ",
-          "occurrences": 3
+          "occurrences": 2
         },
         {
           "find": "cmdSendCommand(",
@@ -15712,7 +15727,7 @@
       "first": 89,
       "last": 100,
       "source_sha256": "59f21f03bb91f683530464d64dcd66c4d00e1198d945ac6b6d2fe139b143d3a5",
-      "native_sha256": "fa80927c2f1d2e3cae2cda2ce7e4cb7d1baf7320bd42304a17b9b1dc04f6a6ac",
+      "native_sha256": "df961123c9c84ee57b8cdfae4511be5e2e4c74be8847daa059a5a8e865e0e9b3",
       "native_declaration": "void func_802E0334_6C8114(IsleGameObject* obj)",
       "source_abi": "void func_802E0334_6C8114(GObj* obj)",
       "native_abi": "void func_802E0334_6C8114(IsleGameObject* obj)",
@@ -15761,6 +15776,11 @@
           "offset": 258,
           "find": "auPlayingSound[s->D_802E4470_6CC250]",
           "replace": "isle_river_actor_sound_active(s, s->D_802E4470_6CC250)"
+        },
+        {
+          "find": "s->D_802E4470_6CC250 != -1",
+          "replace": "s->D_802E4470_6CC250.serial != 0",
+          "occurrences": 1
         }
       ]
     },
@@ -18528,7 +18548,7 @@
       "first": 87,
       "last": 132,
       "source_sha256": "4fc4440118e8c0e27e2edbd7554c123357110dca072295e8a6812d5935133608",
-      "native_sha256": "1cb771ecdc605f70754de8e542f6327f3c189a5c93998f995acb05f34099529d",
+      "native_sha256": "ce4e955b49cd29d065371e4950675e6c5dcce9b5258b5aa0741ad273df7ad711",
       "native_declaration": "void func_802E1A4C_6C982C(IsleGameObject* obj)",
       "source_abi": "void func_802E1A4C_6C982C(GObj* obj)",
       "native_abi": "void func_802E1A4C_6C982C(IsleGameObject* obj)",
@@ -18604,9 +18624,14 @@
           "occurrences": 1
         },
         {
+          "find": " = auPlaySoundWithParams(",
+          "replace": " = isle_river_actor_sound_params_request(s, ",
+          "occurrences": 2
+        },
+        {
           "find": "auPlaySoundWithParams(",
           "replace": "isle_river_actor_sound_params(s, ",
-          "occurrences": 5
+          "occurrences": 3
         },
         {
           "find": "auSetBGMVolume(",
@@ -19412,8 +19437,8 @@
       "definition_sha256": "b631416bcbe57a085ef1a1bb623b2e9a1e1ea6bcc6da3dd315109115d3d4e6de"
     }
   ],
-  "output_sha256": "6d683c81d8c8080746f373565701c7c35f17af228e3ac2c142f23a39c3c211e8",
+  "output_sha256": "9594dbc56cfe66441f228ac3cfc200f95eda08d95899d3645e6c92b08b111395",
   "preamble": "/* Pinned River Original C closure; generated privately, no SDK object layouts. */\n#include \"engine_internal.h\"\n#include \"river_actor_source.h\"\n#include \"river_lifecycle_source.h\"\n#include \"player_root_source.h\"\nIslePlayerSource* isle_river_actor_player(IsleRiverActorSource*);\nIslePlayerSource* isle_river_lifecycle_player(IsleRiverLifecycleSource*);\n#include <math.h>\n#include <string.h>\n#define PI 3.14159265358979323846\n#define TAU (2.0 * PI)\n#define SQ(value) ((value) * (value))\n#define ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))\n#define A_BUTTON 0x8000u\n#define START_BUTTON 0x1000u\n#define BGM_PLAYER_MAIN 0\n#define ITEM_ID_PESTER_BALL 162\n#define POKEMON_CMD_39 39\n#define SCENE_RIVER 3\n#define SCENE_CAMERA_CHECK 9\n#define SCENE_OAKS_LAB_2 13\n#define SOUND_ID_21 21\n#define SOUND_ID_114 114\n#define LINK_0 0\n#define LINK_POKEMON 3\n#define OBJID_0 0\n#define PokemonID_PSYDUCK 54\n#define PokemonID_POLIWAG 60\n#define PokemonID_SLOWBRO 80\n#define PokemonID_SHELLDER 90\n#define PokemonID_CLOYSTER 91\n#define PokemonID_MAGIKARP 129\n#define PokemonID_603 603\n#define PokemonID_EVOLUTION_CONTROLLER 1002\n#define POKEMON_FLAG_4 0x004\n#define POKEMON_FLAG_8 0x008\n#define POKEMON_FLAG_40 0x040\n#define POKEMON_FLAG_200 0x200\n#define POKEMON_FLAG_800 0x800\n#define POKEMON_PROCESS_FLAG_1000 0x1000\n#define GOBJ_FLAG_HIDDEN 0x01\n#define GOBJ_FLAG_2 0x02\n#define SURFACE_TYPE_007F66 0x007F66\n#define SURFACE_TYPE_337FB2 0x337FB2\n#define SURFACE_TYPE_FF0000 0xFF0000\n#define SURFACE_TYPE_FF7FB2 0xFF7FB2\nIsleGameObject* func_8035E1D4_4FE5E4(IsleGameObject*);\nstatic float isle_river_source_vec_magnitude(IsleGameVec3*);\nstatic float isle_river_source_vec_distance(IsleGameVec3*, IsleGameVec3*);\nstatic float isle_river_vec_distance(IsleGameVec3 a, IsleGameVec3 b) { return isle_river_source_vec_distance(&a,&b); }\nstatic void isle_river_nullsub(IsleRiverActorSource*);\nstatic void isle_river_nullsub2(IsleRiverActorSource*);\nstatic void isle_river_source_spawn_at_vector(IsleGameObject*, IsleRiverVectorRef);\nIsleGameResult isle_river_actor_validate_initial_fields(const uint8_t* rom, size_t bytes) {\n    static const struct { uint32_t offset, bits; uint8_t width; } fields[] = {\n        {UINT32_C(0x006ca400),UINT32_C(0x00000000),1u},\n        {UINT32_C(0x006ca694),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc970),UINT32_C(0x40490fdb),4u},\n        {UINT32_C(0x006ca7b0),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006ca99c),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006ca9a0),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006ca9a4),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0bc),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0c0),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0c4),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0e8),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0ec),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb0f0),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb42c),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb430),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb434),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb438),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb43c),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb440),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb444),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb448),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cb44c),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cba68),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cba6c),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cba70),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cba74),UINT32_C(0x00000089),2u},\n        {UINT32_C(0x006cba76),UINT32_C(0x00000019),2u},\n        {UINT32_C(0x006cba78),UINT32_C(0x000003fd),2u},\n        {UINT32_C(0x006cba7a),UINT32_C(0x000003e9),2u},\n        {UINT32_C(0x006cba7c),UINT32_C(0x000003fb),2u},\n        {UINT32_C(0x006cba7e),UINT32_C(0x000003ff),2u},\n        {UINT32_C(0x006cba80),UINT32_C(0x00000400),2u},\n        {UINT32_C(0x006cba82),UINT32_C(0x00000401),2u},\n        {UINT32_C(0x006cba84),UINT32_C(0x00000000),2u},\n        {UINT32_C(0x006cc8e0),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cbb80),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc010),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc250),UINT32_C(0xffffffff),4u},\n        {UINT32_C(0x006cc254),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc278),UINT32_C(0x000003e9),2u},\n        {UINT32_C(0x006cc27a),UINT32_C(0x000003fb),2u},\n        {UINT32_C(0x006cc27c),UINT32_C(0x00000000),2u},\n        {UINT32_C(0x006cc840),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc8d4),UINT32_C(0x3dcccccd),4u},\n        {UINT32_C(0x006cc8d8),UINT32_C(0x3f000000),4u},\n        {UINT32_C(0x006cc8dc),UINT32_C(0x3f800000),4u},\n        {UINT32_C(0x006cc8e4),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc8e8),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc8ec),UINT32_C(0xbf800000),4u},\n        {UINT32_C(0x006cc8f0),UINT32_C(0xbf800000),4u},\n        {UINT32_C(0x006cc960),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x006cc964),UINT32_C(0x00000000),4u},\n        {UINT32_C(0x0029ad70),UINT32_C(0x3f333333),4u},\n        {UINT32_C(0x006ca68c),UINT32_C(0x00000000),2u},\n        {UINT32_C(0x006ca690),UINT32_C(0x00000000),2u},\n    };\n    size_t i, j;\n    if (!rom || bytes != UINT32_C(0x1000000)) return ISLE_GAME_INVALID_ARGUMENT;\n    for (i=0;i<sizeof(fields)/sizeof(fields[0]);++i) {\n        uint32_t bits=0;\n        if (fields[i].offset > bytes || fields[i].width > bytes-fields[i].offset) return ISLE_GAME_INVALID_STATE;\n        for (j=0;j<fields[i].width;++j) bits=(bits<<8)|rom[fields[i].offset+j];\n        if (bits != fields[i].bits) return ISLE_GAME_INVALID_STATE;\n    }\n    return ISLE_GAME_OK;\n}\n",
   "postamble": "\n\nIsleGameObject* isle_river_adapter_func_802D9F44_6C1D24(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802D9F44_6C1D24(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DA4B8_6C2298(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DA4B8_6C2298(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DA8CC_6C26AC(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DA8CC_6C26AC(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DA9A4_6C2784(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DA9A4_6C2784(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DAD28_6C2B08(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DAD28_6C2B08(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DB064_6C2E44(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DB064_6C2E44(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DBB54_6C3934(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DBB54_6C3934(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DCEB0_6C4C90(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DCEB0_6C4C90(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DD0A8_6C4E88(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DD0A8_6C4E88(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DE8BC_6C669C(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DE8BC_6C669C(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DEC50_6C6A30(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DEC50_6C6A30(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DEF88_6C6D68(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DEF88_6C6D68(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DF634_6C7414(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DF634_6C7414(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DFEB0_6C7C90(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DFEB0_6C7C90(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802DFF5C_6C7D3C(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802DFF5C_6C7D3C(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802E0584_6C8364(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802E0584_6C8364(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802E0694_6C8474(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802E0694_6C8474(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802E07A4_6C8584(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802E07A4_6C8584(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802E08C4_6C86A4(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802E08C4_6C86A4(objID, id, block, blockB, spawn, NULL);\n}\n\nIsleGameObject* isle_river_adapter_func_802E1864_6C9644(int32_t objID, uint16_t id, IsleActorFactoryBlock* block, IsleActorFactoryBlock* blockB, IsleActorFactorySpawn* spawn) {\n    return func_802E1864_6C9644(objID, id, block, blockB, spawn, NULL);\n}\n",
-  "generator_sha256": "eda520d52087bebb4a314fceecbd4c68d300d3627404d4b47b21f5789b8cd2ef"
+  "generator_sha256": "b16855f6b49d94bdc98d38c1dc6a68867e08972ae215a2936552c2b4b2757d4e"
 }

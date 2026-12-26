@@ -197,7 +197,8 @@ IsleGameResult isle_valley_actor_prepare(IsleValleyActorSource* s, void* owner, 
     memset(&s->D_8034E0B4_827644,0,sizeof(s->D_8034E0B4_827644));
     memset(&s->D_8034E0B8_827648,0,sizeof(s->D_8034E0B8_827648));
     s->D_80100730_3F6B70=readfloat(rom+0x3f6b70);
-    s->D_802EC710_7C5CA0=(int32_t)read32(rom+0x7c5ca0);
+    /* The admitted ROM word at 0x7c5ca0 is the legacy -1 sentinel. */
+    s->D_802EC710_7C5CA0=(IsleSoundRequest){UINT8_MAX,0};
     s->D_802EC714_7C5CA4=(int32_t)read32(rom+0x7c5ca4);
     s->D_802EC738_7C5CC8=(IsleValleyS16Pair){{(int16_t)read16(rom+0x7c5cc8),(int16_t)read16(rom+0x7c5cc8+2)}};
     s->D_802EC868_7C5DF8=read16(rom+0x7c5df8);
@@ -536,16 +537,6 @@ int32_t isle_valley_actor_sound_params(IsleValleyActorSource* s, uint32_t sound,
     return value;
 }
 
-int32_t isle_valley_actor_sound_active(IsleValleyActorSource* s, int32_t handle) {
-    int32_t value = 0;
-    isle_valley_actor_checked(s, s->services->sound_active(s, handle, &value));
-    return value;
-}
-
-void isle_valley_actor_sound_stop(IsleValleyActorSource* s, uint32_t handle) {
-    isle_valley_actor_checked(s, s->services->sound_stop(s, handle));
-}
-
 void isle_valley_actor_sound_stop_all(IsleValleyActorSource* s) {
     isle_valley_actor_checked(s, s->services->sound_stop_all(s));
 }
@@ -558,10 +549,10 @@ void isle_valley_actor_sound_global_volume(IsleValleyActorSource* s, uint8_t vol
     isle_valley_actor_checked(s, s->services->sound_global_volume(s, volume));
 }
 
-int32_t isle_valley_actor_sound_volume_smooth(IsleValleyActorSource* s, int32_t handle, uint32_t from, uint32_t to, int32_t frames) {
-    int32_t value = 0;
-    isle_valley_actor_checked(s, s->services->sound_volume_smooth(s, handle, from, to, frames, &value));
-    return value;
+IsleSoundRequest isle_valley_actor_sound_request_default(IsleValleyActorSource* s, uint32_t sound) {
+    IsleSoundRequest request = {UINT8_MAX,0};
+    isle_valley_actor_checked(s, isle_valley_native_sound_request_default(s, sound, &request));
+    return request;
 }
 
 IsleSoundRequest isle_valley_actor_sound_request(IsleValleyActorSource* s, uint32_t sound, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
@@ -572,17 +563,17 @@ IsleSoundRequest isle_valley_actor_sound_request(IsleValleyActorSource* s, uint3
 
 int32_t isle_valley_actor_sound_request_active(IsleValleyActorSource* s, IsleSoundRequest request) {
     int32_t value = -1;
-    isle_valley_actor_checked(s, isle_valley_native_sound_request_active(s, request, &value));
+    isle_valley_actor_checked(s, s->services->sound_active(s, request, &value));
     return value;
 }
 
 void isle_valley_actor_sound_request_stop(IsleValleyActorSource* s, IsleSoundRequest request) {
-    isle_valley_actor_checked(s, isle_valley_native_sound_request_stop(s, request));
+    isle_valley_actor_checked(s, s->services->sound_stop(s, request));
 }
 
 int32_t isle_valley_actor_sound_request_volume_smooth(IsleValleyActorSource* s, IsleSoundRequest request, uint32_t from, uint32_t to, int32_t frames) {
     int32_t value = -1;
-    isle_valley_actor_checked(s, isle_valley_native_sound_request_volume_smooth(s, request, from, to, frames, &value));
+    isle_valley_actor_checked(s, s->services->sound_volume_smooth(s, request, from, to, frames, &value));
     return value;
 }
 

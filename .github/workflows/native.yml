@@ -86,10 +86,8 @@ jobs:
       - name: Package tooling locally without uploading
         run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -B build/${{ matrix.preset }}/packages
 
-  windows:
-    # Wait for the existing host job to seed LLVM; still run checks if that host job fails.
-    needs: windows-host
-    if: always() && !cancelled()
+  windows-debug:
+    # The Release host cannot seed the configuration-specific Debug LLVM cache.
     name: Windows MSVC x64 / ${{ matrix.preset }}
     # This is a toolchain CI runner, not a Windows 11 game qualification claim.
     runs-on: windows-2022
@@ -99,8 +97,7 @@ jobs:
       matrix:
         include:
           - { preset: windows-debug, configuration: Debug }
-          - { preset: windows-release, configuration: Release }
-    steps:
+    steps: &windows_core_checks
       - name: Check out original native sources
         # actions/checkout v6.1.0, verified with upstream git ls-remote.
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -185,6 +182,20 @@ jobs:
         run: cmake --install build/${{ matrix.preset }} --config ${{ matrix.configuration }}
       - name: Package tooling locally without uploading
         run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -C ${{ matrix.configuration }} -B build/${{ matrix.preset }}/packages
+
+  windows:
+    # The host and this job share the Release cache. Still run on host failure.
+    needs: windows-host
+    if: always() && !cancelled()
+    name: Windows MSVC x64 / ${{ matrix.preset }}
+    runs-on: windows-2022
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { preset: windows-release, configuration: Release }
+    steps: *windows_core_checks
 
   windows-host:
     name: Windows MSVC x64 / static-runtime LUS + audio + RSP + RDP + native engine

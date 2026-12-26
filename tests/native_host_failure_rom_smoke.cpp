@@ -102,7 +102,7 @@ constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
     valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip,
-    valley_intro_no_slot, cave_intro_no_slot
+    valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -135,6 +135,70 @@ void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& m
 }
 
 constexpr unsigned occupying_sound=14; // An indefinitely looped SFX, not a BGM cue.
+
+void fill_intro_slots(game_audio::Session& audio,unsigned cue) {
+    std::array<bool,game_audio::sound_slots> occupied{};
+    for (std::size_t i=0;i<occupied.size();++i) {
+        int slot=-1;
+        audio_ok(audio.play_sound(occupying_sound,{},slot),"Could not start the looping SFX");
+        const auto index=static_cast<std::size_t>(slot);
+        require(index<occupied.size() && !occupied[index],"SFX did not occupy a distinct public GAME slot");
+        occupied[index]=true;
+    }
+    int declined=0;
+    audio_ok(audio.play_sound(cue,{},declined),"Saturated public request was not ordinary");
+    require(declined==-1,"Higher priority SFX did not saturate the requested intro cue");
+}
+bool intro_slots_intact(const game_audio::Session& audio) {
+    for (unsigned i=0;i<game_audio::sound_slots;++i)
+        if (audio.playing_sound(i)!=occupying_sound) return false;
+    return true;
+}
+
+template<class AudioStep>
+void rainbow_intro_slot_pressure(const rom::Snapshot& snapshot,application::Manager& manager,
+        game::State& state,game_input::Service& input,game_audio::Session& audio,
+        host::GtlClock& clock,application::Photos& photos,world::ModuleState& module,AudioStep& audio_step) {
+    auto made=rainbow::Lifecycle::create(snapshot,manager,state,input,audio,clock,photos,module,0,true);
+    require(bool(made),made.message.data());
+    auto& entry=*made.lifecycle;
+    native(entry.resume(),entry.message());
+    require(entry.pending_setup(),"Rainbow slot-pressure entry omitted actual setup");
+    native(entry.initialize_scene(),entry.message());
+    IsleGameResult updated=ISLE_GAME_OK;
+    std::array<std::uint64_t,game_audio::sound_slots> occupants{};
+    for (unsigned tick=1;tick<=185 && updated==ISLE_GAME_OK;++tick) {
+        if (tick==35) audio_ok(audio.stop_sounds(),"Rainbow could not prepare the ten occupied slots");
+        if (tick==45) {
+            fill_intro_slots(audio,39);
+            for (unsigned i=0;i<occupants.size();++i) occupants[i]=audio.sound_request_serial(i);
+        }
+        updated=entry.update(tick);
+        if (updated==ISLE_GAME_OK) audio_step();
+    }
+    const std::string error=entry.message();
+    const auto& source=entry.source();
+    const bool refused_delayed_cues=source.D_803501E8_82F958==UINT8_MAX &&
+        source.D_803501E9_82F959==UINT8_MAX && source.D_803501EA_82F95A==UINT8_MAX;
+    // A directly reserved replacement may legitimately lack the GAME playing
+    // marker after the previous descriptor retires. Check request ownership.
+    bool intact=true;
+    for (unsigned i=0;i<occupants.size();++i)
+        intact&=occupants[i]!=0 && audio.sound_request_serial(i)==occupants[i];
+    const bool running=entry.status()==rainbow::LifecycleStatus::running;
+    (void)entry.cancel();
+    require(entry.retire_scene() && entry.actors_source().phase==ISLE_RAINBOW_ACTOR_DETACHED &&
+            !entry.source().player && !photos.source().owner,
+        "Rainbow saturated intro did not join the actual scene");
+    native(entry.retire(),"Rainbow saturated intro lifecycle did not retire");
+    if (updated!=ISLE_GAME_OK)
+        throw std::runtime_error("Rainbow intro failed after a normal occupied-slot rejection: "+error);
+    require(refused_delayed_cues && intact && running,
+        "Rainbow did not remain active through both genuine slot refusals with unrelated SFX intact");
+    require(audio.stop_sound(game_audio::sound_slots)==audio::Error::invalid_parameter,
+        "Out-of-range GAME slot validation was lost");
+    std::cout<<"Rainbow_natural_intro=running three_delayed_cues=no_slot unrelated_SFX=intact scene_joined=passed\n";
+}
 
 template<class Entry,bool slot_pressure=false,class AudioStep>
 void intro_skip(const char* course_name,const rom::Snapshot& snapshot,application::Manager& manager,
@@ -195,19 +259,7 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     while (tick<intro_budget && (slot_pressure || !cart.membership(handle).effect_node_holds)) {
         if constexpr (slot_pressure) {
             if (tick==35) audio_ok(audio.stop_sounds(),"Course could not prepare the ten occupied slots");
-            if (tick==45) {
-                std::array<bool,game_audio::sound_slots> occupied{};
-                for (std::size_t i=0;i<occupied.size();++i) {
-                    int slot=-1;
-                    audio_ok(audio.play_sound(occupying_sound,{},slot),"Could not start the looping SFX");
-                    const auto index=static_cast<std::size_t>(slot);
-                    require(index<occupied.size() && !occupied[index],"SFX did not occupy a distinct public GAME slot");
-                    occupied[index]=true;
-                }
-                int declined=0;
-                audio_ok(audio.play_sound(cave_scene?39:21,{},declined),"Saturated public request was not ordinary");
-                require(declined==-1,"Higher priority SFX did not saturate the requested intro cue");
-            }
+            if (tick==45) fill_intro_slots(audio,cave_scene?39:21);
         }
         const auto updated=entry.update(++tick);
         if constexpr (slot_pressure) {
@@ -218,8 +270,7 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
         audio_step();
     }
     if constexpr (slot_pressure) {
-        for (unsigned i=0;i<game_audio::sound_slots;++i)
-            require(audio.playing_sound(i)==occupying_sound,"Intro cleanup displaced an unrelated occupied sound");
+        require(intro_slots_intact(audio),"Intro cleanup displaced an unrelated occupied sound");
         require(audio.stop_sound(game_audio::sound_slots)==audio::Error::invalid_parameter,
                 "Out-of-range GAME slot validation was lost");
     }
@@ -251,8 +302,7 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     bool travelled_after_controls=false;
     if (resumed) {
         if constexpr (slot_pressure)
-            for (unsigned i=0;i<game_audio::sound_slots;++i)
-                require(audio.playing_sound(i)==occupying_sound,"Start stopped an unrelated occupied sound");
+            require(intro_slots_intact(audio),"Start stopped an unrelated occupied sound");
         publish(0);
         // The River cues are scheduled at intro frames 60 and 178.
         // A missing presentation must not keep their source process alive.
@@ -434,7 +484,7 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     std::array<audio::effects::Section,8> sections; audio::effects::Config effects;
     audio_ok(game_audio::native_startup_effects(hydrated.resources,sections,effects),"Host failure audio effects admission failed");
     if (mode==Mode::cave_player_reverb) install_authored_cave_music(hydrated.resources);
-    if (mode==Mode::cave_intro_no_slot || mode==Mode::valley_intro_no_slot) {
+    if (mode==Mode::cave_intro_no_slot || mode==Mode::valley_intro_no_slot || mode==Mode::rainbow_intro_no_slot) {
         hydrated.resources.priorities[occupying_sound]=255;
         for (const unsigned cue : {15u,21u,39u,114u}) hydrated.resources.priorities[cue]=1;
     }
@@ -493,6 +543,22 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     require(bool(made_manager),made_manager.message.data());
     auto& manager=*made_manager.manager;
     application::Photos photos(snapshot,*state.save()); world::ModuleState module;
+    if (mode==Mode::rainbow_failure || mode==Mode::rainbow_intro_no_slot) {
+        // A component entry inherits the live main sequence from the launch menu.
+        audio_ok(audio_session.bgm_volume(0,0x7f00),"Main music baseline volume failed");
+        audio_ok(audio_session.play_song(0,0x17),"Main music baseline request failed");
+        std::uint32_t tempo=0;
+        for (unsigned n=0;n<120 && !tempo;++n) {
+            audio_step();
+            audio_ok(audio_session.get_bgm_tempo(0,tempo),"Main music baseline tempo query failed");
+        }
+        require(tempo && tasks && audio_session.accepted_frames(),
+            "Main music baseline did not acknowledge real bound sequence/RSP/PCM");
+        std::cout<<"component_API_authored_preceding_menu_song=23 bound_tempo="<<tempo
+            <<" actual_audio_RSP_tasks="<<tasks
+            <<" accepted_PCM_frames="<<audio_session.accepted_frames()
+            <<" earned_Root_campaign=not_claimed\n";
+    }
     if (mode==Mode::tunnel_cancel) {
         auto made=tunnel::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
             course::EntryNativeProfile::hosted_canonical_image);
@@ -518,24 +584,9 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         intro_skip<cave::Lifecycle,true>("Cave",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::valley_intro_no_slot) {
         intro_skip<valley::Lifecycle,true>("Valley",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::rainbow_intro_no_slot) {
+        rainbow_intro_slot_pressure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     } else if (mode==Mode::rainbow_failure) {
-        // Component API-authored preceding-menu baseline, not an earned
-        // application route: menu_ui_scene.cpp::menu_music requests song17.
-        // Rainbow's first Source update changes its persistent main tempo;
-        // silent Audio tasks alone cannot bind that preceding sequence.
-        audio_ok(audio_session.bgm_volume(0,0x7f00),"Main music baseline volume failed");
-        audio_ok(audio_session.play_song(0,0x17),"Main music baseline request failed");
-        std::uint32_t tempo=0;
-        for (unsigned n=0;n<120 && !tempo;++n) {
-            audio_step();
-            audio_ok(audio_session.get_bgm_tempo(0,tempo),"Main music baseline tempo query failed");
-        }
-        require(tempo && tasks && audio_session.accepted_frames(),
-            "Main music baseline did not acknowledge real bound sequence/RSP/PCM");
-        std::cout<<"component_API_authored_preceding_menu_song=23 bound_tempo="<<tempo
-            <<" actual_audio_RSP_tasks="<<tasks
-            <<" accepted_PCM_frames="<<audio_session.accepted_frames()
-            <<" earned_Root_campaign=not_claimed\n";
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
     else {
@@ -627,6 +678,7 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="river-intro-skip") mode=Mode::river_intro_skip;
     else if (argc==4 && selection=="cave-intro-no-slot") mode=Mode::cave_intro_no_slot;
     else if (argc==4 && selection=="valley-intro-no-slot") mode=Mode::valley_intro_no_slot;
+    else if (argc==4 && selection=="rainbow-intro-no-slot") mode=Mode::rainbow_intro_no_slot;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -635,7 +687,7 @@ int main(int argc,char** argv) {
     } else if (argc!=3) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
             <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
-            <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|"
+            <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|rainbow-intro-no-slot|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

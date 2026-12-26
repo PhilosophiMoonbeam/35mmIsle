@@ -1158,7 +1158,10 @@ IsleGameResult isle_rainbow_lifecycle_native_play_sound(IsleRainbowLifecycleSour
     });
 }
 IsleGameResult isle_rainbow_lifecycle_native_stop_sound(IsleRainbowLifecycleSource* s,uint32_t handle) {
-    return Access::invoke(s,[&](Impl& self) { return Access::audio(self,self.audio.stop_sound(handle)); });
+    return Access::invoke(s,[&](Impl& self) {
+        // The intro's byte-sized sound slots store GAME's ordinary -1 as 255.
+        return handle==UINT8_MAX ? ISLE_GAME_OK : Access::audio(self,self.audio.stop_sound(handle));
+    });
 }
 IsleGameResult isle_rainbow_lifecycle_native_sound_identity(IsleRainbowLifecycleSource* s,uint32_t handle,int32_t* out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;

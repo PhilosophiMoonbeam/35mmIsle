@@ -11,10 +11,11 @@ REVISION = "df8815e75f3d79618466e01e0827c6165b93d11c"
 VERSION = "tunnel-actor-original276-common-egg6-v3"
 SOURCE_SHA256 = "c41560260c5c211721425fa47e742eb9881ef1d1c01a496a8dcab94452c1299f"
 SELECTOR_SHA256 = "9053ac53944de3170ec43b99ee8122a353d81b2816eac60d972853bdd37143ae"
-RECIPE_SHA256 = "da477de58cab92f0289c2ecd696d8975803688fc8aa4632a53ace7e35b3c6c8c"
-OUTPUT_SHA256 = "1f4937141d0319a080b0a6a2d36b270d408e58f0b667ddcff85508249ac624c7"
+RECIPE_SHA256 = "96c74dc11aa59cbc38533bb80713765cb43031038309610fdc2aab035a3e8d02"
+OUTPUT_SHA256 = "22fe295465d8fb5131658f86f852e2e5f95945a78016029b5f2807b1d7221237"
 OWN_SUPPORT = ("src/tunnel_actor_source.h", "src/tunnel_actor_source.c",
                "src/tunnel_actor.hpp", "src/tunnel_actor.cpp",
+               "src/tunnel_actor_native.cpp", "src/sound_request.h", "src/sound_request.hpp",
                "tools/prepare_common_egg.py")
 COMMON_SUPPORT = ("src/egg_source.h", "src/egg_source.c",
                   "src/course_actor_source.h", "src/course_actor_source.c",

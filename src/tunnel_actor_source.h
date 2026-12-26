@@ -3,6 +3,7 @@
 #include "course_actor_source.h"
 #include "actor_owner_source.h"
 #include "egg_source.h"
+#include "sound_request.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,12 +46,12 @@ typedef struct IsleTunnelActorServices {
     IsleGameResult (*add_at_geo)(IsleTunnelActorSource*, IsleGameObject* object, uint16_t id, const IsleTunnelDefinition* definition, IsleGameObject** out);
     IsleGameResult (*weighted)(IsleTunnelActorSource*, uint32_t identity, const IsleActorRandomState** out);
     IsleGameResult (*header)(IsleTunnelActorSource*, uint32_t identity, const IsleTunnelAnimationHeader** out);
-    IsleGameResult (*sound_play)(IsleTunnelActorSource*, int32_t id, int32_t* out);
-    IsleGameResult (*sound_play_params)(IsleTunnelActorSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, int32_t* out);
-    IsleGameResult (*sound_identity)(IsleTunnelActorSource*, int32_t handle, int32_t* out);
-    IsleGameResult (*sound_stop)(IsleTunnelActorSource*, int32_t handle);
+    IsleGameResult (*sound_play)(IsleTunnelActorSource*, int32_t id, int32_t* out, IsleSoundRequest* retained);
+    IsleGameResult (*sound_play_params)(IsleTunnelActorSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, int32_t* out, IsleSoundRequest* retained);
+    IsleGameResult (*sound_identity)(IsleTunnelActorSource*, IsleSoundRequest request, int32_t* out);
+    IsleGameResult (*sound_stop)(IsleTunnelActorSource*, IsleSoundRequest request);
     IsleGameResult (*sound_stop_all)(IsleTunnelActorSource*);
-    IsleGameResult (*sound_volume)(IsleTunnelActorSource*, int32_t handle, int32_t volume);
+    IsleGameResult (*sound_volume)(IsleTunnelActorSource*, IsleSoundRequest request, int32_t volume);
     IsleGameResult (*sound_global_volume)(IsleTunnelActorSource*, int32_t volume);
     IsleGameResult (*sound_global_reverb)(IsleTunnelActorSource*, int32_t reverb);
     IsleGameResult (*bgm_play)(IsleTunnelActorSource*, int32_t player, int32_t song);
@@ -100,8 +101,8 @@ typedef struct IsleTunnelActorServices {
     IsleGameResult (*vector_distance)(IsleTunnelActorSource*, const IsleGameVec3* a, const IsleGameVec3* b, float* out);
     IsleGameResult (*matrix_rts)(IsleTunnelActorSource*, float matrix[4][4], float x, float y, float z, float rx, float ry, float rz, float sx, float sy, float sz);
     IsleGameResult (*matrix_cat)(IsleTunnelActorSource*, const float a[4][4], const float b[4][4], float out[4][4]);
-    IsleGameResult (*sound_pan_ramp)(IsleTunnelActorSource*, int32_t handle, uint32_t start, uint32_t end, int32_t frames, int32_t* out);
-    IsleGameResult (*sound_volume_ramp)(IsleTunnelActorSource*, int32_t handle, uint32_t start, uint32_t end, int32_t frames, int32_t* out);
+    IsleGameResult (*sound_pan_ramp)(IsleTunnelActorSource*, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames, int32_t* out);
+    IsleGameResult (*sound_volume_ramp)(IsleTunnelActorSource*, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames, int32_t* out);
     IsleGameResult (*sound_ramp_reset)(IsleTunnelActorSource*);
     IsleGameResult (*fade_status)(IsleTunnelActorSource*, int32_t* out);
     IsleGameResult (*fade_color)(IsleTunnelActorSource*, int32_t red, int32_t green, int32_t blue);
@@ -128,7 +129,7 @@ struct IsleTunnelActorSource {
     IsleGameObject* D_802EFFD0_5ED0A0;
     IsleGameObject* D_802F0070_5ED140;
     IsleGameObject* D_802EE8AC_5EB97C;
-    int32_t D_802F0160_5ED230;
+    IsleSoundRequest D_802F0160_5ED230;
     int32_t D_802F0164_5ED234;
     IsleGameObject* magnemite_FirstMagnemite;
     IsleGameObject* magnemite_SecondMagnemite;
@@ -154,15 +155,15 @@ struct IsleTunnelActorSource {
     float D_802F0224_5ED2F4;
     IsleGameObject* D_80344748_641818;
     uint32_t D_8034474C_64181C;
-    uint8_t D_80344750_641820;
-    uint8_t D_80344751_641821;
+    IsleSoundRequest D_80344750_641820;
+    IsleSoundRequest D_80344751_641821;
     uint32_t D_802EE1E0_5EB2B0;
     uint32_t D_802EE1E4_5EB2B4;
     uint32_t D_802EE1E8_5EB2B8;
     uint8_t D_802EE1EC_5EB2BC;
     uint8_t D_802EE1F0_5EB2C0;
-    uint8_t D_803430FC_6401CC;
-    uint8_t D_803430FD_6401CD;
+    IsleSoundRequest D_803430FC_6401CC;
+    IsleSoundRequest D_803430FD_6401CD;
     IsleGameObject* D_802EFBA4_5ECC74;
     IsleGameObject* D_802EFF28_5ECFF8;
     const IsleTunnelAnimationHeader* magnemite_GroupLeaderAnimation;
@@ -475,10 +476,12 @@ const IsleActorRandomState* tunnel_weighted(IsleTunnelActorSource* s, uint32_t i
 const IsleTunnelAnimationHeader* tunnel_header(IsleTunnelActorSource* s, uint32_t identity);
 int32_t tunnel_sound_play(IsleTunnelActorSource* s, int32_t id);
 int32_t tunnel_sound_play_params(IsleTunnelActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
-int32_t tunnel_sound_identity(IsleTunnelActorSource* s, int32_t handle);
-void tunnel_sound_stop(IsleTunnelActorSource* s, int32_t handle);
+IsleSoundRequest tunnel_sound_play_request(IsleTunnelActorSource* s, int32_t id);
+IsleSoundRequest tunnel_sound_play_params_request(IsleTunnelActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
+int32_t tunnel_sound_identity(IsleTunnelActorSource* s, IsleSoundRequest request);
+void tunnel_sound_stop(IsleTunnelActorSource* s, IsleSoundRequest request);
 void tunnel_sound_stop_all(IsleTunnelActorSource* s);
-void tunnel_sound_volume(IsleTunnelActorSource* s, int32_t handle, int32_t volume);
+void tunnel_sound_volume(IsleTunnelActorSource* s, IsleSoundRequest request, int32_t volume);
 void tunnel_sound_global_volume(IsleTunnelActorSource* s, int32_t volume);
 void tunnel_sound_global_reverb(IsleTunnelActorSource* s, int32_t reverb);
 void tunnel_bgm_play(IsleTunnelActorSource* s, int32_t player, int32_t song);
@@ -528,8 +531,8 @@ int32_t tunnel_flute_command(IsleTunnelActorSource* s);
 float tunnel_vector_distance(IsleTunnelActorSource* s, const IsleGameVec3* a, const IsleGameVec3* b);
 void tunnel_matrix_rts(IsleTunnelActorSource* s, float matrix[4][4], float x, float y, float z, float rx, float ry, float rz, float sx, float sy, float sz);
 void tunnel_matrix_cat(IsleTunnelActorSource* s, const float a[4][4], const float b[4][4], float out[4][4]);
-int32_t tunnel_sound_pan_ramp(IsleTunnelActorSource* s, int32_t handle, uint32_t start, uint32_t end, int32_t frames);
-int32_t tunnel_sound_volume_ramp(IsleTunnelActorSource* s, int32_t handle, uint32_t start, uint32_t end, int32_t frames);
+int32_t tunnel_sound_pan_ramp(IsleTunnelActorSource* s, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames);
+int32_t tunnel_sound_volume_ramp(IsleTunnelActorSource* s, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames);
 void tunnel_sound_ramp_reset(IsleTunnelActorSource* s);
 int32_t tunnel_fade_status(IsleTunnelActorSource* s);
 void tunnel_fade_color(IsleTunnelActorSource* s, int32_t red, int32_t green, int32_t blue);

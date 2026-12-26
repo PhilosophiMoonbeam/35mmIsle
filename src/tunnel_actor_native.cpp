@@ -12,7 +12,7 @@
 #include "player_ui_source.h"
 #include "item_owner.hpp"
 #include "scene_services.hpp"
-#include "game_audio.hpp"
+#include "sound_request.hpp"
 #include "game_state.hpp"
 #include "menu_scene_bridge.h"
 #include "source_effect_world.hpp"
@@ -202,14 +202,22 @@ LEAF(header,(S* s,uint32_t identity,const IsleTunnelAnimationHeader** out),
     for (const auto& header:headers) if (header.identity==identity)
         for (const auto& admitted:h.actor_resources().headers()) if (admitted.wire.guest_address==identity) { *out=&header; return ISLE_GAME_OK; }
     return invalid;)
-LEAF(sound_play,(S* s,int32_t id,int32_t* out),return isle_player_root_native_play_sound(&player(h),id,out);)
-LEAF(sound_play_params,(S* s,int32_t id,int32_t volume,int32_t pan,float pitch,int32_t reverb,int32_t* out),
-    return isle_tunnel_lifecycle_native_play_sound(&lifecycle(h),id,volume,pan,pitch,reverb,out);)
-LEAF(sound_identity,(S* s,int32_t handle,int32_t* out),
-    if (!out) return invalid; *out=h.audio().playing_sound(static_cast<unsigned>(handle)); return ISLE_GAME_OK;)
-LEAF(sound_stop,(S* s,int32_t handle),return isle_player_root_native_stop_sound(&player(h),handle);)
+LEAF(sound_play,(S* s,int32_t id,int32_t* out,IsleSoundRequest* retained),
+    const auto result=isle_player_root_native_play_sound(&player(h),id,out);
+    if (result==ISLE_GAME_OK && retained) *retained=game_audio::capture_request(h.audio(),*out);
+    return result;)
+LEAF(sound_play_params,(S* s,int32_t id,int32_t volume,int32_t pan,float pitch,int32_t reverb,int32_t* out,IsleSoundRequest* retained),
+    const auto result=isle_tunnel_lifecycle_native_play_sound(&lifecycle(h),id,volume,pan,pitch,reverb,out);
+    if (result==ISLE_GAME_OK && retained) *retained=game_audio::capture_request(h.audio(),*out);
+    return result;)
+LEAF(sound_identity,(S* s,IsleSoundRequest request,int32_t* out),
+    return isle_tunnel_lifecycle_native_sound_identity(&lifecycle(h),request,out);)
+LEAF(sound_stop,(S* s,IsleSoundRequest request),
+    return isle_tunnel_lifecycle_native_stop_sound(&lifecycle(h),request);)
 LEAF(sound_stop_all,(S* s),return isle_player_root_native_stop_all_sounds(&player(h));)
-LEAF(sound_volume,(S* s,int32_t handle,int32_t value),return audio_result(h.audio().sound_volume(static_cast<unsigned>(handle),static_cast<uint32_t>(value)));)
+LEAF(sound_volume,(S* s,IsleSoundRequest request,int32_t value),
+    auto& audio=h.audio();
+    return game_audio::owns_request(audio,request) ? audio_result(audio.sound_volume(request.slot,static_cast<uint32_t>(value))) : ISLE_GAME_OK;)
 LEAF(sound_global_volume,(S* s,int32_t value),return isle_player_root_native_sound_global_volume(&player(h),value);)
 LEAF(sound_global_reverb,(S* s,int32_t value),return audio_result(h.audio().global_sound_reverb(static_cast<uint8_t>(value)));)
 LEAF(bgm_play,(S* s,int32_t channel,int32_t song),return isle_player_root_native_play_song(&player(h),channel,song);)
@@ -352,8 +360,15 @@ LEAF(matrix_cat,(S* s,const float a[4][4],const float b[4][4],float out[4][4]),
     for (unsigned i=0;i<4;++i) for (unsigned j=0;j<4;++j)
         product[i][j]=((a[i][0]*b[0][j]+a[i][1]*b[1][j])+a[i][2]*b[2][j])+a[i][3]*b[3][j];
     for (unsigned i=0;i<4;++i) for (unsigned j=0;j<4;++j) out[i][j]=product[i][j]; return ISLE_GAME_OK;)
-LEAF(sound_pan_ramp,(S* s,int32_t handle,uint32_t from,uint32_t to,int32_t frames,int32_t* out),return h.services()->ramp_sound_pan(handle,from,to,frames,out);)
-LEAF(sound_volume_ramp,(S* s,int32_t handle,uint32_t from,uint32_t to,int32_t frames,int32_t* out),return h.services()->ramp_sound_volume(handle,from,to,frames,out);)
+// Ramp publication captures the checked serial synchronously and guards each delayed write.
+LEAF(sound_pan_ramp,(S* s,IsleSoundRequest request,uint32_t from,uint32_t to,int32_t frames,int32_t* out),
+    if (!out) return invalid;
+    if (!game_audio::owns_request(h.audio(),request)) { *out=-1; return ISLE_GAME_OK; }
+    return h.services()->ramp_sound_pan(request.slot,from,to,frames,out);)
+LEAF(sound_volume_ramp,(S* s,IsleSoundRequest request,uint32_t from,uint32_t to,int32_t frames,int32_t* out),
+    if (!out) return invalid;
+    if (!game_audio::owns_request(h.audio(),request)) { *out=-1; return ISLE_GAME_OK; }
+    return h.services()->ramp_sound_volume(request.slot,from,to,frames,out);)
 LEAF(sound_ramp_reset,(S* s),return h.services()->reset_sound_ramps();)
 LEAF(fade_status,(S* s,int32_t* out),(void)h; if (!out) return invalid; return isle_tunnel_native_transition(s,0,0,0,0,0,out);)
 LEAF(fade_color,(S* s,int32_t red,int32_t green,int32_t blue),(void)h; return isle_tunnel_native_transition(s,1,red,green,blue,0,nullptr);)

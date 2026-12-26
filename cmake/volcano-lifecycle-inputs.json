@@ -2,7 +2,7 @@
   "schema_version": 1,
   "provider": "volcano-lifecycle",
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
-  "transformation_version": "volcano-complete312-typed-v2",
+  "transformation_version": "volcano-complete312-typed-v3",
   "source_files": {
     "src/volcano/arcanine/anim/material/eat.c": {
       "git_blob": "d05c3c389f3df81ff831792e287c80bc339bd34b",
@@ -10625,7 +10625,7 @@
         "selector": "src/volcano/gate/code.c:60-60",
         "symbol": "volcano_gate_SoundHandle",
         "source_type": "s32",
-        "native_type": "int32_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Source literal",
         "initializer": "-1"
       },
@@ -10737,7 +10737,7 @@
         "selector": "src/volcano/sounds.c:9-9",
         "symbol": "volcano_SoundHandle1",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -10745,7 +10745,7 @@
         "selector": "src/volcano/sounds.c:10-10",
         "symbol": "volcano_SoundHandle2",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -10753,7 +10753,7 @@
         "selector": "src/volcano/sounds.c:11-11",
         "symbol": "volcano_SoundHandle3",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -10761,7 +10761,7 @@
         "selector": "src/volcano/sounds.c:12-12",
         "symbol": "volcano_SoundHandle4",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -11082,7 +11082,7 @@
         ]
       },
       "sound_play_params": {
-        "result": "int32_t",
+        "result": "IsleSoundRequest",
         "arguments": [
           {
             "type": "int32_t",
@@ -11110,8 +11110,8 @@
         "result": "int32_t",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           }
         ]
       },
@@ -11119,8 +11119,8 @@
         "result": "void",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           }
         ]
       },
@@ -11128,8 +11128,8 @@
         "result": "void",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           },
           {
             "type": "int32_t",
@@ -44130,16 +44130,16 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/volcano_actor_source.h": {
-      "sha256": "eb2bcefc26a51b16fe789b453605d69d310cbebcb4b9a93eadca250417842e00"
+      "sha256": "5b135ca1eee7e6eb98c09619c56fd8e487deb36f633bf549d3599203fdcf0a16"
     },
     "src/volcano_actor_source.c": {
-      "sha256": "d1718ebceba0ff110658510617b596aaecfa8a471bf28e1fc198ba324942eb04"
+      "sha256": "465068bbb290f1065a42b95f3dbe1b68f092615ce5d20b26cbabdc96ba992101"
     },
     "src/volcano_actor.hpp": {
       "sha256": "49d2e0fd300cb959c2be873807bd062fed754e2645f21a9469c515ed1fd5a020"
     },
     "src/volcano_actor.cpp": {
-      "sha256": "67eec0b03b4d42d0becdfcfc6fbe5027b912e22b60791c62631f136fd0c87dc0"
+      "sha256": "709d6b841732a15d33db40848190b6df817f1328ca596202fb147673665822dd"
     },
     "src/volcano_lifecycle_source.h": {
       "sha256": "bcb5fea63c0166e3cec39ac44a81f3a8b42c6de3d9c7ad501985ac0dbea25537"
@@ -44155,5 +44155,5 @@
     }
   },
   "output_sha256": "7975c851fdba8a57ddfd12651475dad1fbadf0217edfaa7b586e7ea5171cac81",
-  "generator_sha256": "595f8d22db681a99756f068568e02be40d1416feffd3f0130090183c20ad9d4b"
+  "generator_sha256": "4d76d83af422bf71aaee4f15618ee93b630292f7355eb8003a28aceef2fea498"
 }

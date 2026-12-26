@@ -3,7 +3,7 @@
   "provider": "tunnel-actor",
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "tunnel-actor-original276-common-egg6-v3",
-  "generator_sha256": "8e1364a99801bf807e3b1a1c80c4e666a990e57c64eebbbfc65b3e6698fe5401",
+  "generator_sha256": "e56c4f0e8b0bc336d7beef1d15b77a0148b7955d5644a8463b06badb0c97209c",
   "source_files": {
     "src/tunnel/diglett/code.c": {
       "git_blob": "2d6592b32379087f714a47d308a6694f4a220155",
@@ -6332,8 +6332,8 @@
           "occurrences": 1
         },
         {
-          "find": "D_802F0160_5ED230",
-          "replace": "s->D_802F0160_5ED230",
+          "find": "D_802F0160_5ED230 = auPlaySound(",
+          "replace": "s->D_802F0160_5ED230 = tunnel_sound_play_request(s, ",
           "occurrences": 1
         },
         {
@@ -6344,7 +6344,7 @@
         {
           "find": "auPlaySound(",
           "replace": "tunnel_sound_play(s, ",
-          "occurrences": 3
+          "occurrences": 2
         },
         {
           "find": "cmdSendCommand(",
@@ -6372,7 +6372,7 @@
           "occurrences": 1
         }
       ],
-      "native_sha256": "16de318c45d2210975f99da00d5d8829388bff5fa55b835b3e2378aa3de6a099",
+      "native_sha256": "053164294976ad7cc935b91d983ea71aa426883dfea855ce95b21854307fc084",
       "source_abi": "POKEMON_FUNC(func_802ECB3C_5E9C0C)",
       "dependency_abi": [
         {
@@ -6417,7 +6417,7 @@
         },
         {
           "callee": "auPlaySound",
-          "route": "typed returning C leaf tunnel_sound_play",
+          "route": "typed returning C leaf tunnel_sound_play_request",
           "line": 45,
           "source_abi": [],
           "source_call": "auPlaySound(SOUND_ID_39)",
@@ -6577,6 +6577,11 @@
           "occurrences": 1
         },
         {
+          "find": "D_802F0160_5ED230 != -1",
+          "replace": "D_802F0160_5ED230.slot != UINT8_MAX",
+          "occurrences": 1
+        },
+        {
           "find": "D_802F0160_5ED230",
           "replace": "s->D_802F0160_5ED230",
           "occurrences": 3
@@ -6597,7 +6602,7 @@
           "occurrences": 1
         }
       ],
-      "native_sha256": "1ff811f8333ad7c5070a493ba26b80f4c798190d99d41de01229255bbc6a5f9d",
+      "native_sha256": "55980b94344cf0206eb7cad1aa721124cabb41d26de5e7db8e56dc3dfd92686e",
       "source_abi": "POKEMON_FUNC(func_802ECD84_5E9E54)",
       "dependency_abi": [
         {
@@ -18055,9 +18060,14 @@
           "occurrences": 3
         },
         {
+          "find": "= auPlaySoundWithParams(",
+          "replace": "= tunnel_sound_play_params_request(s, ",
+          "occurrences": 2
+        },
+        {
           "find": "auPlaySoundWithParams(",
           "replace": "tunnel_sound_play_params(s, ",
-          "occurrences": 12
+          "occurrences": 10
         },
         {
           "find": "auStopSound(",
@@ -18090,7 +18100,7 @@
           "occurrences": 1
         }
       ],
-      "native_sha256": "a83bb3882d86e247adb5c6afa349994ea616374896f630465cba63968b55a0fa",
+      "native_sha256": "210775da564e5ad3fa2789390c3a1362fb7ba7aa80d0cee4b800c1cdfb02cd44",
       "source_abi": "void func_802ED7CC_5EA89C(GObj* obj)",
       "dependency_abi": [
         {
@@ -18103,7 +18113,7 @@
         },
         {
           "callee": "auPlaySoundWithParams",
-          "route": "typed returning C leaf tunnel_sound_play_params",
+          "route": "typed returning C leaf tunnel_sound_play_params_request",
           "line": 87,
           "source_abi": [],
           "source_call": "auPlaySoundWithParams(SOUND_ID_56, 0x6800, 64, 1.0f, 0)",
@@ -18175,7 +18185,7 @@
         },
         {
           "callee": "auPlaySoundWithParams",
-          "route": "typed returning C leaf tunnel_sound_play_params",
+          "route": "typed returning C leaf tunnel_sound_play_params_request",
           "line": 110,
           "source_abi": [],
           "source_call": "auPlaySoundWithParams(SOUND_ID_14, 0x7400, 64, 1.0f, 20)",
@@ -18960,9 +18970,14 @@
           "occurrences": 1
         },
         {
+          "find": "= auPlaySoundWithParams(",
+          "replace": "= tunnel_sound_play_params_request(s, ",
+          "occurrences": 2
+        },
+        {
           "find": "auPlaySoundWithParams(",
           "replace": "tunnel_sound_play_params(s, ",
-          "occurrences": 6
+          "occurrences": 4
         },
         {
           "find": "auStopSound(",
@@ -19010,7 +19025,7 @@
           "occurrences": 1
         }
       ],
-      "native_sha256": "5a8721e6ce02c468c5673b4150973d23392cbbfe2ca12b7a85e489caadfe8375",
+      "native_sha256": "3858c44843c0fd6d5bcc55a1e2f4c5a9b47986670a02c83a33fb9f0ae2ecb299",
       "dependency_abi": [
         {
           "callee": "auPlaySong",
@@ -19150,7 +19165,7 @@
         },
         {
           "callee": "auPlaySoundWithParams",
-          "route": "typed returning C leaf tunnel_sound_play_params",
+          "route": "typed returning C leaf tunnel_sound_play_params_request",
           "line": 73,
           "source_abi": [],
           "source_call": "auPlaySoundWithParams(SOUND_ID_47, 0x7000, 64, 1.0f, 0)",
@@ -19398,7 +19413,7 @@
         },
         {
           "callee": "auPlaySoundWithParams",
-          "route": "typed returning C leaf tunnel_sound_play_params",
+          "route": "typed returning C leaf tunnel_sound_play_params_request",
           "line": 177,
           "source_abi": [],
           "source_call": "auPlaySoundWithParams(SOUND_ID_48, 0x7800, 64, 0.7f, 0)",
@@ -21301,10 +21316,19 @@
   },
   "native_support": {
     "src/tunnel_actor_source.h": {
-      "sha256": "85fdd4363f487df3870f6d61e225f70759977b8d118be1c5aa0383c8b3d4cf7b"
+      "sha256": "85cbf8da6a7427ddb7d332e3b5ef2a6b9aab11af3bf490bbaaa099fa9df32678"
     },
     "src/tunnel_actor_source.c": {
-      "sha256": "58afb91ed7bd0dcff9d2842d47f92f3459f1b03de41cc0f16b9b7d011676ac83"
+      "sha256": "a1891ce168e8fb4a649910e08c96b68bb8850045a2b9cc216a8310769ffeec25"
+    },
+    "src/tunnel_actor_native.cpp": {
+      "sha256": "fe711c0a573d52b9e4583fe189473cebf09fc81deee6743a8bcd844382d124b7"
+    },
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/tunnel_actor.hpp": {
       "sha256": "33887f2a3bbc81795645dd4cc9f5200b160e8485dcd2120dce4160dfdb9da69c"
@@ -21345,7 +21369,7 @@
       "sha256": "31f84c6dd4ba8578f35e7ad3b29e183a7197b84fa98fd83e10dd4ccf69c60c29"
     }
   },
-  "output_sha256": "1f4937141d0319a080b0a6a2d36b270d408e58f0b667ddcff85508249ac624c7",
+  "output_sha256": "22fe295465d8fb5131658f86f852e2e5f95945a78016029b5f2807b1d7221237",
   "qualification_blockers": [
     {
       "kind": "native_integration",

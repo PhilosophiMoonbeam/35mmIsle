@@ -110,7 +110,8 @@ enum class Mode {
     tunnel_intro_reuse, river_intro_reuse, rainbow_intro_reuse, rainbow_intro_late_reuse,
     volcano_intro_reuse, cave_intro_reuse, cave_intro_late_reuse, valley_intro_reuse,
     cave_movement_volume, cave_movement_stop, valley_movement_volume, valley_movement_stop,
-    cave_ending_reuse
+    cave_ending_reuse, tunnel_ending_reuse, tunnel_movement_volume, tunnel_movement_stop,
+    volcano_movement_volume, volcano_movement_stop, volcano_ending_reuse, tunnel_cutscene_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -149,14 +150,19 @@ void settle_audio(AudioStep& step) {
     for (unsigned i=0;i<12;++i) step();
 }
 template<class AudioStep>
-int capture_peak(const private_audio::Capture& capture,AudioStep& step) {
+std::array<int,2> capture_peaks(const private_audio::Capture& capture,AudioStep& step) {
     settle_audio(step);
     const auto begin=capture.used;
     settle_audio(step);
     require(capture.used>begin,"PCM witness did not receive audio");
-    int peak=0;
-    for (auto i=begin;i<capture.used;++i) peak=std::max(peak,std::abs(int(capture.samples[i])));
-    return peak;
+    std::array<int,2> peaks{};
+    for (auto i=begin;i<capture.used;++i) peaks[i%2]=std::max(peaks[i%2],std::abs(int(capture.samples[i])));
+    return peaks;
+}
+template<class AudioStep>
+int capture_peak(const private_audio::Capture& capture,AudioStep& step) {
+    const auto peaks=capture_peaks(capture,step);
+    return std::max(peaks[0],peaks[1]);
 }
 
 void fill_intro_slots(game_audio::Session& audio,unsigned cue) {
@@ -666,10 +672,176 @@ void movement_request_reuse(Entry& entry,game_audio::Session& audio,
     std::cout<<(cave_entry?"Cave":"Valley")<<"_movement_request_reuse=passed volume="<<volume<<'\n';
 }
 
+struct ReusedSlot { int slot; std::uint64_t serial; };
+struct NoAudioStep { void operator()() const noexcept {} };
+template<class Reclaim=NoAudioStep>
+ReusedSlot recycle_sound(game_audio::Session& audio,IsleSoundRequest old,unsigned old_id,
+        unsigned replacement_id,std::uint16_t volume,Reclaim reclaim={}) {
+    require(old.serial && audio.sound_request_serial(old.slot)==old.serial &&
+        audio.playing_sound(old.slot)==static_cast<int>(old_id),"Actual cue did not own its sound request");
+    audio_ok(audio.stop_sound(old.slot),"Could not retire the subject sound");
+    reclaim(); // A bound previous voice may still own the slot's physical lease.
+    // Short earlier cues can free lower slots during a running scene. Hold
+    // those slots only during this synchronous exact-slot replacement.
+    std::array<int,game_audio::sound_slots> temporary{};
+    unsigned occupied=0;
+    int slot=-1;
+    for (;;) {
+        audio_ok(audio.play_sound(replacement_id,{volume,127,0,1},slot),"Could not issue the replacement sound");
+        if (slot==old.slot) break;
+        require(slot>=0 && slot<old.slot && occupied<static_cast<unsigned>(old.slot),
+            "Did not recycle the exact old sound slot");
+        temporary[occupied++]=slot;
+    }
+    const auto serial=audio.sound_request_serial(slot);
+    for (unsigned i=0;i<occupied;++i)
+        audio_ok(audio.stop_sound(temporary[i]),"Could not release a temporary lower SFX slot");
+    require(serial && serial!=old.serial,"Replacement did not own a distinct request");
+    return {slot,serial};
+}
+
+template<class Entry,class AudioStep>
+void regional_movement_request_reuse(Entry& entry,game_audio::Session& audio,
+        const private_audio::Capture& capture,AudioStep& audio_step,bool volume) {
+    constexpr bool tunnel_entry=std::is_same_v<Entry,tunnel::Lifecycle>;
+    native(entry.resume(),entry.message());
+    require(entry.pending_setup(),"Regional movement omitted actual course setup");
+    native(entry.initialize_scene(),entry.message());
+    auto& adapter=entry.adapter();
+    auto& actors=adapter.actors;
+    const auto move=[&](int block,float fraction) {
+        if constexpr (tunnel_entry)
+            native(isle_tunnel_lifecycle_movement(&adapter.source,block,fraction),"Actual Tunnel movement failed");
+        else
+            native(isle_volcano_actor_invoke_sounds(&actors,block,fraction),"Actual Volcano movement failed");
+    };
+    if constexpr (tunnel_entry) {
+        // Isolate the sound branch selected by the Zapdos event. Actual
+        // source transitions below, not a stock playthrough of that puzzle.
+        actors.D_803430F8_6401C8=1;
+        move(0,0); move(0,.1f); move(0,.91f); move(0,.94f); move(1,.14f); move(2,.11f); move(2,.95f);
+    } else {
+        move(0,0); move(0,.005f); move(0,.02f);
+    }
+
+    bool preserved=false;
+    if (volume) {
+        const auto replacement=[&] {
+            if constexpr (tunnel_entry) return recycle_sound(audio,actors.D_803430FC_6401CC,48,occupying_sound,0);
+            else return recycle_sound(audio,actors.volcano_SoundHandle3,54,occupying_sound,0);
+        }();
+        for (unsigned slot=0;slot<game_audio::sound_slots;++slot)
+            if (static_cast<int>(slot)!=replacement.slot && audio.sound_request_serial(slot))
+                audio_ok(audio.stop_sound(slot),"Could not isolate the replacement SFX");
+        audio_ok(audio.stop_song(0),"Could not silence main music for the movement gain check");
+        audio_ok(audio.stop_song(1),"Could not silence auxiliary music for the movement gain check");
+        require(capture_peak(capture,audio_step)==0,"Regional movement replacement was not initially silent");
+        if constexpr (tunnel_entry) move(3,.08f);
+        else move(0,.51f);
+        preserved=capture_peak(capture,audio_step)==0;
+        audio_ok(audio.sound_volume(replacement.slot,0x6000),"Could not raise the replacement's own gain");
+        require(capture_peak(capture,audio_step)>0,"Replacement was not audible under its own volume control");
+    } else if constexpr (tunnel_entry) {
+        const auto short_loop=recycle_sound(audio,actors.D_803430FC_6401CC,48,48,0);
+        const auto long_loop=recycle_sound(audio,actors.D_803430FD_6401CD,47,47,0);
+        move(3,.11f); move(4,.31f); move(5,.31f);
+        preserved=audio.sound_request_serial(short_loop.slot)==short_loop.serial &&
+            audio.sound_request_serial(long_loop.slot)==long_loop.serial;
+    } else {
+        const auto first=actors.volcano_SoundHandle3;
+        require(first.serial && audio.sound_request_serial(first.slot)==first.serial,
+            "First Volcano 54 episode did not own its request");
+        move(0,.51f); move(1,.87f);
+        require(!audio.sound_request_serial(first.slot),"Volcano did not stop its owned first 54 episode");
+        move(3,.01f); move(3,.11f); move(3,.26f); move(3,.36f);
+        const auto second=actors.volcano_SoundHandle3;
+        require(second.serial!=first.serial,"Volcano's second 54 episode reused the first serial");
+        const auto loop54=recycle_sound(audio,second,54,occupying_sound,0);
+        const auto loop57=recycle_sound(audio,actors.volcano_SoundHandle4,57,occupying_sound,0);
+        move(3,.89f); move(3,.91f); move(5,.17f);
+        preserved=audio.sound_request_serial(loop54.slot)==loop54.serial &&
+            audio.sound_request_serial(loop57.slot)==loop57.serial;
+    }
+    native(entry.cancel(),"Regional movement did not cancel");
+    require(entry.retire_scene() && entry.scene_join_receipt().joined(),"Regional movement did not join its NativeHost");
+    native(entry.retire(),"Regional movement did not retire");
+    require(preserved,volume?"Regional movement changed unrelated replacement PCM":
+        "Regional movement stopped an unrelated replacement");
+    std::cout<<(tunnel_entry?"Tunnel":"Volcano")<<"_movement_request_reuse=passed volume="<<volume<<'\n';
+}
+
 template<class AudioStep>
-std::size_t cave_ending_request_reuse(cave::Lifecycle& entry,game_input::Service& input,
+void tunnel_cutscene_request_reuse(tunnel::Lifecycle& entry,game_input::Service& input,
+        game_input::HostFrame ports,game_audio::Session& audio,const private_audio::Capture& capture,
+        AudioStep& audio_step) {
+    native(entry.resume(),entry.message());
+    native(entry.initialize_scene(),entry.message());
+    ports[0].buttons=0x1000;
+    for (unsigned tick=1;tick<=8;++tick) {
+        if (tick==8) {
+            const auto request=input.read_and_update();
+            require(request.error==game_input::Error::none && bool(request.read) &&
+                input.complete_read(request.read,ports).acknowledged==request.accepted,
+                "Tunnel cutscene fixture could not skip the normal intro");
+        }
+        native(entry.update(tick),entry.message());
+    }
+    auto& actors=entry.adapter().actors;
+    // Use a real registered OM owner for the authored helper's creation.
+    // This isolates the sound coroutine from the alternate entrance trigger.
+    auto& host=*entry.native_host();
+    IsleGameProcess* launch=nullptr;
+    native(isle_game_add_source_process(host.game(),host.reference_owner(),+[](IsleGameObject* object) {
+        func_802EDAE8_5EABB8(isle_tunnel_actor_require(object));
+    },ISLE_GAME_STACKFUL,1,&launch),"Tunnel alternate sound process was not scheduled");
+    ReusedSlot early{-1,0},late{-1,0};
+    unsigned tick=8;
+    bool early_preserved=false;
+    while (tick<750 && actors.D_8034474C_64181C<700) {
+        native(entry.update(++tick),entry.message());
+        if (!early.serial && actors.D_80344750_641820.serial)
+            early=recycle_sound(audio,actors.D_80344750_641820,56,occupying_sound,0);
+        if (!late.serial && actors.D_80344751_641821.serial)
+            late=recycle_sound(audio,actors.D_80344751_641821,14,occupying_sound,0,[&] { settle_audio(audio_step); });
+        if (actors.D_8034474C_64181C==581)
+            early_preserved=early.serial && audio.sound_request_serial(early.slot)==early.serial;
+        // Keep the Audio queue moving without capturing the whole cutscene.
+        if (tick%8==0) audio_step();
+    }
+    for (unsigned slot=0;slot<game_audio::sound_slots;++slot)
+        if (static_cast<int>(slot)!=late.slot && audio.sound_request_serial(slot))
+            audio_ok(audio.stop_sound(slot),"Could not isolate the cutscene's replacement SFX");
+    audio_ok(audio.stop_song(0),"Could not silence cutscene main music");
+    audio_ok(audio.stop_song(1),"Could not silence cutscene auxiliary music");
+    // The preceding authored blasts leave reverb after their voices retire.
+    // Drain that tail without advancing the independent sound coroutine.
+    for (unsigned i=0;i<5;++i) settle_audio(audio_step);
+    const bool reached=actors.D_8034474C_64181C==700 && late.serial &&
+        audio.sound_request_serial(late.slot)==late.serial;
+    const auto muted_peak=capture_peak(capture,audio_step);
+    audio_ok(audio.sound_volume(late.slot,0x6000),"Could not raise the cutscene replacement's own volume");
+    const auto [left,right]=capture_peaks(capture,audio_step);
+    const auto audible_peak=std::max(left,right);
+    native(entry.cancel(),"Tunnel alternate cutscene fixture did not cancel");
+    require(entry.retire_scene() && entry.scene_join_receipt().joined(),"Tunnel alternate cutscene did not join its NativeHost");
+    native(entry.retire(),"Tunnel alternate cutscene fixture did not retire");
+    require(reached,"Tunnel alternate cutscene did not reach its authored ramp windows");
+    require(early_preserved,"Tunnel alternate cutscene stopped an unrelated replacement");
+    // The mixed endpoint can still contain a small tail. The independent
+    // voice must remain much quieter until its own gain is raised and retain
+    // its one-sided pan, rather than following either old ramp lane.
+    require(4*muted_peak<audible_peak,"Tunnel alternate cutscene changed unrelated replacement gain");
+    require(3*std::min(left,right)<audible_peak,"Tunnel alternate cutscene changed unrelated replacement pan");
+    std::cout<<"Tunnel_cutscene_request_reuse=passed delayed_stop_and_ramps"
+        <<" muted_peak="<<muted_peak<<" left_peak="<<left<<" right_peak="<<right<<'\n';
+}
+
+template<class Entry,class AudioStep>
+std::size_t rail_ending_request_reuse(Entry& entry,game_input::Service& input,
         game_input::HostFrame ports,game_audio::Session& audio,private_audio::Capture& capture,
         AudioStep& audio_step) {
+    constexpr bool tunnel_entry=std::is_same_v<Entry,tunnel::Lifecycle>;
+    constexpr bool volcano_entry=std::is_same_v<Entry,volcano::Lifecycle>;
     native(entry.resume(),entry.message());
     native(entry.initialize_scene(),entry.message());
     const auto publish=[&](std::uint16_t buttons) {
@@ -677,37 +849,42 @@ std::size_t cave_ending_request_reuse(cave::Lifecycle& entry,game_input::Service
         const auto request=input.read_and_update();
         require(request.error==game_input::Error::none && bool(request.read) &&
             input.complete_read(request.read,ports).acknowledged==request.accepted,
-            "Cave ending controller input was not acknowledged");
+            "Course ending controller input was not acknowledged");
     };
     constexpr std::uint16_t start=0x1000,dash=0x10;
     const auto& actors=entry.actors_source();
+    const auto& original=[&]() -> const IsleSoundRequest& {
+        if constexpr (tunnel_entry) return actors.D_802F0160_5ED230;
+        else if constexpr (volcano_entry) return actors.volcano_gate_SoundHandle;
+        else return actors.D_802C7FC0_64A470;
+    }();
+    constexpr unsigned trailing_cue=(tunnel_entry || volcano_entry)?41:0x29;
     unsigned tick=0,original_tick=0,stop_tick=0;
-    int slot=-1;
-    std::uint64_t replacement=0;
+    ReusedSlot replacement{-1,0};
     std::size_t captured_before_reuse=0;
     bool preserved=false;
-    for (;tick<4500 && entry.status()==course::LifecycleStatus::running && !stop_tick;) {
+    for (;tick<5500 && entry.status()==course::LifecycleStatus::running && !stop_tick;) {
         // Skip the opening normally, then keep Dash held for the real course.
         if (tick==8) publish(start);
         if (tick==9) publish(dash);
+        if constexpr (volcano_entry) {
+            const auto* player=entry.native_host()->root()?&entry.native_host()->root()->source():nullptr;
+            // On the small straight obstruction, throw only when the real
+            // cart is stopped, controls are live, and B is ready again.
+            if (player && tick>9 && player->IsCartStopped && !player->IsInputDisabled && !original_tick)
+                publish(static_cast<std::uint16_t>(dash|(player->ThrowItemTimeout==0 &&
+                    !(player->input.current_buttons&0x4000)?0x4000:0)));
+        }
         native(entry.update(++tick),entry.message());
-        if (!original_tick && actors.D_802C7FC0_64A470.serial) {
-            const auto old=actors.D_802C7FC0_64A470;
-            require(audio.playing_sound(old.slot)==0x27 && audio.sound_request_serial(old.slot)==old.serial,
-                "Cave ending did not own its actual cue 0x27");
+        if (!original_tick && original.serial) {
             original_tick=tick;
-            audio_ok(audio.stop_sound(old.slot),"Could not retire Cave's admitted ending subject");
-            audio_ok(audio.play_sound(occupying_sound,{0,127,0,1},slot),
-                "Could not issue an independent Cave ending replacement");
-            replacement=audio.sound_request_serial(slot);
-            require(slot==old.slot && replacement && replacement!=old.serial,
-                "Cave ending replacement did not occupy the exact old slot");
+            replacement=recycle_sound(audio,original,0x27,occupying_sound,0);
         }
         if (original_tick && tick>=original_tick+220) {
             for (unsigned i=0;i<game_audio::sound_slots;++i)
-                if (audio.playing_sound(i)==0x29 && audio.sound_request_serial(i)) {
+                if (audio.playing_sound(i)==static_cast<int>(trailing_cue) && audio.sound_request_serial(i)) {
                     stop_tick=tick;
-                    preserved=audio.sound_request_serial(slot)==replacement;
+                    preserved=audio.sound_request_serial(replacement.slot)==replacement.serial;
                     break;
                 }
         }
@@ -719,14 +896,16 @@ std::size_t cave_ending_request_reuse(cave::Lifecycle& entry,game_input::Service
         }
         audio_step();
     }
-    native(entry.cancel(),"Cave ending ownership fixture did not cancel");
+    native(entry.cancel(),"Course ending ownership fixture did not cancel");
     require(entry.retire_scene() && entry.scene_join_receipt().joined(),
-        "Cave ending ownership fixture did not join its NativeHost");
-    native(entry.retire(),"Cave ending ownership fixture did not retire");
+        "Course ending ownership fixture did not join its NativeHost");
+    native(entry.retire(),"Course ending ownership fixture did not retire");
     require(original_tick && stop_tick>=original_tick+220,
-        "Cave did not reach the authored delayed ending Stop on the normal rail");
-    require(preserved,"Cave ending stopped an unrelated replacement");
-    std::cout<<"Cave_ending_request_reuse=passed cue_tick="<<original_tick<<" stop_tick="<<stop_tick<<'\n';
+        "Course did not reach the authored delayed ending Stop on the normal rail");
+    require(preserved,tunnel_entry?"Tunnel ending stopped an unrelated replacement":
+        volcano_entry?"Volcano ending stopped an unrelated replacement":"Cave ending stopped an unrelated replacement");
+    std::cout<<(tunnel_entry?"Tunnel":volcano_entry?"Volcano":"Cave")<<"_ending_request_reuse=passed cue_tick="<<original_tick
+        <<" stop_tick="<<stop_tick<<'\n';
     return captured_before_reuse;
 }
 
@@ -958,7 +1137,31 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         auto made=cave::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
             course::EntryNativeProfile::hosted_canonical_image);
         require(bool(made),made.message.data());
-        captured_before_reuse=cave_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+        captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+    } else if (mode==Mode::tunnel_ending_reuse || mode==Mode::tunnel_movement_volume ||
+            mode==Mode::tunnel_movement_stop || mode==Mode::tunnel_cutscene_reuse) {
+        if (mode==Mode::tunnel_ending_reuse)
+            require(!state.save()->set_player_flag(5,true),"Tunnel ending RAM Dash fixture failed");
+        auto made=tunnel::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        if (mode==Mode::tunnel_ending_reuse)
+            captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+        else if (mode==Mode::tunnel_cutscene_reuse)
+            tunnel_cutscene_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+        else
+            regional_movement_request_reuse(*made.lifecycle,audio_session,pcm,audio_step,mode==Mode::tunnel_movement_volume);
+    } else if (mode==Mode::volcano_movement_volume || mode==Mode::volcano_movement_stop || mode==Mode::volcano_ending_reuse) {
+        if (mode==Mode::volcano_ending_reuse)
+            require(!state.save()->set_player_flag(5,true) && !state.save()->set_player_flag(1,true),
+                "Volcano ending RAM Dash/Pester fixture failed");
+        auto made=volcano::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        if (mode==Mode::volcano_ending_reuse)
+            captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+        else
+            regional_movement_request_reuse(*made.lifecycle,audio_session,pcm,audio_step,mode==Mode::volcano_movement_volume);
     } else if (mode==Mode::rainbow_failure) {
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
@@ -1067,6 +1270,13 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="valley-movement-volume") mode=Mode::valley_movement_volume;
     else if (argc==4 && selection=="valley-movement-stop") mode=Mode::valley_movement_stop;
     else if (argc==4 && selection=="cave-ending-reuse") mode=Mode::cave_ending_reuse;
+    else if (argc==4 && selection=="tunnel-ending-reuse") mode=Mode::tunnel_ending_reuse;
+    else if (argc==4 && selection=="tunnel-movement-volume") mode=Mode::tunnel_movement_volume;
+    else if (argc==4 && selection=="tunnel-movement-stop") mode=Mode::tunnel_movement_stop;
+    else if (argc==4 && selection=="volcano-movement-volume") mode=Mode::volcano_movement_volume;
+    else if (argc==4 && selection=="volcano-movement-stop") mode=Mode::volcano_movement_stop;
+    else if (argc==4 && selection=="volcano-ending-reuse") mode=Mode::volcano_ending_reuse;
+    else if (argc==4 && selection=="tunnel-cutscene-reuse") mode=Mode::tunnel_cutscene_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -1080,6 +1290,8 @@ int main(int argc,char** argv) {
             <<"tunnel-intro-reuse|river-intro-reuse|rainbow-intro-reuse|rainbow-intro-late-reuse|"
             <<"volcano-intro-reuse|cave-intro-reuse|cave-intro-late-reuse|valley-intro-reuse|"
             <<"cave-movement-volume|cave-movement-stop|valley-movement-volume|valley-movement-stop|cave-ending-reuse|"
+            <<"tunnel-ending-reuse|tunnel-movement-volume|tunnel-movement-stop|tunnel-cutscene-reuse|"
+            <<"volcano-movement-volume|volcano-movement-stop|volcano-ending-reuse|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

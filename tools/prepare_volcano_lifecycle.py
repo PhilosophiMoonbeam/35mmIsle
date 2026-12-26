@@ -8,8 +8,8 @@ from pathlib import Path
 from prepare_engine import git, publish
 REVISION='df8815e75f3d79618466e01e0827c6165b93d11c'
 PROVIDER='volcano-lifecycle'
-VERSION='volcano-complete312-typed-v2'
-RECIPE_SHA256='3ebf697efe054c47da79f9877130657916d57d87780d857a9e7a1bf8009e8efb'
+VERSION='volcano-complete312-typed-v3'
+RECIPE_SHA256='78390f15862c596a6449c9916f23fb85bc81d627427db48cc1dc29c9053b0ecb'
 OUTPUT_SHA256='7975c851fdba8a57ddfd12651475dad1fbadf0217edfaa7b586e7ea5171cac81'
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 def canonical(value):return digest(json.dumps(value,sort_keys=True,separators=(',',':')).encode())

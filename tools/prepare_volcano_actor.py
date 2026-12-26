@@ -8,9 +8,9 @@ from pathlib import Path
 from prepare_engine import git, publish
 REVISION='df8815e75f3d79618466e01e0827c6165b93d11c'
 PROVIDER='volcano-actor'
-VERSION='volcano-complete312-typed-v4'
-RECIPE_SHA256='f5985413fb2920240c7784f37eee9b7bb15f232b8b5c93333b1f4f94da942afd'
-OUTPUT_SHA256='6f1c929f37b6c0706309014e5cd98b717ad640464b2408c69fbaf76b44622775'
+VERSION='volcano-complete312-typed-v5'
+RECIPE_SHA256='1e8d234ea59fe557e33bc2d55f54a82976e016c447fb5f68e206d11348e4ccf6'
+OUTPUT_SHA256='410d5eca1ae9c66aca48df0906ca04a8a8bb4f492ee2c55a091cfa6db8f69077'
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 def canonical(value):return digest(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
 def rewrite(body,changes):

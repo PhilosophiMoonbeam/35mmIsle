@@ -12,7 +12,7 @@
 #include "player_camera_animation.hpp"
 #include "player_ui_source.h"
 #include "beach_meowth_source.h"
-#include "game_audio.hpp"
+#include "sound_request.hpp"
 #include <cmath>
 #include <cstdint>
 
@@ -175,10 +175,37 @@ IsleVolcanoActorServices make_volcano_actor_services() noexcept {
         .player = +[](Source* s,IsleGameObject** output) noexcept { if (!output) return ISLE_GAME_INVALID_ARGUMENT; *output = nullptr; return with(s,[&](NativeHost& h) { auto* object = h.root()->source().object; auto r = receiver(h,object); if (r == ISLE_GAME_OK) *output = object; return r; }); },
         .player_model = +[](Source* s,IsleGameModelRef* output) noexcept { if (output) *output = {}; return with(s,[&](NativeHost& h) { return model(h,h.root()->source().object,output); }); },
         .sound_play = +[](Source* s,std::int32_t id,std::int32_t* output) noexcept { if (output) *output = -1; return with(s,[&](NativeHost& h) { return sound(h,id,0x7fff,64,1.0f,0,output); }); },
-        .sound_play_params = +[](Source* s,std::int32_t id,std::int32_t volume,std::int32_t pan,float pitch,std::int32_t reverb,std::int32_t* output) noexcept { if (output) *output = -1; return with(s,[&](NativeHost& h) { return sound(h,id,volume,pan,pitch,reverb,output); }); },
-        .sound_identity = +[](Source* s,std::uint32_t handle,std::int32_t* output) noexcept { return with(s,[&](NativeHost& h) { if (!output) return ISLE_GAME_INVALID_ARGUMENT; *output = h.audio().playing_sound(handle); return ISLE_GAME_OK; }); },
-        .sound_stop = +[](Source* s,std::uint32_t handle) noexcept { return with(s,[&](NativeHost& h) { return audio_result(h.audio().stop_sound(handle)); }); },
-        .sound_volume = +[](Source* s,std::uint32_t handle,std::int32_t volume) noexcept { return with(s,[&](NativeHost& h) { return audio_result(h.audio().sound_volume(handle,std::uint32_t(volume))); }); },
+        .sound_play_params = +[](Source* s,std::int32_t id,std::int32_t volume,std::int32_t pan,float pitch,std::int32_t reverb,IsleSoundRequest* output) noexcept {
+            return with(s,[&](NativeHost& h) {
+                if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+                std::int32_t slot = -1;
+                const auto result = sound(h,id,volume,pan,pitch,reverb,&slot);
+                if (result == ISLE_GAME_OK) *output = game_audio::capture_request(h.audio(),slot);
+                return result;
+            });
+        },
+        .sound_identity = +[](Source* s,IsleSoundRequest request,std::int32_t* output) noexcept {
+            return with(s,[&](NativeHost& h) {
+                if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+                const auto& audio = h.audio();
+                *output = game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
+                return ISLE_GAME_OK;
+            });
+        },
+        .sound_stop = +[](Source* s,IsleSoundRequest request) noexcept {
+            return with(s,[&](NativeHost& h) {
+                auto& audio = h.audio();
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return audio_result(audio.stop_sound(request.slot));
+            });
+        },
+        .sound_volume = +[](Source* s,IsleSoundRequest request,std::int32_t volume) noexcept {
+            return with(s,[&](NativeHost& h) {
+                auto& audio = h.audio();
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return audio_result(audio.sound_volume(request.slot,std::uint32_t(volume)));
+            });
+        },
         .sound_stop_all = +[](Source* s) noexcept { return with(s,[](NativeHost& h) { return audio_result(h.audio().stop_sounds()); }); },
         .bgm_volume = +[](Source* s,std::int32_t player,std::int32_t volume) noexcept { return with(s,[&](NativeHost& h) { return audio_result(h.audio().bgm_volume(std::uint32_t(player),std::uint32_t(volume))); }); },
         .bgm_stop = +[](Source* s) noexcept { return with(s,[](NativeHost& h) { return audio_result(h.audio().stop_bgm()); }); },

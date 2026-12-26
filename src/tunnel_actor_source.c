@@ -176,27 +176,39 @@ const IsleTunnelAnimationHeader* tunnel_header(IsleTunnelActorSource* s, uint32_
 }
 int32_t tunnel_sound_play(IsleTunnelActorSource* s, int32_t id) {
     int32_t out = {0};
-    isle_tunnel_actor_checked(s, s->services->sound_play(s, id, &out));
+    isle_tunnel_actor_checked(s, s->services->sound_play(s, id, &out, NULL));
     return out;
 }
 int32_t tunnel_sound_play_params(IsleTunnelActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
     int32_t out = {0};
-    isle_tunnel_actor_checked(s, s->services->sound_play_params(s, id, volume, pan, pitch, reverb, &out));
+    isle_tunnel_actor_checked(s, s->services->sound_play_params(s, id, volume, pan, pitch, reverb, &out, NULL));
     return out;
 }
-int32_t tunnel_sound_identity(IsleTunnelActorSource* s, int32_t handle) {
-    int32_t out = {0};
-    isle_tunnel_actor_checked(s, s->services->sound_identity(s, handle, &out));
+IsleSoundRequest tunnel_sound_play_request(IsleTunnelActorSource* s, int32_t id) {
+    IsleSoundRequest out = {0};
+    int32_t slot;
+    isle_tunnel_actor_checked(s, s->services->sound_play(s, id, &slot, &out));
     return out;
 }
-void tunnel_sound_stop(IsleTunnelActorSource* s, int32_t handle) {
-    isle_tunnel_actor_checked(s, s->services->sound_stop(s, handle));
+IsleSoundRequest tunnel_sound_play_params_request(IsleTunnelActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
+    IsleSoundRequest out = {0};
+    int32_t slot;
+    isle_tunnel_actor_checked(s, s->services->sound_play_params(s, id, volume, pan, pitch, reverb, &slot, &out));
+    return out;
+}
+int32_t tunnel_sound_identity(IsleTunnelActorSource* s, IsleSoundRequest request) {
+    int32_t out = -1;
+    isle_tunnel_actor_checked(s, s->services->sound_identity(s, request, &out));
+    return out;
+}
+void tunnel_sound_stop(IsleTunnelActorSource* s, IsleSoundRequest request) {
+    isle_tunnel_actor_checked(s, s->services->sound_stop(s, request));
 }
 void tunnel_sound_stop_all(IsleTunnelActorSource* s) {
     isle_tunnel_actor_checked(s, s->services->sound_stop_all(s));
 }
-void tunnel_sound_volume(IsleTunnelActorSource* s, int32_t handle, int32_t volume) {
-    isle_tunnel_actor_checked(s, s->services->sound_volume(s, handle, volume));
+void tunnel_sound_volume(IsleTunnelActorSource* s, IsleSoundRequest request, int32_t volume) {
+    isle_tunnel_actor_checked(s, s->services->sound_volume(s, request, volume));
 }
 void tunnel_sound_global_volume(IsleTunnelActorSource* s, int32_t volume) {
     isle_tunnel_actor_checked(s, s->services->sound_global_volume(s, volume));
@@ -369,14 +381,14 @@ void tunnel_matrix_rts(IsleTunnelActorSource* s, float matrix[4][4], float x, fl
 void tunnel_matrix_cat(IsleTunnelActorSource* s, const float a[4][4], const float b[4][4], float out[4][4]) {
     isle_tunnel_actor_checked(s, s->services->matrix_cat(s, a, b, out));
 }
-int32_t tunnel_sound_pan_ramp(IsleTunnelActorSource* s, int32_t handle, uint32_t start, uint32_t end, int32_t frames) {
-    int32_t out = {0};
-    isle_tunnel_actor_checked(s, s->services->sound_pan_ramp(s, handle, start, end, frames, &out));
+int32_t tunnel_sound_pan_ramp(IsleTunnelActorSource* s, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames) {
+    int32_t out = -1;
+    isle_tunnel_actor_checked(s, s->services->sound_pan_ramp(s, request, start, end, frames, &out));
     return out;
 }
-int32_t tunnel_sound_volume_ramp(IsleTunnelActorSource* s, int32_t handle, uint32_t start, uint32_t end, int32_t frames) {
-    int32_t out = {0};
-    isle_tunnel_actor_checked(s, s->services->sound_volume_ramp(s, handle, start, end, frames, &out));
+int32_t tunnel_sound_volume_ramp(IsleTunnelActorSource* s, IsleSoundRequest request, uint32_t start, uint32_t end, int32_t frames) {
+    int32_t out = -1;
+    isle_tunnel_actor_checked(s, s->services->sound_volume_ramp(s, request, start, end, frames, &out));
     return out;
 }
 void tunnel_sound_ramp_reset(IsleTunnelActorSource* s) {
@@ -549,7 +561,7 @@ IsleGameResult isle_tunnel_actor_prepare(IsleTunnelActorSource* s, void* owner,
     }
     *s = (IsleTunnelActorSource){0};
     s->D_802EF6AC_5EC77C = tunnel_prepare_i32(rom + 0x5ec77cu);
-    s->D_802F0160_5ED230 = tunnel_prepare_i32(rom + 0x5ed230u);
+    s->D_802F0160_5ED230.slot = (uint8_t)tunnel_prepare_i32(rom + 0x5ed230u);
     s->D_802F0164_5ED234 = tunnel_prepare_i32(rom + 0x5ed234u);
     s->magnemite_NumConnected = tunnel_prepare_i32(rom + 0x5eb370u);
     s->D_802EE10C_5EB1DC = (uint16_t)((uint16_t)rom[0x5eb1dcu] << 8 | rom[0x5eb1ddu]);

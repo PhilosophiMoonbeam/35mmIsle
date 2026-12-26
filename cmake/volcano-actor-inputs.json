@@ -2,7 +2,7 @@
   "schema_version": 1,
   "provider": "volcano-actor",
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
-  "transformation_version": "volcano-complete312-typed-v4",
+  "transformation_version": "volcano-complete312-typed-v5",
   "source_files": {
     "src/volcano/arcanine/anim/material/eat.c": {
       "git_blob": "d05c3c389f3df81ff831792e287c80bc339bd34b",
@@ -4992,7 +4992,7 @@
       "first": 109,
       "last": 129,
       "source_sha256": "3b9d206b21c71de42a6008a23dfe5d6d08aedb781ab6804bcb12adb75ff494b7",
-      "native_sha256": "18c3f226177026b7511fecf527d0c4e82f6d167b666f6d2f1812c1a4601bc75e",
+      "native_sha256": "dbd3c6b327949f8312e3600ac84871d530d24ac9568dff27870b05c93bd1e46a",
       "source_declaration": "POKEMON_FUNC(volcano_gate_PlayerApproaching)",
       "native_declaration": "void volcano_gate_PlayerApproaching(IsleGameObject* obj)",
       "changes": [
@@ -5069,6 +5069,11 @@
               "replace": "isle_actor_source_set_animation(obj,0x802e36ecu,0.0f,0)"
             }
           ]
+        },
+        {
+          "find": "isle_volcano_actor_sound_play(s, SOUND_ID_39)",
+          "replace": "isle_volcano_actor_sound_play_params(s, SOUND_ID_39, 0x7fff, 64, 1.0f, 0)",
+          "occurrences": 1
         }
       ]
     },
@@ -5220,7 +5225,7 @@
       "first": 158,
       "last": 171,
       "source_sha256": "4ebdb055c554514bf234e41622d7f6ee0b065d06a39d26530c1d2ce06559e9bc",
-      "native_sha256": "8cb63beb04a58f0a79551bfa7081e3f52c06142bc5527c71fd5d8cf7988d5cd4",
+      "native_sha256": "596043b70104bd457a36ac9de97e85e3202be39663636138d7c09d8c6bfe2d23",
       "source_declaration": "POKEMON_FUNC(volcano_gate_StopSounds)",
       "native_declaration": "void volcano_gate_StopSounds(IsleGameObject* obj)",
       "changes": [
@@ -5284,6 +5289,11 @@
         {
           "token": "s32",
           "replace": "int32_t",
+          "occurrences": 1
+        },
+        {
+          "find": "s->volcano_gate_SoundHandle != -1",
+          "replace": "s->volcano_gate_SoundHandle.serial != 0",
           "occurrences": 1
         }
       ]
@@ -21373,7 +21383,7 @@
         "selector": "src/volcano/gate/code.c:60-60",
         "symbol": "volcano_gate_SoundHandle",
         "source_type": "s32",
-        "native_type": "int32_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Source literal",
         "initializer": "-1"
       },
@@ -21485,7 +21495,7 @@
         "selector": "src/volcano/sounds.c:9-9",
         "symbol": "volcano_SoundHandle1",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -21493,7 +21503,7 @@
         "selector": "src/volcano/sounds.c:10-10",
         "symbol": "volcano_SoundHandle2",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -21501,7 +21511,7 @@
         "selector": "src/volcano/sounds.c:11-11",
         "symbol": "volcano_SoundHandle3",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -21509,7 +21519,7 @@
         "selector": "src/volcano/sounds.c:12-12",
         "symbol": "volcano_SoundHandle4",
         "source_type": "u8",
-        "native_type": "uint8_t",
+        "native_type": "IsleSoundRequest",
         "initialization": "Actual C static-duration BSS zero",
         "initializer": null
       },
@@ -21830,7 +21840,7 @@
         ]
       },
       "sound_play_params": {
-        "result": "int32_t",
+        "result": "IsleSoundRequest",
         "arguments": [
           {
             "type": "int32_t",
@@ -21858,8 +21868,8 @@
         "result": "int32_t",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           }
         ]
       },
@@ -21867,8 +21877,8 @@
         "result": "void",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           }
         ]
       },
@@ -21876,8 +21886,8 @@
         "result": "void",
         "arguments": [
           {
-            "type": "uint32_t",
-            "name": "handle"
+            "type": "IsleSoundRequest",
+            "name": "request"
           },
           {
             "type": "int32_t",
@@ -54903,16 +54913,16 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/volcano_actor_source.h": {
-      "sha256": "eb2bcefc26a51b16fe789b453605d69d310cbebcb4b9a93eadca250417842e00"
+      "sha256": "5b135ca1eee7e6eb98c09619c56fd8e487deb36f633bf549d3599203fdcf0a16"
     },
     "src/volcano_actor_source.c": {
-      "sha256": "d1718ebceba0ff110658510617b596aaecfa8a471bf28e1fc198ba324942eb04"
+      "sha256": "465068bbb290f1065a42b95f3dbe1b68f092615ce5d20b26cbabdc96ba992101"
     },
     "src/volcano_actor.hpp": {
       "sha256": "49d2e0fd300cb959c2be873807bd062fed754e2645f21a9469c515ed1fd5a020"
     },
     "src/volcano_actor.cpp": {
-      "sha256": "67eec0b03b4d42d0becdfcfc6fbe5027b912e22b60791c62631f136fd0c87dc0"
+      "sha256": "709d6b841732a15d33db40848190b6df817f1328ca596202fb147673665822dd"
     },
     "src/volcano_lifecycle_source.h": {
       "sha256": "bcb5fea63c0166e3cec39ac44a81f3a8b42c6de3d9c7ad501985ac0dbea25537"
@@ -54927,6 +54937,6 @@
       "sha256": "e6fbef2ed7f926d64e5f0492dbac2ec25ed15636c51706b7a44d8b95c552e24e"
     }
   },
-  "output_sha256": "6f1c929f37b6c0706309014e5cd98b717ad640464b2408c69fbaf76b44622775",
-  "generator_sha256": "5b27e6dd4d1f2aa93fe9984431cfe732108177ed7f15e51a125fca9d31c9abf8"
+  "output_sha256": "410d5eca1ae9c66aca48df0906ca04a8a8bb4f492ee2c55a091cfa6db8f69077",
+  "generator_sha256": "f16321b811ac3fc344ba5fba9e1430ffe29abe55b4576b6d9338b935e6e98b1c"
 }

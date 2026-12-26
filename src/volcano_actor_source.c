@@ -59,7 +59,7 @@ IsleGameResult isle_volcano_actor_prepare(IsleVolcanoActorSource* s,void* owner)
     if (!s || !owner) return ISLE_GAME_INVALID_ARGUMENT;
     if (s->base.phase!=ISLE_COURSE_ACTOR_UNPREPARED || s->base.owner || s->base.nativeGame || s->services || s->base.nonwaiting_call_frame) return ISLE_GAME_INVALID_STATE;
     s->base.owner=owner; s->base.course_id=2; s->base.status=ISLE_GAME_OK;
-    s->volcano_gate_SoundHandle=-1;
+    s->volcano_gate_SoundHandle=(IsleSoundRequest){0};
     s->volcano_gate_IsPlayerNearGate=false;
     s->volcano_IntroEnded=false;
     s->volcano_intro_SoundHandle1=(IsleSoundRequest){0};
@@ -73,10 +73,10 @@ IsleGameResult isle_volcano_actor_prepare(IsleVolcanoActorSource* s,void* owner)
     s->volcano_SoundState1=0;
     s->volcano_SoundState2=0;
     s->volcano_SoundState3=0;
-    s->volcano_SoundHandle1=0;
-    s->volcano_SoundHandle2=0;
-    s->volcano_SoundHandle3=0;
-    s->volcano_SoundHandle4=0;
+    s->volcano_SoundHandle1=(IsleSoundRequest){0};
+    s->volcano_SoundHandle2=(IsleSoundRequest){0};
+    s->volcano_SoundHandle3=(IsleSoundRequest){0};
+    s->volcano_SoundHandle4=(IsleSoundRequest){0};
     s->vulpix_ZeroVector=(IsleGameVec3){ 0, 0, 0 };
     s->charmander_Group1Pokemon=NULL;
     s->charmander_Group2Pokemon=NULL;
@@ -317,31 +317,31 @@ int32_t isle_volcano_actor_sound_play(IsleVolcanoActorSource* s, int32_t id) {
     return out;
 }
 
-int32_t isle_volcano_actor_sound_play_params(IsleVolcanoActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
-    int32_t out={0};
+IsleSoundRequest isle_volcano_actor_sound_play_params(IsleVolcanoActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
+    IsleSoundRequest out={0};
     isle_volcano_actor_enter(s);
     IsleGameResult result=s->services->sound_play_params(s, id, volume, pan, pitch, priority, &out);
     isle_volcano_actor_checked(s,result);
     return out;
 }
 
-int32_t isle_volcano_actor_sound_identity(IsleVolcanoActorSource* s, uint32_t handle) {
-    int32_t out={0};
+int32_t isle_volcano_actor_sound_identity(IsleVolcanoActorSource* s, IsleSoundRequest request) {
+    int32_t out=-1;
     isle_volcano_actor_enter(s);
-    IsleGameResult result=s->services->sound_identity(s, handle, &out);
+    IsleGameResult result=s->services->sound_identity(s, request, &out);
     isle_volcano_actor_checked(s,result);
     return out;
 }
 
-void isle_volcano_actor_sound_stop(IsleVolcanoActorSource* s, uint32_t handle) {
-        isle_volcano_actor_enter(s);
-    IsleGameResult result=s->services->sound_stop(s, handle);
+void isle_volcano_actor_sound_stop(IsleVolcanoActorSource* s, IsleSoundRequest request) {
+    isle_volcano_actor_enter(s);
+    IsleGameResult result=s->services->sound_stop(s, request);
     isle_volcano_actor_checked(s,result);
 }
 
-void isle_volcano_actor_sound_volume(IsleVolcanoActorSource* s, uint32_t handle, int32_t volume) {
-        isle_volcano_actor_enter(s);
-    IsleGameResult result=s->services->sound_volume(s, handle, volume);
+void isle_volcano_actor_sound_volume(IsleVolcanoActorSource* s, IsleSoundRequest request, int32_t volume) {
+    isle_volcano_actor_enter(s);
+    IsleGameResult result=s->services->sound_volume(s, request, volume);
     isle_volcano_actor_checked(s,result);
 }
 

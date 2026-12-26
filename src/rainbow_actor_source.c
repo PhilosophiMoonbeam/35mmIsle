@@ -71,7 +71,8 @@ IsleGameResult isle_rainbow_actor_prepare(IsleRainbowActorSource* s, void* owner
     s->D_8034AF2C_82A69C=NULL;
     s->mew_model=(IsleGameModelRef){0}; s->shield_model=(IsleGameModelRef){0};
     s->gate_model=(IsleGameModelRef){0};
-    s->D_8034AF30_82A6A0=-1; s->D_8034AF34_82A6A4=0; s->D_8034AF38_82A6A8=0;
+    s->D_8034AF30_82A6A0=(IsleSoundRequest){UINT8_MAX,0};
+    s->D_8034AF34_82A6A4=0; s->D_8034AF38_82A6A8=0;
     s->D_8034AF5C_82A6CC[0]=151; s->D_8034AF5C_82A6CC[1]=1001; s->D_8034AF5C_82A6CC[2]=0;
     s->D_8034AF20_82A690=(IsleRainbowCollision){0x8034AF20u,be32(rom+0x82A694),
         (int32_t)be32(rom+0x82A690),befloat(rom+0x82A698),NULL};
@@ -277,13 +278,19 @@ IsleGameObject* isle_rainbow_actor_add_one(IsleRainbowActorSource* s, void* bloc
     return object;
 }
 int32_t isle_rainbow_actor_sound(IsleRainbowActorSource* s, int32_t sound) {
-    int32_t handle=-1;
-    isle_rainbow_actor_checked(s,s->services->sound_play(s,sound,&handle));
-    return handle;
+    int32_t slot=-1;
+    isle_rainbow_actor_checked(s,s->services->sound_play(s,sound,&slot,NULL));
+    return slot;
 }
-int32_t isle_rainbow_actor_sound_active(IsleRainbowActorSource* s, int32_t handle) {
+IsleSoundRequest isle_rainbow_actor_sound_request(IsleRainbowActorSource* s,int32_t sound) {
+    int32_t slot=-1;
+    IsleSoundRequest request={UINT8_MAX,0};
+    isle_rainbow_actor_checked(s,s->services->sound_play(s,sound,&slot,&request));
+    return request;
+}
+int32_t isle_rainbow_actor_sound_active(IsleRainbowActorSource* s,IsleSoundRequest request) {
     int32_t active=0;
-    isle_rainbow_actor_checked(s,s->services->sound_active(s,handle,&active));
+    isle_rainbow_actor_checked(s,s->services->sound_active(s,request,&active));
     return active;
 }
 IsleGameObject* isle_rainbow_actor_main_camera(IsleRainbowActorSource* s) {

@@ -112,7 +112,7 @@ enum class Mode {
     cave_movement_volume, cave_movement_stop, valley_movement_volume, valley_movement_stop,
     cave_ending_reuse, tunnel_ending_reuse, tunnel_movement_volume, tunnel_movement_stop,
     volcano_movement_volume, volcano_movement_stop, volcano_ending_reuse, tunnel_cutscene_reuse,
-    river_ending_reuse, valley_ending_reuse, river_cutscene_reuse, valley_cutscene_reuse
+    river_ending_reuse, valley_ending_reuse, river_cutscene_reuse, valley_cutscene_reuse, rainbow_ending_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -870,8 +870,10 @@ std::size_t rail_ending_request_reuse(Entry& entry,game_input::Service& input,
     constexpr bool volcano_entry=std::is_same_v<Entry,volcano::Lifecycle>;
     constexpr bool river_entry=std::is_same_v<Entry,river::Lifecycle>;
     constexpr bool valley_entry=std::is_same_v<Entry,valley::Lifecycle>;
-    constexpr auto course_name=tunnel_entry?"Tunnel":volcano_entry?"Volcano":river_entry?"River":valley_entry?"Valley":"Cave";
-    constexpr unsigned wait_frames=river_entry?200:valley_entry?230:220;
+    constexpr bool rainbow_entry=std::is_same_v<Entry,rainbow::Lifecycle>;
+    constexpr auto course_name=tunnel_entry?"Tunnel":volcano_entry?"Volcano":river_entry?"River":
+        valley_entry?"Valley":rainbow_entry?"Rainbow":"Cave";
+    constexpr unsigned wait_frames=river_entry?200:valley_entry?230:rainbow_entry?280:220;
     native(entry.resume(),entry.message());
     native(entry.initialize_scene(),entry.message());
     const auto publish=[&](std::uint16_t buttons) {
@@ -888,14 +890,19 @@ std::size_t rail_ending_request_reuse(Entry& entry,game_input::Service& input,
         else if constexpr (volcano_entry) return actors.volcano_gate_SoundHandle;
         else if constexpr (river_entry) return actors.D_802E4470_6CC250;
         else if constexpr (valley_entry) return actors.D_802EC710_7C5CA0;
+        else if constexpr (rainbow_entry) return actors.D_8034AF30_82A6A0;
         else return actors.D_802C7FC0_64A470;
     }();
+    using Status=decltype(entry.status());
     constexpr unsigned trailing_cue=0x29;
     unsigned tick=0,original_tick=0,stop_tick=0;
     ReusedSlot replacement{-1,0};
     std::size_t captured_before_reuse=0;
     bool preserved=false;
-    for (;tick<5500 && entry.status()==course::LifecycleStatus::running && !stop_tick;) {
+    // The Rainbow course stays in place; Mew's auxiliary admits the gate
+    // only after its authored pair of 7200 and 1800 waits.
+    constexpr unsigned rail_frames=rainbow_entry?12000:5500;
+    for (;tick<rail_frames && entry.status()==Status::running && !stop_tick;) {
         // Skip the opening normally, then keep Dash held for the real course.
         if (tick==8) publish(start);
         if (tick==9) publish(dash);
@@ -929,8 +936,12 @@ std::size_t rail_ending_request_reuse(Entry& entry,game_input::Service& input,
         audio_step();
     }
     native(entry.cancel(),"Course ending ownership fixture did not cancel");
-    require(entry.retire_scene() && entry.scene_join_receipt().joined(),
-        "Course ending ownership fixture did not join its NativeHost");
+    require(entry.retire_scene(),"Course ending ownership fixture did not retire its scene");
+    if constexpr (rainbow_entry)
+        require(!entry.source().player && entry.actors_source().phase==ISLE_RAINBOW_ACTOR_DETACHED,
+            "Rainbow ending did not join its real player and actor source");
+    else
+        require(entry.scene_join_receipt().joined(),"Course ending ownership fixture did not join its NativeHost");
     native(entry.retire(),"Course ending ownership fixture did not retire");
     require(original_tick && stop_tick>=original_tick+wait_frames,
         "Course did not reach the authored delayed ending Stop on the normal rail");
@@ -1081,7 +1092,7 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     auto& manager=*made_manager.manager;
     application::Photos photos(snapshot,*state.save()); world::ModuleState module;
     if (mode==Mode::rainbow_failure || mode==Mode::rainbow_intro_no_slot ||
-            mode==Mode::rainbow_intro_reuse || mode==Mode::rainbow_intro_late_reuse) {
+            mode==Mode::rainbow_intro_reuse || mode==Mode::rainbow_intro_late_reuse || mode==Mode::rainbow_ending_reuse) {
         // A component entry inherits the live main sequence from the launch menu.
         audio_ok(audio_session.bgm_volume(0,0x7f00),"Main music baseline volume failed");
         audio_ok(audio_session.play_song(0,0x17),"Main music baseline request failed");
@@ -1213,6 +1224,11 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
             captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
         else
             cutscene_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
+    } else if (mode==Mode::rainbow_ending_reuse) {
+        require(!state.save()->set_player_flag(5,true),"Rainbow ending RAM Dash fixture failed");
+        auto made=rainbow::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
+        require(bool(made),made.message.data());
+        captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
     } else if (mode==Mode::rainbow_failure) {
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
@@ -1332,6 +1348,7 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="river-cutscene-reuse") mode=Mode::river_cutscene_reuse;
     else if (argc==4 && selection=="valley-ending-reuse") mode=Mode::valley_ending_reuse;
     else if (argc==4 && selection=="valley-cutscene-reuse") mode=Mode::valley_cutscene_reuse;
+    else if (argc==4 && selection=="rainbow-ending-reuse") mode=Mode::rainbow_ending_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -1347,7 +1364,7 @@ int main(int argc,char** argv) {
             <<"cave-movement-volume|cave-movement-stop|valley-movement-volume|valley-movement-stop|cave-ending-reuse|"
             <<"tunnel-ending-reuse|tunnel-movement-volume|tunnel-movement-stop|tunnel-cutscene-reuse|"
             <<"volcano-movement-volume|volcano-movement-stop|volcano-ending-reuse|"
-            <<"river-ending-reuse|river-cutscene-reuse|valley-ending-reuse|valley-cutscene-reuse|"
+            <<"river-ending-reuse|river-cutscene-reuse|valley-ending-reuse|valley-cutscene-reuse|rainbow-ending-reuse|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

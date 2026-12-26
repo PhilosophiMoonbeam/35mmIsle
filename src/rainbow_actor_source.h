@@ -1,6 +1,7 @@
 #ifndef ISLE_RAINBOW_ACTOR_SOURCE_H
 #define ISLE_RAINBOW_ACTOR_SOURCE_H
 #include "actor_owner_source.h"
+#include "sound_request.h"
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -39,9 +40,9 @@ typedef struct IsleRainbowActorServices {
     IsleGameResult (*reference_assign)(IsleRainbowActorSource*, IsleGameObject**, IsleGameObject*);
     IsleGameResult (*current_block)(IsleRainbowActorSource*, void**);
     IsleGameResult (*add_one)(IsleRainbowActorSource*, void*, void*, const IsleRainbowAutomaticSpawn*, const IsleRainbowDefinition*, IsleGameObject**);
-    IsleGameResult (*sound_play)(IsleRainbowActorSource*, int32_t, int32_t*);
-    IsleGameResult (*sound_active)(IsleRainbowActorSource*, int32_t, int32_t*);
-    IsleGameResult (*sound_stop)(IsleRainbowActorSource*, int32_t);
+    IsleGameResult (*sound_play)(IsleRainbowActorSource*, int32_t, int32_t*, IsleSoundRequest*);
+    IsleGameResult (*sound_active)(IsleRainbowActorSource*, IsleSoundRequest, int32_t*);
+    IsleGameResult (*sound_stop)(IsleRainbowActorSource*, IsleSoundRequest);
     IsleGameResult (*sound_stop_all)(IsleRainbowActorSource*);
     IsleGameResult (*bgm_play)(IsleRainbowActorSource*, int32_t, int32_t);
     IsleGameResult (*bgm_stop)(IsleRainbowActorSource*, int32_t);
@@ -99,7 +100,8 @@ struct IsleRainbowActorSource {
     uint8_t D_803501A0_82F910[0x40];
     IsleGameObject* D_8034AF2C_82A69C;
     IsleGameModelRef mew_model, shield_model, gate_model;
-    int32_t D_8034AF30_82A6A0, D_8034AF34_82A6A4, D_8034AF38_82A6A8;
+    IsleSoundRequest D_8034AF30_82A6A0;
+    int32_t D_8034AF34_82A6A4, D_8034AF38_82A6A8;
     int16_t D_8034AF5C_82A6CC[3];
     IsleRainbowCollision D_8034AF20_82A690;
     IsleGameVec3 D_8034B528_82AC98, D_8034B534_82ACA4;
@@ -221,6 +223,8 @@ IsleGameObject* func_8034A4E8_829C58(int32_t, uint16_t, IsleActorFactoryBlock*, 
 /* Shared factory wrapper is the existing ordinary-then-real-DL4 transport. */
 IsleGameObject* isle_actor_owner_spawn_dl4(int32_t, uint16_t, IsleActorFactoryBlock*, IsleActorFactoryBlock*, IsleActorFactorySpawn*, const IsleActorFactoryInitialization*);
 const IsleActorRandomState* isle_rainbow_actor_weighted(IsleGameObject*, uint32_t);
+IsleSoundRequest isle_rainbow_actor_sound_request(IsleRainbowActorSource*, int32_t);
+int32_t isle_rainbow_actor_sound_active(IsleRainbowActorSource*, IsleSoundRequest);
 /* Returning parent weighted lookup; resolves only compiled admitted callbacks. */
 IsleGameResult isle_rainbow_actor_native_weighted(IsleRainbowActorSource*, uint32_t, const IsleActorRandomState**);
 #ifdef __cplusplus

@@ -1533,7 +1533,7 @@
       "first": 43,
       "last": 70,
       "source_sha256": "1eb94982cac95703e33f8529eac4cb1fc238ae5d66938d08f02b1d4aa7902399",
-      "native_sha256": "9f87e0f675dbacdeb0e097074436ffc8aca0582f7fe2dfe3e484c88a43740063",
+      "native_sha256": "2f33012ab7af8a6951b17afc7b0cbb81f209060c948c10d0a5d381a425a966aa",
       "native_declaration": "void func_80348A04_828174(GObj* obj)",
       "changes": [
         {
@@ -1579,6 +1579,11 @@
         {
           "find": "D_8034AF30_82A6A0",
           "replace": "s->D_8034AF30_82A6A0",
+          "occurrences": 1
+        },
+        {
+          "find": "s->D_8034AF30_82A6A0 = isle_rainbow_actor_sound(s, SOUND_ID_39)",
+          "replace": "s->D_8034AF30_82A6A0 = isle_rainbow_actor_sound_request(s, SOUND_ID_39)",
           "occurrences": 1
         }
       ]
@@ -1672,7 +1677,7 @@
       "first": 109,
       "last": 122,
       "source_sha256": "2bc366f28a154402b2674ea5d810a2366e7af6171d0ea73b68fe89f5edc91a38",
-      "native_sha256": "3ff0820aa6054bf4299e04fb5e9f6efad0b7289738fe301913423cf00828e15e",
+      "native_sha256": "2a412b1872e3b3a6deebc0cc8c05879a6b7c5391e5386f2d48b36894141500f6",
       "native_declaration": "void func_80348D48_8284B8(GObj* obj)",
       "changes": [
         {
@@ -1696,9 +1701,14 @@
           "occurrences": 1
         },
         {
+          "find": "D_8034AF30_82A6A0 != -1 && ",
+          "replace": "",
+          "occurrences": 1
+        },
+        {
           "find": "D_8034AF30_82A6A0",
           "replace": "s->D_8034AF30_82A6A0",
-          "occurrences": 3
+          "occurrences": 2
         }
       ]
     },
@@ -3910,7 +3920,7 @@
     "completion": "Unlinked Source provider and complete service contract only; no ActorAI readiness or standalone Rainbow execution claim.",
     "support_handoff": "Parent must refresh closed native_support hashes after shared owner, neutral catalog and integration edits; generator and recipe admission must remain closed."
   },
-  "output_sha256": "4002748d9f83b603fb9bbf8f6dd9178f752e0d7f7abbf8ba0d585d2c4b65a4f0",
+  "output_sha256": "5f121e90280fecef06ab7726953a0dc5046b51ddfc7fc40d0280e115dcd642c2",
   "native_support": {
     "src/actor_course_context.hpp": {
       "sha256": "ac0d2a1cb760ebe216bf220f1529b988ec63fe280180d981d9c5353d65e6b931"
@@ -3922,10 +3932,10 @@
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
     },
     "src/rainbow_actor_source.h": {
-      "sha256": "bdb63e319ba1f1630b5ad92b42c6624deb63bbea3122b68bd437b761fcc886c7"
+      "sha256": "13b180b4562d62e2d45266ad354fcfe2374c5c6b67c21ec7ce2729df2775fa3e"
     },
     "src/rainbow_actor_source.c": {
-      "sha256": "e08e7301a29feed244901eaa4fedc9456e64d6dfd77db3096622dc2c1f1b02f1"
+      "sha256": "4ddbfcc3e07a5aa214a5b3723e4ee7bbda78cab6b78034dc65a6a91a4226c650"
     },
     "src/rainbow_actor.hpp": {
       "sha256": "a71ba9c29eb93a76783c47107749b51a51e58324341fe63e64e6191e159af58b"
@@ -4007,7 +4017,10 @@
     },
     "tools/prepare_engine.py": {
       "sha256": "bf0ecd0c670c55c2fc38ea5d147669f36267058eb52b6150b270d6bf31932ca0"
+    },
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
     }
   },
-  "generator_sha256": "e02f226299ae08463adc889f025df103c64218b7909e8fa3fd0dd4fb6b1c9d45"
+  "generator_sha256": "e2feb21367fc10fa82abebc1e2217d88924e4fa9af3ad91ffea3ae406c17d749"
 }

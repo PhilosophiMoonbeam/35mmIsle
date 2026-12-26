@@ -1384,21 +1384,24 @@ const IsleRainbowActorServices Lifecycle::Impl::actor_services{
             return ISLE_GAME_OK;
         });
     },
-    [](IsleRainbowActorSource* s,int32_t id,int32_t* out) {
+    [](IsleRainbowActorSource* s,int32_t id,int32_t* out,IsleSoundRequest* retained) {
         return LifecycleAccess::actor(s,[&](Impl& self) {
-            return isle_player_root_native_play_sound(self.source.player,id,out);
+            const auto result=isle_player_root_native_play_sound(self.source.player,id,out);
+            if (result==ISLE_GAME_OK && retained) *retained=game_audio::capture_request(self.audio,*out);
+            return result;
         });
     },
-    [](IsleRainbowActorSource* s,int32_t handle,int32_t* out) {
+    [](IsleRainbowActorSource* s,IsleSoundRequest request,int32_t* out) {
         if (!out) return ISLE_GAME_INVALID_ARGUMENT;
         return LifecycleAccess::actor(s,[&](Impl& self) {
-            *out=self.audio.playing_sound(static_cast<unsigned>(handle))!=-1;
+            *out=game_audio::owns_request(self.audio,request) && self.audio.playing_sound(request.slot)!=-1;
             return ISLE_GAME_OK;
         });
     },
-    [](IsleRainbowActorSource* s,int32_t handle) {
+    [](IsleRainbowActorSource* s,IsleSoundRequest request) {
         return LifecycleAccess::actor(s,[&](Impl& self) {
-            return isle_player_root_native_stop_sound(self.source.player,handle);
+            return game_audio::owns_request(self.audio,request) ?
+                isle_player_root_native_stop_sound(self.source.player,request.slot) : ISLE_GAME_OK;
         });
     },
     [](IsleRainbowActorSource* s) {

@@ -9,10 +9,10 @@
       "sha256": "ac0d2a1cb760ebe216bf220f1529b988ec63fe280180d981d9c5353d65e6b931"
     },
     "src/rainbow_actor_source.h": {
-      "sha256": "bdb63e319ba1f1630b5ad92b42c6624deb63bbea3122b68bd437b761fcc886c7"
+      "sha256": "13b180b4562d62e2d45266ad354fcfe2374c5c6b67c21ec7ce2729df2775fa3e"
     },
     "src/rainbow_actor_source.c": {
-      "sha256": "e08e7301a29feed244901eaa4fedc9456e64d6dfd77db3096622dc2c1f1b02f1"
+      "sha256": "4ddbfcc3e07a5aa214a5b3723e4ee7bbda78cab6b78034dc65a6a91a4226c650"
     },
     "src/rainbow_actor.hpp": {
       "sha256": "a71ba9c29eb93a76783c47107749b51a51e58324341fe63e64e6191e159af58b"

@@ -70,7 +70,23 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
  
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
-@@ -913,7 +917,8 @@ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
+@@ -905,7 +909,13 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
++typedef struct PulseDeviceIndex
++{
++    uint32_t index;
++    bool recording;
++} PulseDeviceIndex;
++
+ static bool FindAudioDeviceByIndex(SDL_AudioDevice *device, void *userdata)
+ {
+-    const uint32_t idx = (uint32_t) (uintptr_t) userdata;
++    const PulseDeviceIndex *key = (const PulseDeviceIndex *) userdata;
+     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
+-    return (handle->device_index == idx);
++    return (device->recording == key->recording) && (handle->device_index == key->index);
+ }
+ 
+@@ -913,7 +923,8 @@ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
  {
      const char *path = (const char *) userdata;
      const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
@@ -80,7 +96,15 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
  }
  
  // This is called when PulseAudio has a device connected/removed/changed.
-@@ -999,6 +1004,6 @@ static int SDLCALL HotplugThread(void *data)
+@@ -941,5 +952,5 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint32_t idx, void *data)
+         } else if (removed && (sink || source)) {
+-            // removes we can handle just with the device index.
+-            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, (void *)(uintptr_t)idx));
++            PulseDeviceIndex key = { idx, source };
++            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, &key));
+         }
+     }
+@@ -999,6 +1010,6 @@ static int SDLCALL HotplugThread(void *data)
          SDL_free(current_default_source);
  
 -        // set these to true if we didn't handle the change OR there was _another_ change while we were working unlocked.

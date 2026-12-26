@@ -71,7 +71,7 @@ void until(Predicate predicate, const char* message) {
     } while (SDL_GetTicks() < deadline);
     throw std::runtime_error(message);
 }
-bool named(SDL_AudioDeviceID device, const std::string& expected) {
+bool named(SDL_AudioDeviceID device, std::string_view expected) {
     const char* name = SDL_GetAudioDeviceName(device);
     return name && expected == name;
 }
@@ -438,15 +438,68 @@ void routing() {
     std::cout << "ROUTING_PASS" << std::endl;
 }
 
-void wait_for_playback_removal(SDL_AudioDeviceID physical) {
+void wait_for_removal(SDL_AudioDeviceID physical, bool recording) {
     until([&] {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
-                !event.adevice.recording && event.adevice.which == physical) return true;
+                event.adevice.recording == recording && event.adevice.which == physical) return true;
         }
         return false;
-    }, "actual last playback endpoint did not disconnect");
+    }, "SDL did not report removal of the expected physical endpoint");
+}
+
+SDL_AudioDeviceID physical_named(std::string_view name, bool recording) {
+    auto* ids = recording ? SDL_GetAudioRecordingDevices(nullptr) : SDL_GetAudioPlaybackDevices(nullptr);
+    SDL_AudioDeviceID found = 0;
+    if (ids) {
+        for (auto* id = ids; *id; ++id) {
+            if (named(*id, name)) { found = *id; break; }
+        }
+        SDL_free(ids);
+    }
+    return found;
+}
+
+void pulse_direction_removal() {
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
+            "directional removal requires the isolated PulseAudio backend");
+    const auto original = physical_named("IsleFirst", false);
+    const auto source = physical_named("IsleInput", true);
+    const auto surviving_source = physical_named("IsleOtherInput", true);
+    require(original && source && surviving_source, "initial private Pulse endpoint identities");
+    Output output;
+    opened(output);
+    const auto logical = output.info().logical_device;
+    require(named(logical, "IsleFirst"), "logical output belongs to the original default");
+    submit_and_consume(output);
+    std::cout << "REMOVE_SOURCE" << std::endl;
+    require(command() == "REMOVED", "expected independent recording endpoint removal");
+    wait_for_removal(source, true);
+    require(!physical_named("IsleInput", true) &&
+            physical_named("IsleFirst", false) == original && output.state() == Output::State::ready,
+            "recording endpoint removal must preserve playback with the same backend index");
+
+    std::cout << "SELECT_SURVIVOR" << std::endl;
+    require(command() == "MIGRATE", "expected independent playback default change");
+    until([&] { return named(logical, "IsleSurvivor"); }, "logical output never migrated");
+    const auto survivor = physical_named("IsleSurvivor", false);
+    require(survivor != 0, "actual surviving playback identity");
+    std::cout << "MIGRATED" << std::endl;
+    require(command() == "REMOVED", "expected removal of the old endpoint and its monitor");
+    wait_for_removal(original, false);
+    require(!physical_named("IsleFirst", false) && physical_named("IsleSurvivor", false) == survivor &&
+            physical_named("IsleOtherInput", true) == surviving_source &&
+            output.state() == Output::State::ready,
+            "old sink or monitor removal must preserve the surviving playback and recording endpoints");
+    constexpr std::array<std::int16_t, 2> pcm{1200, -2300};
+    until([&] {
+        const auto result = output.try_submit(pcm);
+        require(result != Output::Submit::error, "real survivor rejected output after old sink removal");
+        return result == Output::Submit::accepted;
+    }, "real survivor did not accept new PCM");
+    finish(output, 257);
+    std::cout << "PULSE_DIRECTION_REMOVAL_PASS" << std::endl;
 }
 
 void pulse_default_loss() {
@@ -471,7 +524,7 @@ void pulse_default_loss() {
     submit_and_consume(output);
     std::cout << "REMOVE_DEFAULT" << std::endl;
     require(command() == "REMOVED", "expected removal of the last endpoint");
-    wait_for_playback_removal(original);
+    wait_for_removal(original, false);
     require(no_playback(), "SDL must see zero playback endpoints after the removal");
     const std::array<std::int16_t, 2> pcm{1200, -2300};
     require(output.try_submit(pcm) == Output::Submit::error &&
@@ -515,7 +568,7 @@ void last_default_loss() {
     require(output.pause() && output.try_submit(pcm) == Output::Submit::accepted && output.resume(),
             "default playback accepts stereo while the endpoint is present");
     require(fcntl(sink.fd, F_ADD_SEALS, F_SEAL_WRITE) == 0, "fail writes at the only backend destination");
-    wait_for_playback_removal(physical);
+    wait_for_removal(physical, false);
     auto* devices = SDL_GetAudioPlaybackDevices(nullptr);
     const bool empty = devices && devices[0] == 0;
     SDL_free(devices);
@@ -548,9 +601,11 @@ int main(int argc, char** argv) {
         const bool route = option == "--routing";
         const bool migrate = option == "--startup-migration";
         const bool pulse_loss = option == "--pulse-default-loss";
-        require(argc == 1 || route || migrate || pulse_loss,
-                "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|--default-loss (Linux)]");
-        if (!route && !migrate && !pulse_loss) {
+        const bool pulse_directions = option == "--pulse-direction-removal";
+        require(argc == 1 || route || migrate || pulse_loss || pulse_directions,
+                "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
+                "--pulse-direction-removal|--default-loss (Linux)]");
+        if (!route && !migrate && !pulse_loss && !pulse_directions) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
         }
@@ -559,6 +614,7 @@ int main(int argc, char** argv) {
         if (route) routing();
         else if (migrate) priming_migration();
         else if (pulse_loss) pulse_default_loss();
+        else if (pulse_directions) pulse_direction_removal();
         else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";
         return 0;

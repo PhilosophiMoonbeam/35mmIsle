@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the actual SDL PulseAudio backend against a private software endpoint."""
+"""Exercise actual SDL PulseAudio hotplug against private software endpoints."""
 import argparse
 import os
 from pathlib import Path
@@ -28,7 +28,7 @@ def stop(process):
             process.wait(timeout=4)
 
 
-def run(executable, root):
+def run(executable, root, directions=False):
     socket = root / 'native'
     client = root / 'client.conf'
     client.write_text('autospawn = no\nenable-shm = no\n', encoding='utf-8')
@@ -41,11 +41,19 @@ def run(executable, root):
         return subprocess.run(['pactl', f'--server={server}', *args], env=env, check=check,
                               timeout=3, text=True, capture_output=True)
 
-    def load(description):
-        module = ctl('load-module', 'module-null-sink', 'sink_name=isle_test',
+    def load_sink(name, description):
+        module = ctl('load-module', 'module-null-sink', f'sink_name={name}',
                      f'sink_properties=device.description={description}').stdout.strip()
-        ctl('set-default-sink', 'isle_test')
+        ctl('set-default-sink', name)
         return module
+
+    def load_source(name, description):
+        return ctl('load-module', 'module-null-source', f'source_name={name}',
+                   f'description={description}').stdout.strip()
+
+    def endpoints(kind):
+        return {name: index for index, name, *_ in
+                (line.split() for line in ctl('list', 'short', kind).stdout.splitlines())}
 
     daemon_log = root / 'daemon.log'
     test_log = root / 'test.log'
@@ -59,7 +67,15 @@ def run(executable, root):
         try:
             wait_for(lambda: socket.exists() and ctl('info', check=False).returncode == 0,
                      'private PulseAudio server did not start')
-            test = subprocess.Popen([executable, '--pulse-default-loss'], env=env, stdin=subprocess.PIPE,
+            if directions:
+                source = load_source('isle_input', 'IsleInput')
+                original = load_sink('isle_test', 'IsleFirst')
+                load_source('isle_other_input', 'IsleOtherInput')
+                ctl('set-default-source', 'isle_other_input')
+                if endpoints('sources')['isle_input'] != endpoints('sinks')['isle_test']:
+                    raise RuntimeError('fixture needs a shared input/output backend index')
+            mode = '--pulse-direction-removal' if directions else '--pulse-default-loss'
+            test = subprocess.Popen([executable, mode], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True)
             with test.stdin as commands, test.stdout as receipts:
                 def expect(marker):
@@ -73,23 +89,42 @@ def run(executable, root):
                 def send(command):
                     print(command, file=commands, flush=True)
 
-                expect('EMPTY')
-                module = load('IsleFirst')
-                send('IsleFirst')
-                expect('REMOVE_DEFAULT')
-                wait_for(lambda: ctl('list', 'short', 'sink-inputs').stdout.strip(),
-                         'SDL never opened an actual PulseAudio stream')
-                ctl('unload-module', module)
-                if ctl('list', 'short', 'sinks').stdout.strip():
-                    raise RuntimeError('expected private PulseAudio server to have no playback sinks')
-                send('REMOVED')
-                expect('RESTORE_DEFAULT')
-                load('IsleRestored')
-                send('IsleRestored')
-                expect('PULSE_DEFAULT_LOSS_PASS')
+                if directions:
+                    expect('REMOVE_SOURCE')
+                    ctl('unload-module', source)
+                    send('REMOVED')
+                    expect('SELECT_SURVIVOR')
+                    load_sink('isle_survivor', 'IsleSurvivor')
+                    survivor = endpoints('sinks')['isle_survivor']
+                    if endpoints('sources')['isle_test.monitor'] != survivor:
+                        raise RuntimeError('old sink monitor must share the surviving playback index')
+                    send('MIGRATE')
+                    expect('MIGRATED')
+                    wait_for(lambda: survivor in endpoints('sink-inputs'),
+                             'SDL never routed real output to the surviving PulseAudio sink')
+                    ctl('unload-module', original)
+                    if endpoints('sinks') != {'isle_survivor': survivor}:
+                        raise RuntimeError('PulseAudio must keep the intended surviving sink')
+                    send('REMOVED')
+                    terminal = 'PULSE_DIRECTION_REMOVAL_PASS'
+                else:
+                    expect('EMPTY')
+                    module = load_sink('isle_test', 'IsleFirst')
+                    send('IsleFirst')
+                    expect('REMOVE_DEFAULT')
+                    wait_for(lambda: endpoints('sink-inputs'), 'SDL never opened an actual PulseAudio stream')
+                    ctl('unload-module', module)
+                    if endpoints('sinks'):
+                        raise RuntimeError('expected private PulseAudio server to have no playback sinks')
+                    send('REMOVED')
+                    expect('RESTORE_DEFAULT')
+                    load_sink('isle_test', 'IsleRestored')
+                    send('IsleRestored')
+                    terminal = 'PULSE_DEFAULT_LOSS_PASS'
+                expect(terminal)
                 if test.wait(timeout=6) != 0:
                     raise RuntimeError('SDL transport did not exit successfully')
-                print('PULSE_DEFAULT_LOSS_PASS')
+                print(terminal)
         except Exception:
             for path in (daemon_log, test_log):
                 with path.open('rb') as log:
@@ -106,8 +141,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio_transport_test', type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
-        run(args.audio_transport_test.resolve(strict=True), Path(scratch))
+    executable = args.audio_transport_test.resolve(strict=True)
+    for directions in (False, True):
+        with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
+            run(executable, Path(scratch), directions)
 
 
 if __name__ == '__main__':

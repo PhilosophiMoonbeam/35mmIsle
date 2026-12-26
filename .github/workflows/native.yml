@@ -571,7 +571,7 @@ jobs:
         run: build/linux-host/35mmisle --help
       - name: Run all Release-active synthetic tests
         run: ctest --test-dir build/linux-host --output-on-failure --no-tests=error
-      - name: Exercise real PulseAudio default loss and reappearance
+      - name: Exercise real PulseAudio removals and default recovery
         run: >-
           python3 -B tools/verification_workspace.py --
           python3 -B "$GITHUB_WORKSPACE/tools/test_pulse_default_loss.py"

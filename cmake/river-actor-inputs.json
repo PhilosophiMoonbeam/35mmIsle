@@ -970,7 +970,7 @@
       "sha256": "8b9bd02807160c6a5229b03336a31c67df84babbd6427ec950c3d7d9cdff9295"
     },
     "cmake/player-root-inputs.json": {
-      "sha256": "7fa33201c075572194e8369aa3bae821c0e48c1bc990a88fac8ef9771927adf9"
+      "sha256": "397b3473ffd6ef4d68392ae6ed1b8a9d293c2183f1bbf9fd2dc06f219e9dac9f"
     }
   },
   "typed_services": {

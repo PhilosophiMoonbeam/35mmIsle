@@ -324,6 +324,7 @@ a::Error Session::stop_sound(unsigned slot) noexcept {
         if (e != a::Error::none) return e;
     }
     s.playing = s.starting = -1;
+    s.request_serial = 0;
     return a::Error::none;
 }
 a::Error Session::stop_sounds() noexcept {
@@ -397,7 +398,7 @@ a::Error Session::global_sound_reverb(std::uint8_t value, bool current_only) noe
 }
 int Session::playing_sound(unsigned slot) const noexcept { return slot < sounds_.size() ? sounds_[slot].playing : -1; }
 std::uint64_t Session::sound_request_serial(unsigned slot) const noexcept {
-    return slot < sounds_.size() && sounds_[slot].playing >= 0 ? sounds_[slot].request_serial : 0;
+    return slot < sounds_.size() ? sounds_[slot].request_serial : 0;
 }
 
 a::Error Session::update() noexcept {
@@ -414,7 +415,11 @@ a::Error Session::update() noexcept {
         a::sfx::Status status;
         const auto e = player.status(s.handle, status);
         if (e != a::Error::none) return fail(e);
-        if (!status.active) { s.handle = {}; if (s.starting < 0) s.playing = -1; }
+        if (!status.active) {
+            s.handle = {};
+            s.playing = -1;
+            if (s.starting < 0) s.request_serial = 0;
+        }
         // A just-retired slot is deliberately absent from start_mask: GAME
         // starts its pending replacement on the next service iteration.
     }

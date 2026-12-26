@@ -18,8 +18,9 @@ int failures = 0;
 void check(bool value, std::string_view text) {
     if (!value) { ++failures; std::cerr << "FAIL: " << text << '\n'; }
 }
-g::Resources resources(std::uint32_t release_us = 6000) {
+g::Resources resources(std::uint32_t release_us = 6000, std::uint32_t decay_us = 0xffffffff) {
     f::Fixture fixture;
+    f::put32(*fixture.bank, 84, decay_us);
     f::put32(*fixture.bank, 88, release_us);
     auto bank = fixture.decode();
     auto bytes = std::make_shared<a::Bytes>(92);
@@ -123,9 +124,9 @@ struct Consumer {
     static g::Output::State poll(void* p) noexcept { return static_cast<Consumer*>(p)->state; }
     g::Output output() noexcept { return {this, inspect, submit, finish, poll}; }
 };
-g::CreateResult make(Consumer& consumer, std::uint32_t release_us = 6000) {
+g::CreateResult make(Consumer& consumer, std::uint32_t release_us = 6000, std::uint32_t decay_us = 0xffffffff) {
     const std::array sections{a::effects::Section{0, 160, 1000, -1000, 2000}};
-    return g::Session::create(resources(release_us), {a::effects::Routing::network, 512, sections}, consumer.output(), consumer.executor());
+    return g::Session::create(resources(release_us, decay_us), {a::effects::Routing::network, 512, sections}, consumer.output(), consumer.executor());
 }
 g::CreateResult make_flute(Consumer& consumer, bool short_song = false) {
     const std::array sections{a::effects::Section{0, 160, 1000, -1000, 2000}};
@@ -148,7 +149,7 @@ void cpu_complete(g::Session& s, const a::TaskView& task, bool sentinels = false
     }
     check(s.complete(task.token, true) == a::Error::none, "CPU protocol acknowledges matching task only");
 }
-bool cpu_tick(g::Session& session, std::uint64_t ordinal, std::uint64_t ns) {
+bool cpu_tick(g::Session& session, std::uint64_t ordinal, std::uint64_t ns, std::uint32_t expected_command = 0) {
     const auto before = session.source_frame_epoch();
     auto error = session.retrace(ordinal, ns);
     check(error == a::Error::none, "CPU consumer independent scheduler notification succeeds");
@@ -166,6 +167,13 @@ bool cpu_tick(g::Session& session, std::uint64_t ordinal, std::uint64_t ns) {
     }
     check((task.token.serial != 0) == (session.source_frame_epoch() != before),
           "CPU service iteration changes source epoch exactly for an actual admitted build");
+    if (expected_command) {
+        const auto words = session.service().rdram_words().subspan(task.command_address / 4, task.command_bytes / 4);
+        bool found = false;
+        for (std::size_t word = 0; word + 1 < words.size(); word += 2)
+            found |= words[word] == expected_command;
+        check(found, "producer emits the requested voice command in the expected task");
+    }
     if (task.token.serial != 0) {
         cpu_complete(session, task);
         if (session.state() == g::Session::State::failed) return false;
@@ -289,9 +297,9 @@ void local_bootstrap_and_first_update(bool tick_before_build) {
 }
 void reordered_sfx_descriptor_reuse() {
     Consumer sink; sink.limit = 1024;
-    // Authored zero release is admitted and retires at the actual stop callback,
-    // avoiding a wall-clock tolerance or assumptions about fractional timing.
-    auto made = make(sink, 0); if (!made) { check(false, "zero-release ownership fixture initializes"); return; }
+    // Zero release retires at the actual stop callback. Finite decay also
+    // lets untouched voices expire naturally after the descriptor reuse.
+    auto made = make(sink, 0, 200000); if (!made) { check(false, "zero-release ownership fixture initializes"); return; }
     auto& session = *made.session;
     for (unsigned i = 0; i < g::sound_slots; ++i) {
         int slot = -1;
@@ -302,27 +310,56 @@ void reordered_sfx_descriptor_reuse() {
     check(session.build(initial) == a::Error::none, "SFX generation regression publishes bootstrap");
     cpu_complete(session, initial);
     std::uint64_t tick = 0;
-    auto step = [&]() { ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60); };
+    auto step = [&](std::uint32_t expected_command = 0) {
+        ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60, expected_command);
+    };
     if (!step() || !step()) return;
+    const auto old_request = session.sound_request_serial(9);
+    const auto expiring_request = session.sound_request_serial(1);
+    check(old_request != 0 && expiring_request != 0 && session.playing_sound(1) == 0,
+          "bound fixture has live old and naturally expiring requests");
     check(session.sound_priority(9, 1) == a::Error::none, "later facade slot becomes the genuine lowest-priority steal candidate");
     int replacement = -1;
-    check(session.play_sound(0, {}, replacement) == a::Error::none && replacement == 9 &&
+    check(session.play_sound(0, {.pitch = 0.5f}, replacement) == a::Error::none && replacement == 9 &&
           session.stop_sound(0) == a::Error::none, "steal slot9 while retiring slot0 in the same source command window");
-    if (!step() || !step()) return;
+    const auto new_request = session.sound_request_serial(9);
+    check(new_request != 0 && new_request != old_request && session.playing_sound(9) == 0,
+          "steal publishes a new request and keeps its marker until the actual retirement");
+    if (!step()) return;
+    check(session.playing_sound(9) == -1 && session.sound_request_serial(9) == new_request,
+          "descriptor retirement clears the GAME marker but not the queued replacement identity");
+    // Same-ID replacement is indistinguishable to a stale GAME slot guard
+    // unless descriptor retirement clears the marker before delayed binding.
+    if (session.playing_sound(9) == 0)
+        check(session.stop_sound(9) == a::Error::none, "stale GAME guard stop succeeds when the marker matches");
+    if (!step()) return;
+    check(session.playing_sound(9) == -1 && session.sound_request_serial(9) == new_request,
+          "delayed binding preserves the replacement identity without republishing the GAME marker");
     // Slot9's delayed replacement reuses native descriptor0. Slot0's new start
     // consequently takes native descriptor9: facade/native order now differs.
     int earlier = -1;
     check(session.play_sound(0, {}, earlier) == a::Error::none && earlier == 0, "earlier facade slot reenters after out-of-order descriptor retirement");
-    if (!step() || !step()) return;
+    // Only the replacement starts at half speed: RESAMPLE INIT, Q15 ratio 1/2.
+    if (!step(0x05014000u)) return;
+    check(session.playing_sound(9) == -1 && session.sound_request_serial(9) == new_request,
+          "the stale guard left the replacement playing with its own identity");
+    if (!step()) return;
     check(session.stop_sound(0) == a::Error::none, "earlier facade playback retires before the later playback");
     if (!step()) return;
     check(session.play_sound(0, {}, earlier) == a::Error::none && earlier == 0 &&
           session.stop_sound(9) == a::Error::none, "earlier pending start and later native-descriptor retirement share one update");
+    check(session.sound_request_serial(9) == 0, "explicit stop clears even the markerless replacement identity");
     if (!step()) return;
     check(session.state() == g::Session::State::ready && session.playing_sound(0) == 0 &&
           session.playing_sound(9) == -1,
           "all old generations retire before an earlier allocation can reuse the later facade slot's descriptor");
     if (!step()) return;
+    check(session.playing_sound(1) == 0 && session.sound_request_serial(1) == expiring_request,
+          "another live request survives the descriptor reorder before its authored expiry");
+    for (unsigned i = 0; i < 24 && session.playing_sound(1) >= 0; ++i)
+        if (!step()) return;
+    check(session.playing_sound(1) == -1 && session.sound_request_serial(1) == 0,
+          "natural descriptor expiry clears both the GAME marker and logical request identity");
     check(session.stop() == a::Error::none, "reordered SFX graph requests genuine drain");
     for (unsigned i = 0; i < 12 && session.state() != g::Session::State::draining; ++i)
         if (!step()) return;
@@ -436,9 +473,14 @@ void unbound_priority_preserves_steal_order() {
               "priority fixture queues equal-priority sounds");
     check(session.sound_priority(g::sound_slots - 1, 1) == a::Error::none,
           "unbound priority request is ordinary");
+    const auto old_request = session.sound_request_serial(0);
     check(session.play_sound(0, {}, slot) == a::Error::none && slot == 0,
           "unbound priority cannot redirect stealing from the oldest equal-priority sound");
-    check(session.stop_sounds() == a::Error::none, "unbound-priority sounds cancel cleanly");
+    const auto new_request = session.sound_request_serial(0);
+    check(old_request != 0 && new_request != 0 && new_request != old_request && session.playing_sound(0) == 0,
+          "pre-bind replacement changes identity without retiring a descriptor or clearing the GAME marker");
+    check(session.stop_sounds() == a::Error::none && session.playing_sound(0) == -1 &&
+          session.sound_request_serial(0) == 0, "explicit stop clears a pre-bind replacement");
 }
 
 void readiness_and_failure() {

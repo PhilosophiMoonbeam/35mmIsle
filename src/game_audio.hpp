@@ -124,9 +124,10 @@ public:
     a::Error sound_priority(unsigned slot, std::uint8_t) noexcept;
     a::Error global_sound_volume(std::uint8_t, bool current_only = false) noexcept;
     a::Error global_sound_reverb(std::uint8_t, bool current_only = false) noexcept;
+    // GAME clears this marker when a descriptor retires, even if a replacement is queued.
     int playing_sound(unsigned slot) const noexcept;
-    // Logical request identity from admission, before a native descriptor
-    // binds. Zero means no current request; the reusable GAME slot is not an identity.
+    // Logical request identity from admission through delayed binding, independent
+    // of the GAME marker. Zero means no current request.
     std::uint64_t sound_request_serial(unsigned slot) const noexcept;
     void high_quality(bool value) noexcept { high_quality_ = value; }
 

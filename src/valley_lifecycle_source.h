@@ -64,6 +64,7 @@ typedef struct IsleValleyLifecycleServices {
     IsleGameResult (*intro_finish)(IsleValleyLifecycleSource*);
     IsleGameResult (*intro_prepare)(IsleValleyLifecycleSource*);
     IsleGameResult (*intro_stop)(IsleValleyLifecycleSource*);
+    IsleGameResult (*retire_intro_cart)(IsleValleyLifecycleSource*, IsleGameObject*);
     IsleGameResult (*animation_callback)(IsleValleyLifecycleSource*, IsleGameObject*, IsleValleyLifecycleAnimationCallback);
     IsleGameResult (*effect_camera_publish)(IsleValleyLifecycleSource*, IsleGameObject*);
     IsleGameResult (*effects_publish)(IsleValleyLifecycleSource*, void*);
@@ -175,6 +176,7 @@ void isle_valley_lifecycle_intro_object(IsleValleyLifecycleSource* s, IsleGameOb
 void isle_valley_lifecycle_intro_finish(IsleValleyLifecycleSource* s);
 void isle_valley_lifecycle_intro_prepare(IsleValleyLifecycleSource* s);
 void isle_valley_lifecycle_intro_stop(IsleValleyLifecycleSource* s);
+void isle_valley_lifecycle_delete_intro_cart(IsleValleyLifecycleSource* s);
 void isle_valley_lifecycle_animation_callback(IsleValleyLifecycleSource* s, IsleGameObject* object, IsleValleyLifecycleAnimationCallback callback);
 void isle_valley_lifecycle_effect_camera_publish(IsleValleyLifecycleSource* s, IsleGameObject* object);
 void isle_valley_lifecycle_effects_publish(IsleValleyLifecycleSource* s, void* effects);

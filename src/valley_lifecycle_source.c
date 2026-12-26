@@ -1,12 +1,13 @@
 
 #include "valley_lifecycle_source.h"
 #include "engine_internal.h"
+#include "menu_scene_bridge.h"
 #include <stdlib.h>
 #include <string.h>
 typedef struct ValleyLifecycleFrame { jmp_buf failure; void* previous; } ValleyLifecycleFrame;
 static uint32_t read32(const uint8_t* p) { return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
 static uint16_t read16(const uint8_t* p) { return (uint16_t)((uint16_t)p[0]<<8 | p[1]); }
-static int services_complete(const IsleValleyLifecycleServices* p) { return p && p->intervals && p->near_clipping && p->photo_count && p->height_map && p->world_create && p->sky_follow && p->pokemon_registry && p->pokemon_add && p->pokemon_change && p->pokemon_remove && p->items_displace && p->transition_end && p->detector_disable && p->environment_cleanup && p->world_destroy && p->world_cleanup && p->camera_remove && p->scene_exit && p->depth_allocate && p->screen_apply && p->effect_banks_reset && p->game_state_reset && p->pokemons_init && p->background_color && p->cameras_create && p->ui_init && p->end_callback && p->pause_callback && p->environment_init && p->asset_load && p->effect_bank && p->effect_camera && p->effects_allocate && p->effects_dither && p->detector_create && p->detector_enable && p->intro_initialize && p->intro_object && p->intro_finish && p->intro_prepare && p->intro_stop && p->animation_callback && p->effect_camera_publish && p->effects_publish; }
+static int services_complete(const IsleValleyLifecycleServices* p) { return p && p->intervals && p->near_clipping && p->photo_count && p->height_map && p->world_create && p->sky_follow && p->pokemon_registry && p->pokemon_add && p->pokemon_change && p->pokemon_remove && p->items_displace && p->transition_end && p->detector_disable && p->environment_cleanup && p->world_destroy && p->world_cleanup && p->camera_remove && p->scene_exit && p->depth_allocate && p->screen_apply && p->effect_banks_reset && p->game_state_reset && p->pokemons_init && p->background_color && p->cameras_create && p->ui_init && p->end_callback && p->pause_callback && p->environment_init && p->asset_load && p->effect_bank && p->effect_camera && p->effects_allocate && p->effects_dither && p->detector_create && p->detector_enable && p->intro_initialize && p->intro_object && p->intro_finish && p->intro_prepare && p->intro_stop && p->retire_intro_cart && p->animation_callback && p->effect_camera_publish && p->effects_publish; }
 IsleGameResult isle_valley_lifecycle_prepare(IsleValleyLifecycleSource* s, void* owner, IsleContinuationDomain* domain, IsleValleyActorSource* actors, const IsleValleyLifecycleServices* services, const uint8_t* rom, size_t bytes, int32_t scene) {
     if (!s || !owner || !domain || !actors || !services_complete(services) || !rom || bytes!=0x1000000u) return ISLE_GAME_INVALID_ARGUMENT;
     if (s->owner || s->domain || s->actors || s->services || s->running || s->completed || s->nonwaiting_call_frame || s->status!=ISLE_GAME_OK || actors->base.phase!=ISLE_COURSE_ACTOR_PREPARED || actors->base.owner!=owner || actors->base.nativeGame || actors->services || actors->base.status!=ISLE_GAME_OK || isle_continuation_domain_check_access(domain)!=ISLE_CONT_OK) return ISLE_GAME_INVALID_STATE;
@@ -405,6 +406,16 @@ void isle_valley_lifecycle_intro_prepare(IsleValleyLifecycleSource* s) {
 
 void isle_valley_lifecycle_intro_stop(IsleValleyLifecycleSource* s) {
     isle_valley_lifecycle_checked(s, s->services->intro_stop(s));
+}
+
+void isle_valley_lifecycle_delete_intro_cart(IsleValleyLifecycleSource* s) {
+    IsleGame* game = s->actors->base.nativeGame;
+    IsleGameObject* object = isle_menu_current_object(game);
+    isle_valley_lifecycle_checked(s, s->services->retire_intro_cart(s, object));
+    /* The native owner has returned; preserve whole-object deletion's immediate
+     * cancellation of the delayed sound and the current source process. */
+    isle_valley_lifecycle_checked(s, isle_game_end_source_processes(game, object, func_802C673C_79FCCC));
+    isle_valley_lifecycle_checked(s, isle_game_end_process(game, NULL));
 }
 
 void isle_valley_lifecycle_animation_callback(IsleValleyLifecycleSource* s, IsleGameObject* object, IsleValleyLifecycleAnimationCallback callback) {

@@ -273,6 +273,9 @@ IsleValleyLifecycleServices make_lifecycle_services() noexcept {
         .intro_stop=+[](IsleValleyLifecycleSource* p0) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_80357170_4F7580) : ISLE_GAME_INVALID_STATE; });
         },
+        .retire_intro_cart=+[](IsleValleyLifecycleSource* p0,IsleGameObject* p1) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) { if (!a.active()) return ISLE_GAME_INVALID_STATE; return p1 && p1==a.actors.D_802D2A84_7AC014 ? a.native.cart_retire(p1) : ISLE_GAME_INVALID_ARGUMENT; });
+        },
         .animation_callback=+[](IsleValleyLifecycleSource* p0,IsleGameObject* p1,IsleValleyLifecycleAnimationCallback p2) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { if (!a.active() || p2!=func_802C6630_79FBC0 || !a.native.host->cart()->instance(p1)) return ISLE_GAME_INVALID_ARGUMENT; return a.native.host->cart()->set_callback(p1,isle_course_scene_valley_cart_event,&a.source) ? ISLE_GAME_OK : ISLE_GAME_INVALID_STATE; });
         },

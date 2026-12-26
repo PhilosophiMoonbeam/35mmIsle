@@ -75,10 +75,13 @@ def run(executable, root, case):
                 ctl('set-default-source', 'isle_other_input')
                 if endpoints('sources')['isle_input'] != endpoints('sinks')['isle_test']:
                     raise RuntimeError('fixture needs a shared input/output backend index')
-            elif case == 'replace-default':
+            elif case in ('replace-default', 'daemon-loss'):
                 original = load_sink('isle_test', 'IsleFirst')
                 load_sink('isle_fallback', 'IsleFallback')
                 ctl('set-default-sink', 'isle_test')
+                if case == 'daemon-loss':
+                    load_source('isle_input', 'IsleInput')
+                    ctl('set-default-source', 'isle_input')
             test = subprocess.Popen([executable, f'--pulse-{case}'], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True)
             with test.stdin as commands, test.stdout as receipts:
@@ -140,6 +143,19 @@ def run(executable, root, case):
                              'SDL never routed actual output to the new same-name sink')
                     send('DRAIN')
                     terminal = 'PULSE_REPLACE_DEFAULT_PASS'
+                elif case == 'daemon-loss':
+                    expect('STOP_DAEMON')
+                    sinks = endpoints('sinks')
+                    if set(sinks) != {'isle_test', 'isle_fallback'}:
+                        raise RuntimeError('daemon loss needs both the actual default and an unopened alternative')
+                    wait_for(lambda: [line.split()[1] for line in ctl('list', 'short', 'sink-inputs').stdout.splitlines()]
+                             == [sinks['isle_test']],
+                             'SDL never routed exactly one stream to the original PulseAudio default')
+                    pulse.terminate()
+                    if pulse.wait(timeout=4) != 0:
+                        raise RuntimeError('the private PulseAudio daemon did not exit normally')
+                    send('DAEMON_EXITED')
+                    terminal = 'PULSE_DAEMON_LOSS_PASS'
                 else:
                     expect('EMPTY')
                     module = load_sink('isle_test', 'IsleFirst')
@@ -175,7 +191,7 @@ def main():
     parser.add_argument('audio_transport_test', type=Path)
     args = parser.parse_args()
     executable = args.audio_transport_test.resolve(strict=True)
-    for case in ('default-loss', 'direction-removal', 'replace-default'):
+    for case in ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss'):
         with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
             run(executable, Path(scratch), case)
 

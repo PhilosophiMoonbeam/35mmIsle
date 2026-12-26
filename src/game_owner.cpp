@@ -844,15 +844,16 @@ bool Owner::epoch_retired() const noexcept {
 EpochResult Owner::result() const noexcept {
     std::lock_guard lock(impl_->mutex);return impl_->outcome;
 }
-void Owner::observe_host_shutdown(std::uint64_t epoch,bool cancelled,const game_host::Shutdown& closed) noexcept {
+void Owner::observe_host_shutdown(std::optional<std::uint64_t> admitted_epoch,const game_host::Shutdown& closed,
+                                  bool cancelled) noexcept {
     auto& self=*impl_;self.require_main();
-    if (self.recorder) self.recorder->main_host_shutdown(epoch,cancelled,closed);
+    if (self.recorder&&admitted_epoch) self.recorder->main_host_shutdown(*admitted_epoch,cancelled,closed);
     if (self.diagnostics.run_id) {
         std::lock_guard lock(self.mutex);
-        self.diagnostic_host_closed=true;self.diagnostic_dirty=true;
+        self.diagnostic_host_closed=closed.owners_released;self.diagnostic_dirty=true;
         self.pending_renderer.reset();
-        if (!cancelled||closed.failed||!closed.owners_released||
-            closed.audio!=audio::SdlAudioOutput::CloseDisposition::stream_drained)
+        if (closed.failed||!closed.owners_released||
+            (admitted_epoch&&(!cancelled||closed.audio!=audio::SdlAudioOutput::CloseDisposition::stream_drained)))
             self.diagnostic_fail_locked("Host shutdown/cancellation/audio closure failed");
     }
 }

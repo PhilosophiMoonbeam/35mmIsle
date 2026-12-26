@@ -7,6 +7,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 namespace isle::game_owner {
 struct EpochResult {
@@ -46,10 +47,10 @@ public:
     void request_stop() noexcept;
     bool epoch_retired() const noexcept;
     EpochResult result() const noexcept;
-    // Supply the actual main-owned cancellation and Host shutdown receipt for
-    // each admitted epoch, after GAME retirement. Never fabricates closure.
-    void observe_host_shutdown(std::uint64_t application_epoch, bool cancel_present_succeeded,
-                               const game_host::Shutdown&) noexcept;
+    // Observe actual Host shutdown. Only an admitted GAME epoch contributes to
+    // the terminal recorder and requires presentation cancellation and audio drain.
+    void observe_host_shutdown(std::optional<std::uint64_t> admitted_epoch, const game_host::Shutdown&,
+                               bool cancel_present_succeeded = false) noexcept;
     // Keeps main requests serviceable until actual GAME retirement, then wakes
     // and joins the persistent owner. Must run before destroying the last Host.
     void finish() noexcept;

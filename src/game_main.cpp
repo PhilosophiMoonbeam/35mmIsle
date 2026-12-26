@@ -202,7 +202,7 @@ int run(int argc,Argument** argv) {
     const auto close_host=[&] {
         const bool cancelled=platform->cancel_present();
         const auto closed=platform->shutdown();
-        if (epoch_admitted) owner.observe_host_shutdown(application_epoch,cancelled,closed);
+        owner.observe_host_shutdown(epoch_admitted?std::optional{application_epoch}:std::nullopt,closed,cancelled);
         epoch_admitted=false;host_closed=true;
         return closed;
     };
@@ -255,6 +255,11 @@ int run(int argc,Argument** argv) {
             auto made=isle::game_host::Host::create(host_config);
             if (!made) {
                 owner.diagnostic_failure(made.message.data());
+                if (auto& retired=made.retired_acquisition) {
+                    if (!retired->data_directory.empty())
+                        host_config.data_directory=std::move(retired->data_directory);
+                    owner.observe_host_shutdown(std::nullopt,retired->shutdown);
+                }
                 std::cerr<<made.message.data()<<'\n';return finish(1);
             }
             platform=std::move(made.host);host_closed=false;

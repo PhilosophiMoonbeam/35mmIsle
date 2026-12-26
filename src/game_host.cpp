@@ -499,6 +499,11 @@ CreateResult Host::create(Config config) noexcept {
         result.error = impl ? impl->first_error() : Error::platform;
         text(result.message, impl ? impl->first_message() : "Platform acquisition failed");
     }
+    if (impl) {
+        const auto closed = impl->shutdown();
+        result.retired_acquisition = CreateResult::RetiredAcquisition{
+            std::move(impl->options.data_directory), closed};
+    }
     return result;
 }
 bool Host::running() const noexcept { return !impl_->stopped && error() == Error::none && impl_->window && impl_->window->IsRunning(); }

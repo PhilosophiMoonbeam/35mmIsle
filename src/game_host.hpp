@@ -88,9 +88,15 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 struct CreateResult {
+    struct RetiredAcquisition {
+        std::filesystem::path data_directory;
+        Shutdown shutdown;
+    };
     Error error = Error::none;
     std::unique_ptr<Host> host;
     std::array<char, 512> message{};
+    // Failure can resolve the data directory and retire a partial Host.
+    std::optional<RetiredAcquisition> retired_acquisition;
     explicit operator bool() const noexcept { return error == Error::none && bool(host); }
 };
 } // namespace isle::game_host

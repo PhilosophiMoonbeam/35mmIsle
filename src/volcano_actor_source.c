@@ -62,10 +62,10 @@ IsleGameResult isle_volcano_actor_prepare(IsleVolcanoActorSource* s,void* owner)
     s->volcano_gate_SoundHandle=-1;
     s->volcano_gate_IsPlayerNearGate=false;
     s->volcano_IntroEnded=false;
-    s->volcano_intro_SoundHandle1=0;
-    s->volcano_intro_SoundHandle2=0;
-    s->volcano_intro_SoundHandle3=0;
-    s->volcano_intro_SoundHandle4=0;
+    s->volcano_intro_SoundHandle1=(IsleSoundRequest){0};
+    s->volcano_intro_SoundHandle2=(IsleSoundRequest){0};
+    s->volcano_intro_SoundHandle3=(IsleSoundRequest){0};
+    s->volcano_intro_SoundHandle4=(IsleSoundRequest){0};
     s->volcano_MagikarpHasSpawned=false;
     s->volcano_EndLevelReason=0;
     s->volcano_GrowlitheAndArcanineCounter=4;

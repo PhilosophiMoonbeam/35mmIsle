@@ -1,6 +1,7 @@
 #include "volcano_scene.hpp"
 #include "menu_scene_bridge.h"
 #include "environment_sound.hpp"
+#include "sound_request.hpp"
 #include <limits>
 extern "C" {
 extern const IsleVolcanoEnvironment volcano_EnvSounds[49];
@@ -321,14 +322,29 @@ IsleVolcanoLifecycleServices make_lifecycle_services() noexcept {
         .reference_assign=+[](IsleVolcanoLifecycleSource* p0,IsleGameObject** p1,IsleGameObject* p2) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? a.native.reference(p1,p2) : ISLE_GAME_INVALID_STATE; });
         },
-        .sound_identity=+[](IsleVolcanoLifecycleSource* p0,uint32_t p1,int32_t* p2) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { if (!p2) return ISLE_GAME_INVALID_ARGUMENT; *p2=a.native.audio->playing_sound(std::uint32_t(p1)); return ISLE_GAME_OK; });
+        .sound_identity=+[](IsleVolcanoLifecycleSource* p0,IsleSoundRequest request,int32_t* output) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+                const auto& audio=*a.native.audio;
+                *output=game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
+                return ISLE_GAME_OK;
+            });
         },
-        .sound_stop=+[](IsleVolcanoLifecycleSource* p0,uint32_t p1) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sound(std::uint32_t(p1))); });
+        .sound_stop=+[](IsleVolcanoLifecycleSource* p0,IsleSoundRequest request) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                auto& audio=*a.native.audio;
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return course::SceneMechanics::audio_result(audio.stop_sound(request.slot));
+            });
         },
-        .sound_play_params=+[](IsleVolcanoLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,int32_t* p6) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.native.sound(p1,p2,p3,p4,p5,p6); });
+        .sound_play_params=+[](IsleVolcanoLifecycleSource* p0,int32_t id,int32_t volume,int32_t pan,float pitch,int32_t priority,IsleSoundRequest* output) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+                int32_t slot=-1;
+                const auto result=a.native.sound(id,volume,pan,pitch,priority,&slot);
+                if (result==ISLE_GAME_OK) *output=game_audio::capture_request(*a.native.audio,slot);
+                return result;
+            });
         },
         .main_camera=+[](IsleVolcanoLifecycleSource* p0,IsleGameCamera** p1) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? a.actor_services.main_camera(&a.actors,p1) : ISLE_GAME_INVALID_STATE; });

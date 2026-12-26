@@ -2,6 +2,7 @@
 #define ISLE_CAVE_ACTOR_SOURCE_H
 #include "course_actor_source.h"
 #include "egg_source.h"
+#include "sound_request.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -130,9 +131,9 @@ struct IsleCaveActorSource {
     uint32_t D_8033E14C_6C05FC;
     IsleCaveEggFrameStorage D_8033E150_6C0600;
     uint8_t D_8033F690_6C05E0[0x8];
-    uint8_t D_8033F698_6C1B48;
-    uint8_t D_8033F699_6C1B49;
-    uint8_t D_8033F69A_6C1B4A;
+    IsleSoundRequest D_8033F698_6C1B48;
+    IsleSoundRequest D_8033F699_6C1B49;
+    IsleSoundRequest D_8033F69A_6C1B4A;
     uint8_t D_8033F69B_6C1B4B;
     uint32_t D_8033F69C_6C1B4C;
     uint8_t D_8033F6A0_6C1B50[0x10];

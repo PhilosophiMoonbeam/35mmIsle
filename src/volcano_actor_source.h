@@ -2,6 +2,7 @@
 #define ISLE_VOLCANO_ACTOR_SOURCE_H
 #include "course_actor_source.h"
 #include "item_source.h"
+#include "sound_request.h"
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -103,10 +104,10 @@ struct IsleVolcanoActorSource {
     int32_t volcano_gate_SoundHandle;
     int32_t volcano_gate_IsPlayerNearGate;
     int32_t volcano_IntroEnded;
-    uint8_t volcano_intro_SoundHandle1;
-    uint8_t volcano_intro_SoundHandle2;
-    uint8_t volcano_intro_SoundHandle3;
-    uint8_t volcano_intro_SoundHandle4;
+    IsleSoundRequest volcano_intro_SoundHandle1;
+    IsleSoundRequest volcano_intro_SoundHandle2;
+    IsleSoundRequest volcano_intro_SoundHandle3;
+    IsleSoundRequest volcano_intro_SoundHandle4;
     uint16_t volcano_MagikarpHasSpawned;
     int32_t volcano_EndLevelReason;
     uint16_t volcano_GrowlitheAndArcanineCounter;

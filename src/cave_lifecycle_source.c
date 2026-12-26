@@ -534,18 +534,18 @@ IsleGameVec3 isle_cave_lifecycle_block_position(IsleCaveLifecycleSource* s, Isle
     isle_cave_lifecycle_checked(s, s->services->block_position(s, block, &output));
     return output;
 }
-int32_t isle_cave_lifecycle_sound_params(IsleCaveLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
-    int32_t output = {0};
+IsleSoundRequest isle_cave_lifecycle_sound_params(IsleCaveLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
+    IsleSoundRequest output = {0};
     isle_cave_lifecycle_checked(s, s->services->sound_params(s, id, volume, pan, pitch, reverb, &output));
     return output;
 }
-int32_t isle_cave_lifecycle_sound_active(IsleCaveLifecycleSource* s, int32_t handle) {
-    int32_t output = {0};
-    isle_cave_lifecycle_checked(s, s->services->sound_active(s, handle, &output));
+int32_t isle_cave_lifecycle_sound_active(IsleCaveLifecycleSource* s, IsleSoundRequest request) {
+    int32_t output = -1;
+    isle_cave_lifecycle_checked(s, s->services->sound_active(s, request, &output));
     return output;
 }
-void isle_cave_lifecycle_sound_stop(IsleCaveLifecycleSource* s, int32_t handle) {
-    isle_cave_lifecycle_checked(s, s->services->sound_stop(s, handle));
+void isle_cave_lifecycle_sound_stop(IsleCaveLifecycleSource* s, IsleSoundRequest request) {
+    isle_cave_lifecycle_checked(s, s->services->sound_stop(s, request));
 }
 void isle_cave_lifecycle_sound_stop_all(IsleCaveLifecycleSource* s) {
     isle_cave_lifecycle_checked(s, s->services->sound_stop_all(s));

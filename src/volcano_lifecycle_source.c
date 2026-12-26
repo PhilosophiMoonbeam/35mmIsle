@@ -567,22 +567,22 @@ void isle_volcano_lifecycle_reference_assign(IsleVolcanoLifecycleSource* s, Isle
     isle_volcano_lifecycle_checked(s,result);
 }
 
-int32_t isle_volcano_lifecycle_sound_identity(IsleVolcanoLifecycleSource* s, uint32_t handle) {
-    int32_t out={0};
+int32_t isle_volcano_lifecycle_sound_identity(IsleVolcanoLifecycleSource* s, IsleSoundRequest request) {
+    int32_t out=-1;
     isle_volcano_lifecycle_enter(s);
-    IsleGameResult result=s->services->sound_identity(s, handle, &out);
+    IsleGameResult result=s->services->sound_identity(s, request, &out);
     isle_volcano_lifecycle_checked(s,result);
     return out;
 }
 
-void isle_volcano_lifecycle_sound_stop(IsleVolcanoLifecycleSource* s, uint32_t handle) {
-        isle_volcano_lifecycle_enter(s);
-    IsleGameResult result=s->services->sound_stop(s, handle);
+void isle_volcano_lifecycle_sound_stop(IsleVolcanoLifecycleSource* s, IsleSoundRequest request) {
+    isle_volcano_lifecycle_enter(s);
+    IsleGameResult result=s->services->sound_stop(s, request);
     isle_volcano_lifecycle_checked(s,result);
 }
 
-int32_t isle_volcano_lifecycle_sound_play_params(IsleVolcanoLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
-    int32_t out={0};
+IsleSoundRequest isle_volcano_lifecycle_sound_play_params(IsleVolcanoLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
+    IsleSoundRequest out={UINT8_MAX, 0};
     isle_volcano_lifecycle_enter(s);
     IsleGameResult result=s->services->sound_play_params(s, id, volume, pan, pitch, priority, &out);
     isle_volcano_lifecycle_checked(s,result);

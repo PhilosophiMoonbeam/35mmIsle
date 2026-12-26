@@ -44,9 +44,9 @@ typedef void (*IsleCaveLifecycleAnimationCallback)(IsleCaveLifecycleSource*, con
 typedef struct IsleCaveLifecycleServices {
     IsleGameResult (*reference)(IsleCaveLifecycleSource*, IsleGameObject** field, IsleGameObject* object);
     IsleGameResult (*block_position)(IsleCaveLifecycleSource*, IsleCaveWorldBlock* block, IsleGameVec3* output);
-    IsleGameResult (*sound_params)(IsleCaveLifecycleSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, int32_t* output);
-    IsleGameResult (*sound_active)(IsleCaveLifecycleSource*, int32_t handle, int32_t* output);
-    IsleGameResult (*sound_stop)(IsleCaveLifecycleSource*, int32_t handle);
+    IsleGameResult (*sound_params)(IsleCaveLifecycleSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, IsleSoundRequest* output);
+    IsleGameResult (*sound_active)(IsleCaveLifecycleSource*, IsleSoundRequest request, int32_t* output);
+    IsleGameResult (*sound_stop)(IsleCaveLifecycleSource*, IsleSoundRequest request);
     IsleGameResult (*sound_stop_all)(IsleCaveLifecycleSource*);
     IsleGameResult (*bgm_stop_all)(IsleCaveLifecycleSource*);
     IsleGameResult (*camera_reset)(IsleCaveLifecycleSource*);
@@ -159,9 +159,9 @@ IsleGameResult isle_cave_lifecycle_invoke_animation(IsleCaveLifecycleSource*,con
 IsleGameResult isle_cave_lifecycle_native_animation_node(IsleCaveLifecycleSource*,const IsleActorNodeRef*);
 void isle_cave_lifecycle_reference(IsleCaveLifecycleSource* s, IsleGameObject** field, IsleGameObject* object);
 IsleGameVec3 isle_cave_lifecycle_block_position(IsleCaveLifecycleSource* s, IsleCaveWorldBlock* block);
-int32_t isle_cave_lifecycle_sound_params(IsleCaveLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
-int32_t isle_cave_lifecycle_sound_active(IsleCaveLifecycleSource* s, int32_t handle);
-void isle_cave_lifecycle_sound_stop(IsleCaveLifecycleSource* s, int32_t handle);
+IsleSoundRequest isle_cave_lifecycle_sound_params(IsleCaveLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
+int32_t isle_cave_lifecycle_sound_active(IsleCaveLifecycleSource* s, IsleSoundRequest request);
+void isle_cave_lifecycle_sound_stop(IsleCaveLifecycleSource* s, IsleSoundRequest request);
 void isle_cave_lifecycle_sound_stop_all(IsleCaveLifecycleSource* s);
 void isle_cave_lifecycle_bgm_stop_all(IsleCaveLifecycleSource* s);
 void isle_cave_lifecycle_camera_reset(IsleCaveLifecycleSource* s);

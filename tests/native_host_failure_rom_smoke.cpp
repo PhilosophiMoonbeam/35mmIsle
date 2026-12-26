@@ -107,7 +107,8 @@ enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
     valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip,
     valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot, beach_movement_no_slot, beach_movement_reuse,
-    tunnel_intro_reuse, river_intro_reuse, rainbow_intro_reuse, rainbow_intro_late_reuse
+    tunnel_intro_reuse, river_intro_reuse, rainbow_intro_reuse, rainbow_intro_late_reuse,
+    volcano_intro_reuse, cave_intro_reuse, cave_intro_late_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -296,6 +297,8 @@ void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::Hos
         game_audio::Session& audio,AudioStep& audio_step,bool late) {
     constexpr bool rainbow_entry=std::is_same_v<Entry,rainbow::Lifecycle>;
     constexpr bool river_entry=std::is_same_v<Entry,river::Lifecycle>;
+    constexpr bool cave_entry=std::is_same_v<Entry,cave::Lifecycle>;
+    constexpr bool volcano_entry=std::is_same_v<Entry,volcano::Lifecycle>;
     native(entry.resume(),entry.message());
     require(entry.pending_setup(),"Intro request fixture omitted actual setup");
     native(entry.initialize_scene(),entry.message());
@@ -303,11 +306,15 @@ void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::Hos
     const auto& old=[&]() -> const IsleSoundRequest& {
         if constexpr (rainbow_entry) return source.D_803501E8_82F958;
         else if constexpr (river_entry) return source.actors->D_8033F699_727479;
+        else if constexpr (cave_entry) return source.actors->D_8033F698_6C1B48;
+        else if constexpr (volcano_entry) return source.actors->volcano_intro_SoundHandle2;
         else return source.D_80344739_641809;
     }();
     const auto& companion=[&]() -> const IsleSoundRequest& {
         if constexpr (rainbow_entry) return source.D_803501E9_82F959;
         else if constexpr (river_entry) return source.actors->D_8033F698_727478;
+        else if constexpr (cave_entry) return source.actors->D_8033F699_6C1B49;
+        else if constexpr (volcano_entry) return source.actors->volcano_intro_SoundHandle3;
         else return source.D_8034473A_64180A;
     }();
     unsigned tick=0;
@@ -315,7 +322,7 @@ void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::Hos
         native(entry.update(++tick),entry.message());
         if (!old.serial) audio_step();
     }
-    constexpr unsigned original_id=rainbow_entry?39:river_entry?114:101;
+    constexpr unsigned original_id=(rainbow_entry || cave_entry)?39:river_entry?114:101;
     require(old.serial && companion.serial &&
         audio.playing_sound(old.slot)==original_id && audio.sound_request_serial(old.slot)==old.serial,
         "Real intro did not issue the authored cue requests");
@@ -332,16 +339,19 @@ void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::Hos
     require(slot==old.slot && replacement && replacement!=old.serial,
         "Intro replacement did not reuse the exact old slot with a different request");
     if (late) {
-        if constexpr (rainbow_entry) {
-            // The translated process issues cue 15 and unconditionally stops
-            // the remembered cue 39 after its authored 170 Source waits.
-            for (;!source.D_803501EA_82F95A.serial && tick<185;) {
+        if constexpr (rainbow_entry || cave_entry) {
+            const auto& late_cue=[&]() -> const IsleSoundRequest& {
+                if constexpr (rainbow_entry) return source.D_803501EA_82F95A;
+                else return source.actors->D_8033F69A_6C1B4A;
+            }();
+            // Cave and Rainbow both issue cue 15 immediately before the
+            // authored delayed Stop of their earlier cue 39.
+            for (;!late_cue.serial && tick<185;) {
                 native(entry.update(++tick),entry.message());
-                if (!source.D_803501EA_82F95A.serial) audio_step();
+                if (!late_cue.serial) audio_step();
             }
-            const auto& late_cue=source.D_803501EA_82F95A;
             require(late_cue.serial && audio.playing_sound(late_cue.slot)==15,
-                "Rainbow did not reach the actual unconditional Stop window");
+                "Intro did not reach the actual delayed Stop window");
         }
     } else {
         ports[0].buttons=0x1000;
@@ -367,9 +377,9 @@ void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::Hos
     if constexpr (rainbow_entry) require(!entry.source().player,"Rainbow did not join its Source player");
     else require(entry.scene_join_receipt().joined(),"Intro fixture did not join its NativeHost");
     native(entry.retire(),"Intro request ownership fixture did not retire");
-    require(survived,late?"Rainbow's delayed Stop retired an unrelated replacement":
+    require(survived,late?"Intro delayed Stop retired an unrelated replacement":
         "Intro Start retired an unrelated same-sample replacement");
-    std::cout<<(rainbow_entry?"Rainbow":river_entry?"River":"Tunnel")
+    std::cout<<(rainbow_entry?"Rainbow":river_entry?"River":cave_entry?"Cave":volcano_entry?"Volcano":"Tunnel")
         <<"_intro_request_reuse=passed late="<<late<<" tick="<<tick<<'\n';
 }
 
@@ -779,6 +789,15 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         auto made=rainbow::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
         require(bool(made),made.message.data());
         intro_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,mode==Mode::rainbow_intro_late_reuse);
+    } else if (mode==Mode::volcano_intro_reuse) {
+        auto made=volcano::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        intro_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,false);
+    } else if (mode==Mode::cave_intro_reuse || mode==Mode::cave_intro_late_reuse) {
+        auto made=cave::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
+        require(bool(made),made.message.data());
+        intro_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,mode==Mode::cave_intro_late_reuse);
     } else if (mode==Mode::rainbow_failure) {
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
@@ -878,6 +897,9 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="river-intro-reuse") mode=Mode::river_intro_reuse;
     else if (argc==4 && selection=="rainbow-intro-reuse") mode=Mode::rainbow_intro_reuse;
     else if (argc==4 && selection=="rainbow-intro-late-reuse") mode=Mode::rainbow_intro_late_reuse;
+    else if (argc==4 && selection=="volcano-intro-reuse") mode=Mode::volcano_intro_reuse;
+    else if (argc==4 && selection=="cave-intro-reuse") mode=Mode::cave_intro_reuse;
+    else if (argc==4 && selection=="cave-intro-late-reuse") mode=Mode::cave_intro_late_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -889,6 +911,7 @@ int main(int argc,char** argv) {
             <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|rainbow-intro-no-slot|"
             <<"beach-movement-no-slot|beach-movement-reuse|"
             <<"tunnel-intro-reuse|river-intro-reuse|rainbow-intro-reuse|rainbow-intro-late-reuse|"
+            <<"volcano-intro-reuse|cave-intro-reuse|cave-intro-late-reuse|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

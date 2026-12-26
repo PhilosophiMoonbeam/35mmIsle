@@ -1,6 +1,7 @@
 #include "cave_scene.hpp"
 #include "menu_scene_bridge.h"
 #include "environment_sound.hpp"
+#include "sound_request.hpp"
 #include <limits>
 namespace isle::cave {
 namespace {
@@ -150,24 +151,28 @@ IsleCaveLifecycleServices make_lifecycle_services() noexcept {
         .block_position=+[](IsleCaveLifecycleSource* p0,IsleCaveWorldBlock* p1,IsleGameVec3* p2) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.native.block_position(block(p1),p2); });
         },
-        .sound_params=+[](IsleCaveLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,int32_t* p6) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.native.sound(p1,p2,p3,p4,p5,p6); });
-        },
-        .sound_active=+[](IsleCaveLifecycleSource* s,int32_t handle,int32_t* out) noexcept -> IsleGameResult {
+        .sound_params=+[](IsleCaveLifecycleSource* s,int32_t id,int32_t volume,int32_t pan,float pitch,int32_t reverb,IsleSoundRequest* out) noexcept -> IsleGameResult {
             return Adapter::invoke(s,[&](Adapter& a) {
                 if (!out) return ISLE_GAME_INVALID_ARGUMENT;
-                // The intro stores a successful no-slot result (-1) in a u8.
-                if (handle==UINT8_MAX) { *out=-1; return ISLE_GAME_OK; }
-                if (handle<0 || std::size_t(handle)>=game_audio::sound_slots) return ISLE_GAME_INVALID_ARGUMENT;
-                *out=a.native.audio->playing_sound(static_cast<unsigned>(handle));
+                int32_t slot=-1;
+                const auto result=a.native.sound(id,volume,pan,pitch,reverb,&slot);
+                if (result==ISLE_GAME_OK) *out=game_audio::capture_request(*a.native.audio,slot);
+                return result;
+            });
+        },
+        .sound_active=+[](IsleCaveLifecycleSource* s,IsleSoundRequest request,int32_t* out) noexcept -> IsleGameResult {
+            return Adapter::invoke(s,[&](Adapter& a) {
+                if (!out) return ISLE_GAME_INVALID_ARGUMENT;
+                const auto& audio=*a.native.audio;
+                *out=game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
                 return ISLE_GAME_OK;
             });
         },
-        .sound_stop=+[](IsleCaveLifecycleSource* s,int32_t handle) noexcept -> IsleGameResult {
+        .sound_stop=+[](IsleCaveLifecycleSource* s,IsleSoundRequest request) noexcept -> IsleGameResult {
             return Adapter::invoke(s,[&](Adapter& a) {
-                // The delayed intro cue unconditionally stops the earlier u8 slot.
-                if (handle==UINT8_MAX) return ISLE_GAME_OK;
-                return course::SceneMechanics::audio_result(a.native.audio->stop_sound(static_cast<unsigned>(handle)));
+                auto& audio=*a.native.audio;
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return course::SceneMechanics::audio_result(audio.stop_sound(request.slot));
             });
         },
         .sound_stop_all=+[](IsleCaveLifecycleSource* p0) noexcept -> IsleGameResult {

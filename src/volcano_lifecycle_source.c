@@ -526,9 +526,13 @@ void isle_volcano_lifecycle_camera_store(IsleVolcanoLifecycleSource* s, IsleGame
 }
 
 void isle_volcano_lifecycle_delete_intro(IsleVolcanoLifecycleSource* s) {
-        isle_volcano_lifecycle_enter(s);
-    IsleGameResult result=s->services->delete_intro(s);
-    isle_volcano_lifecycle_checked(s,result);
+    isle_volcano_lifecycle_enter(s);
+    IsleGame* game=s->actors->base.nativeGame;
+    isle_volcano_lifecycle_checked(s,s->services->delete_intro(s));
+    /* The cart owner handles deferred removal; preserve immediate process
+     * termination in the source continuation after the owner has returned. */
+    isle_volcano_lifecycle_checked(s,isle_game_end_source_processes(game,NULL,volcano_PlayIntroSounds));
+    isle_volcano_lifecycle_checked(s,isle_game_end_process(game,NULL));
 }
 
 void isle_volcano_lifecycle_animation_callback(IsleVolcanoLifecycleSource* s, IsleGameObject* object, IsleVolcanoIntroAnimationCallback callback) {

@@ -1393,7 +1393,7 @@
       "first": 38,
       "last": 55,
       "source_sha256": "a6545a6cbf0e04230f7e674a3d8d6ebf4469ccd62766c13d542616488752766e",
-      "native_sha256": "b35f62201fd2d82c5a172bb9458deb7d924e6995922c4c88618fc3c293a414ad",
+      "native_sha256": "41c03666391707b1fc336af5437672a6b1e59af16a5f894e6219826724a65a66",
       "source_declaration": "void volcano_StopIntro(void)",
       "native_declaration": "void volcano_StopIntro(IsleVolcanoLifecycleSource* l)",
       "changes": [
@@ -1544,7 +1544,7 @@
         },
         {
           "find": "omDeleteGObj(NULL)",
-          "replace": "isle_volcano_lifecycle_delete_intro(l); omDeleteGObj(NULL)",
+          "replace": "isle_volcano_lifecycle_delete_intro(l)",
           "occurrences": 1
         },
         {
@@ -44139,7 +44139,7 @@
       "sha256": "1a9c5814ab9da2287bc147302bd2df73472ba3ea971ea7f96c75c0cbe31faa6d"
     },
     "src/volcano_lifecycle_source.c": {
-      "sha256": "4833fd22097011605de7d4d78e25e2aca878c772f64196b83f19d831be0ccd4d"
+      "sha256": "a52337ad50d0b774726c9a31d4b968635ccbb6a91ec32c91ebc62486ee16b9cf"
     },
     "src/course_actor_source.h": {
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
@@ -44148,6 +44148,6 @@
       "sha256": "e6fbef2ed7f926d64e5f0492dbac2ec25ed15636c51706b7a44d8b95c552e24e"
     }
   },
-  "output_sha256": "262c91192ea89df6794ea5e0d172e37c6a751e85d6a333de88dde329a62e4d59",
-  "generator_sha256": "2a4d1af6b2ed8a543a4b901a8ca020504b518f0af749cd00b5e80596afcf90c6"
+  "output_sha256": "7975c851fdba8a57ddfd12651475dad1fbadf0217edfaa7b586e7ea5171cac81",
+  "generator_sha256": "3e91ce8022d4186d917ac2e4d0c252c2684ecb958fce16f226a6e9b2cbe4e364"
 }

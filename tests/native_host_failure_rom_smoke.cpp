@@ -10,6 +10,7 @@
 #include "audio_fixture.hpp"
 #include "rainbow_lifecycle.hpp"
 #include "valley_scene.hpp"
+#include "volcano_scene.hpp"
 #include "player_photo.hpp"
 #include "player_render_source.h"
 #include <chrono>
@@ -98,7 +99,7 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
 constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
-    valley_prehost_cancel, valley_intro_skip
+    valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -130,12 +131,12 @@ void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& m
     std::cout<<"Valley_prehost_pending_and_failed=passed entry_joined_without_scene=passed\n";
 }
 
-template<class AudioStep>
-void valley_intro_skip(const rom::Snapshot& snapshot,application::Manager& manager,
+template<class Entry,class AudioStep>
+void intro_skip(const char* course_name,const rom::Snapshot& snapshot,application::Manager& manager,
         game::State& state,game_input::Service& input,game_audio::Session& audio,
         host::GtlClock& clock,application::Photos& photos,world::ModuleState& module,
         game_input::HostFrame ports,AudioStep& audio_step) {
-    auto made=valley::Lifecycle::create(snapshot,manager,state,input,audio,clock,photos,module,0,true,
+    auto made=Entry::create(snapshot,manager,state,input,audio,clock,photos,module,0,true,
         course::EntryNativeProfile::hosted_canonical_image);
     require(bool(made),made.message.data());
     auto& entry=*made.lifecycle;
@@ -143,23 +144,46 @@ void valley_intro_skip(const rom::Snapshot& snapshot,application::Manager& manag
     native(entry.initialize_scene(),entry.message());
     auto& host=*entry.native_host();
     auto& cart=*host.cart();
-    const auto handle=cart.instance(cart.source()->cartGObj);
-    require(bool(handle),"Valley intro did not install the real cart");
+    auto* object=cart.source()->cartGObj;
+    const auto handle=cart.instance(object);
+    require(bool(handle),"Course intro did not install the real cart");
     std::uint32_t tick=0;
-    while (tick<290 && !cart.membership(handle).effect_node_holds) {
+    constexpr bool authored_effect = !std::is_same_v<Entry,valley::Lifecycle>;
+    struct EffectFixture {
+        player::cart::Owner& owner;
+        menu::RetainedEffectAttachment attachment{};
+    } fixture{cart};
+    if constexpr (authored_effect) {
+        // Cave and Volcano do not emit a node FX event in the early skip
+        // window of this fixture. Issue a real attachment through their
+        // Cart's own fenced callback, rather than fabricate a loan or delete.
+        native(entry.update(++tick),entry.message());
+        audio_step();
+        require(bool(cart.set_callback(object,+[](void* user,const IslePlayerCartNode* node,int32_t,float) {
+            auto& effect=*static_cast<EffectFixture*>(user);
+            if (!effect.attachment) effect.attachment=effect.owner.retain_effect_node(node);
+        },&fixture)) &&
+            bool(cart.set_animation(cart.outro_model(),cart.outro_material(),150.0f,1.0f)),
+            "Could not stage the actual Cart callback to author the skip-window effect loan");
+    }
+    while (tick<(authored_effect?8u:290u) && !cart.membership(handle).effect_node_holds) {
         native(entry.update(++tick),entry.message());
         audio_step();
     }
     const auto before=cart.membership(handle);
     require(before.live && before.effect_node_holds>0,
-        "Valley intro did not reach a real cart FX attachment before Start");
+        "Course intro did not reach a real cart FX attachment before Start");
+    if constexpr (authored_effect) {
+        menu::EffectWorld world{};
+        require(fixture.attachment.resolve(world),"Authored Cart FX loan did not resolve before Start");
+    }
     constexpr std::uint16_t start_button=0x1000;
     const auto publish=[&](std::uint16_t buttons) {
         ports[0].buttons=buttons;
         const auto request=input.read_and_update();
         require(request.error==game_input::Error::none && bool(request.read) &&
             input.complete_read(request.read,ports).acknowledged==request.accepted,
-            "Valley software controller did not publish its requested sample");
+            "Intro software controller did not publish its requested sample");
     };
     publish(start_button);
     const auto updated=entry.update(++tick);
@@ -168,6 +192,7 @@ void valley_intro_skip(const rom::Snapshot& snapshot,application::Manager& manag
         !host.root()->source().IsInputDisabled && !host.root()->source().IsPaused;
     const auto after=cart.membership(handle);
     const bool retired_logically=after.retiring && !after.joined && after.effect_node_holds>0;
+    fixture.attachment={};
     if (resumed) {
         publish(0);
         native(entry.update(++tick),entry.message());
@@ -180,12 +205,13 @@ void valley_intro_skip(const rom::Snapshot& snapshot,application::Manager& manag
         std::this_thread::yield();
     }
     require(entry.retire_scene() && entry.scene_join_receipt().joined() && !entry.result() && !photos.source().owner,
-        "Valley scene and its real cart effect borrowers did not drain");
-    native(entry.retire(),"Valley intro-skip entry did not retire");
-    if (!resumed) throw std::runtime_error("Valley Start did not restore normal gameplay: "+first_error);
+        "Course scene and its real cart effect borrowers did not drain");
+    native(entry.retire(),"Intro-skip entry did not retire");
+    if (!resumed) throw std::runtime_error(std::string(course_name)+" Start did not restore normal gameplay: "+first_error);
     require(retired_logically,
-        "Valley Start erased the cart before its actual retained node effect released");
-    std::cout<<"Valley_early_Start=passed actual_cart_FX=retained controls_restored=passed scene_joined=passed\n";
+        "Early Start erased the cart before its actual retained node effect released");
+    std::cout<<course_name<<"_early_Start=passed actual_cart_FX=retained fixture="<<(authored_effect?"authored":"natural")
+        <<" controls_restored=passed scene_joined=passed\n";
 }
 
 template<class Entry,class FailAudio>
@@ -394,7 +420,11 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     } else if (mode==Mode::valley_prehost_cancel) {
         valley_prehost_cancel(snapshot,manager,state,input,audio_session,clock,photos,module);
     } else if (mode==Mode::valley_intro_skip) {
-        valley_intro_skip(snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+        intro_skip<valley::Lifecycle>("Valley",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::cave_intro_skip) {
+        intro_skip<cave::Lifecycle>("Cave",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::volcano_intro_skip) {
+        intro_skip<volcano::Lifecycle>("Volcano",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
         // application route: menu_ui_scene.cpp::menu_music requests song17.
@@ -499,6 +529,8 @@ int main(int argc,char** argv) {
     if (argc==4 && selection=="cave-player-reverb") mode=Mode::cave_player_reverb;
     else if (argc==4 && selection=="valley-prehost-cancel") mode=Mode::valley_prehost_cancel;
     else if (argc==4 && selection=="valley-intro-skip") mode=Mode::valley_intro_skip;
+    else if (argc==4 && selection=="cave-intro-skip") mode=Mode::cave_intro_skip;
+    else if (argc==4 && selection=="volcano-intro-skip") mode=Mode::volcano_intro_skip;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -506,8 +538,8 @@ int main(int argc,char** argv) {
         terminal_audio=selection.ends_with("-terminal-audio");
     } else if (argc!=3) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
-            <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|tunnel-cancel|rainbow-cancel|"
-            <<"tunnel-terminal-audio|rainbow-terminal-audio]\n";
+            <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
+            <<"volcano-intro-skip|tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }
     try { run(argv[1],argv[2],mode,terminal_audio); return 0; }

@@ -199,6 +199,12 @@ IsleCaveLifecycleServices make_lifecycle_services() noexcept {
                 return a.native.process(object,callback,kind,priority,output);
             });
         },
+        .retire_intro_cart=+[](IsleCaveLifecycleSource* source,IsleGameObject* object) noexcept -> IsleGameResult {
+            return Adapter::invoke(source,[&](Adapter& a) {
+                if (!a.active()) return ISLE_GAME_INVALID_STATE;
+                return object && object==a.actors.D_802C8044_64A4F4 ? a.native.cart_retire(object) : ISLE_GAME_INVALID_ARGUMENT;
+            });
+        },
         .effect_create=+[](IsleCaveLifecycleSource* p0,int32_t p1,int32_t p2,IsleCaveEffect** p3) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { if (!p3) return ISLE_GAME_INVALID_ARGUMENT; *p3=nullptr; course::SceneEffect* effect=nullptr; auto result=a.native.effect(p1,p2,&effect); if (result==ISLE_GAME_OK && effect) *p3=reinterpret_cast<IsleCaveEffect*>(effect); return result; });
         },

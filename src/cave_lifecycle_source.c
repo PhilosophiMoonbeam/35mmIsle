@@ -1,5 +1,6 @@
 #include "cave_lifecycle_source.h"
 #include "engine_internal.h"
+#include "menu_scene_bridge.h"
 #include "player_source.h"
 #include <setjmp.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@ static int services_complete(const IsleCaveLifecycleServices* p) { return p && p
     p->player_model_init &&
     p->camera_process &&
     p->player_process &&
+    p->retire_intro_cart &&
     p->effect_create &&
     p->effect_model &&
     p->camera_read &&
@@ -585,6 +587,16 @@ IsleGameProcess* isle_cave_lifecycle_player_process(IsleCaveLifecycleSource* s, 
     IsleGameProcess* output = {0};
     isle_cave_lifecycle_checked(s, s->services->player_process(s, object, callback, kind, priority, &output));
     return output;
+}
+void isle_cave_lifecycle_delete_intro_cart(IsleCaveLifecycleSource* s) {
+    IsleGame* game = s->actors->base.nativeGame;
+    IsleGameObject* object = isle_menu_current_object(game);
+    isle_cave_lifecycle_checked(s, s->services->retire_intro_cart(s, object));
+    /* The owner retires the retained cart at its safe point. Cancel both
+     * delayed sounds and the current process now, as OM deletion did. */
+    isle_cave_lifecycle_checked(s, isle_game_end_source_processes(game, object, func_802C5CEC_64819C));
+    isle_cave_lifecycle_checked(s, isle_game_end_source_processes(game, object, func_802C5D80_648230));
+    isle_cave_lifecycle_checked(s, isle_game_end_process(game, NULL));
 }
 IsleCaveEffect* isle_cave_lifecycle_effect_create(IsleCaveLifecycleSource* s, int32_t bank, int32_t id) {
     IsleCaveEffect* output = {0};

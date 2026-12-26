@@ -9,8 +9,8 @@ from prepare_engine import git, publish
 REVISION='df8815e75f3d79618466e01e0827c6165b93d11c'
 PROVIDER='volcano-lifecycle'
 VERSION='volcano-complete312-typed-v1'
-RECIPE_SHA256='ea6a3def6974b2f6e991bec452397732acec6f2aac68151b38fcd477b11d6f35'
-OUTPUT_SHA256='262c91192ea89df6794ea5e0d172e37c6a751e85d6a333de88dde329a62e4d59'
+RECIPE_SHA256='f711909102e53793c70359f807aed4c40fc525bed10de78a0fbc179dd9064dad'
+OUTPUT_SHA256='7975c851fdba8a57ddfd12651475dad1fbadf0217edfaa7b586e7ea5171cac81'
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 def canonical(value):return digest(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
 def rewrite(body,changes):

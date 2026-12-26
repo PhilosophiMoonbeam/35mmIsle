@@ -3,8 +3,8 @@
   "provider": "cave-actor",
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "cave-source235-common-egg6-v3",
-  "generator_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
-  "transformer_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
+  "generator_sha256": "16599e4af89584751de171c25703c9e5c8d0608cfccc55fc41e5434aa4e7afc7",
+  "transformer_sha256": "16599e4af89584751de171c25703c9e5c8d0608cfccc55fc41e5434aa4e7afc7",
   "source_files": {
     "src/cave/1F5E70.c": {
       "git_blob": "c27aac57e2c36a93c69a4a6d6a02d7ce13e4a6be",
@@ -3699,16 +3699,16 @@
       "sha256": "8b992e81bf89f4759cbfd8a06214c4c392f884a5ffef9b65d6c5531d37bce03c"
     },
     "src/cave_lifecycle_source.h": {
-      "sha256": "3d93099f12c4292073932ec52ac58b748027060cb1a6d4eaab448cb9412c469d"
+      "sha256": "a006c0823db6c8db1a930d0c631738b3d01e0d0957488426cf222253c17fcefa"
     },
     "src/cave_lifecycle_source.c": {
-      "sha256": "69786693a8556ce6c3505eca2cd7a3566535882d88159b5daeac92ee032663f7"
+      "sha256": "c43d134d2640cdd9f37505c7ec6703d57b8518905355a1256a1895576d42f317"
     },
     "src/course_actor_source.h": {
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
     },
     "tools/prepare_cave_actor.py": {
-      "sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014"
+      "sha256": "16599e4af89584751de171c25703c9e5c8d0608cfccc55fc41e5434aa4e7afc7"
     },
     "tools/prepare_cave_lifecycle.py": {
       "sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82"
@@ -3750,7 +3750,7 @@
     "generated_actor_definitions": 215,
     "child_factory_dependencies": 4,
     "actor_service_fields": 57,
-    "lifecycle_service_fields_including_join": 72,
+    "lifecycle_service_fields_including_join": 74,
     "generated_lifecycle_definitions": 21,
     "qualified_actor_initial_fields": 55,
     "qualified_lifecycle_initial_fields": 213,

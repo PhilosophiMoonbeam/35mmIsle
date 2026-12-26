@@ -300,7 +300,11 @@ IsleVolcanoLifecycleServices make_lifecycle_services() noexcept {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.native.camera_component(p1,p2,nullptr,true,p3); });
         },
         .delete_intro=+[](IsleVolcanoLifecycleSource* p0) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? a.native.cart_retire(isle_menu_current_object(a.native.host->game())) : ISLE_GAME_INVALID_STATE; });
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                if (!a.active()) return ISLE_GAME_INVALID_STATE;
+                auto* object=isle_menu_current_object(a.native.host->game());
+                return object && object==a.actors.volcano_PlayerObj ? a.native.cart_retire(object) : ISLE_GAME_INVALID_ARGUMENT;
+            });
         },
         .animation_callback=+[](IsleVolcanoLifecycleSource* p0,IsleGameObject* p1,IsleVolcanoIntroAnimationCallback p2) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { if (!a.active() || p2!=volcano_IntroAnimationCallback || !a.native.host->cart()->instance(p1)) return ISLE_GAME_INVALID_ARGUMENT; return a.native.host->cart()->set_callback(p1,isle_course_scene_volcano_cart_event,&a.source) ? ISLE_GAME_OK : ISLE_GAME_INVALID_STATE; });

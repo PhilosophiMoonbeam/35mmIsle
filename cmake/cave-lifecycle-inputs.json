@@ -4,7 +4,7 @@
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "cave-source235-common-egg6-v3",
   "generator_sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82",
-  "transformer_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
+  "transformer_sha256": "16599e4af89584751de171c25703c9e5c8d0608cfccc55fc41e5434aa4e7afc7",
   "source_files": {
     "src/cave/1F5E70.c": {
       "git_blob": "c27aac57e2c36a93c69a4a6d6a02d7ce13e4a6be",
@@ -665,7 +665,7 @@
       "source_signature": "void func_802C5C24_6480D4(void)",
       "identity": 2150390820,
       "native_declaration": "void func_802C5C24_6480D4(IsleCaveLifecycleSource* s)",
-      "native_sha256": "f99bc08c389c9f3a6e2e9e3778aa5cdbaf76f7c6127e599d20365bfe7dca7016",
+      "native_sha256": "841a7627b5009954af1bd2c5b26ec67e80ff20acbdffa206af9b8c7f24d208f3",
       "source_empty": false
     },
     {
@@ -754,7 +754,7 @@
     "omitted": 0
   },
   "generated_definition_count": 21,
-  "output_sha256": "bce1e115c30925ed6af9475cf9a4c9a5e8e82215a51d4f10b487f7d85aae3cd1",
+  "output_sha256": "e28ae504782b30fa4cf1a92237da35a206ed85ad86c9787926d5f64ca09a88d1",
   "native_support": {
     "src/cave_actor_source.h": {
       "sha256": "705f2e01f7c4692d897a4b1dd9458b23d4dc1b043981fc941ffde22ffd9565f5"
@@ -769,16 +769,16 @@
       "sha256": "8b992e81bf89f4759cbfd8a06214c4c392f884a5ffef9b65d6c5531d37bce03c"
     },
     "src/cave_lifecycle_source.h": {
-      "sha256": "3d93099f12c4292073932ec52ac58b748027060cb1a6d4eaab448cb9412c469d"
+      "sha256": "a006c0823db6c8db1a930d0c631738b3d01e0d0957488426cf222253c17fcefa"
     },
     "src/cave_lifecycle_source.c": {
-      "sha256": "69786693a8556ce6c3505eca2cd7a3566535882d88159b5daeac92ee032663f7"
+      "sha256": "c43d134d2640cdd9f37505c7ec6703d57b8518905355a1256a1895576d42f317"
     },
     "src/course_actor_source.h": {
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
     },
     "tools/prepare_cave_actor.py": {
-      "sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014"
+      "sha256": "16599e4af89584751de171c25703c9e5c8d0608cfccc55fc41e5434aa4e7afc7"
     },
     "tools/prepare_cave_lifecycle.py": {
       "sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82"
@@ -820,7 +820,7 @@
     "generated_actor_definitions": 215,
     "child_factory_dependencies": 4,
     "actor_service_fields": 57,
-    "lifecycle_service_fields_including_join": 72,
+    "lifecycle_service_fields_including_join": 74,
     "generated_lifecycle_definitions": 21,
     "qualified_actor_initial_fields": 55,
     "qualified_lifecycle_initial_fields": 213,

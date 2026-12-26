@@ -262,6 +262,7 @@ float integer_power(float, std::uint32_t) noexcept;
 std::uint32_t rounded_frames(std::int32_t microseconds, std::uint32_t rate) noexcept;
 std::uint32_t duration_frames(std::int32_t microseconds, std::uint32_t rate) noexcept;
 bool scaled_duration_us(std::int32_t, float pitch, std::int32_t&) noexcept;
+bool envelope_pitch_fits(const Envelope&, float pitch) noexcept;
 std::uint32_t envelope_rate(std::uint16_t from, std::uint16_t to, std::uint32_t frames,
                             const Coefficients&) noexcept;
 std::uint16_t cpu_gain(std::uint16_t from, std::uint16_t to, std::uint32_t rate,

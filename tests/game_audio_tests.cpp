@@ -915,6 +915,50 @@ void effects_reset_atomicity() {
     s.complete(next.token, true, pcm); s.release(pcm.token);
     check(s.voices_retired(), "recreated empty graph has no pending physical owner after real lease retirement");
 }
+void overflowing_pitch_preserves_playing_sounds() {
+    Consumer sink; sink.limit = 1024;
+    auto made = make(sink, 65536);
+    if (!made) { check(false, "long-envelope SFX fixture creates"); return; }
+    auto& session = *made.session;
+    std::array<std::uint64_t, g::sound_slots> owners{};
+    for (unsigned i = 0; i < owners.size(); ++i) {
+        int slot = -1;
+        check(session.play_sound(0, {}, slot) == a::Error::none && slot == static_cast<int>(i),
+              "reserve every facade slot with a valid pitch");
+        owners[i] = session.sound_request_serial(i);
+    }
+    std::uint64_t tick = 0;
+    auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 1000000000ull / 60); };
+    if (!step() || !step()) return;
+    check(!session.service().voices_retired(), "full SFX fixture has live native playback");
+
+    // 65,536 / (1 / 32,768) needs one more microsecond than INT32_MAX.
+    constexpr float tiny_pitch = 1.0f / 32768.0f;
+    int slot = -1;
+    check(session.play_sound(0, {.pitch = tiny_pitch}, slot) == a::Error::invalid_parameter && slot == -1,
+          "an unrepresentable start cannot steal an existing live sound");
+    bool unchanged = true;
+    for (unsigned i = 0; i < owners.size(); ++i)
+        unchanged &= owners[i] != 0 && session.sound_request_serial(i) == owners[i];
+    check(unchanged, "rejecting the deferred start preserves every live sound owner");
+    check(session.sound_pitch(0, tiny_pitch) == a::Error::invalid_parameter &&
+          session.state() == g::Session::State::ready,
+          "rejecting an unrepresentable live pitch does not poison the session");
+
+    check(session.sound_pitch(0, 0.5f) == a::Error::none &&
+          session.play_sound(0, {}, slot) == a::Error::none && slot == 0,
+          "valid edits and same-priority replacement still operate after both rejections");
+    for (unsigned i = 0; i < 12; ++i)
+        if (!step()) return;
+    check(session.stop() == a::Error::none, "the same audio session still accepts Stop");
+    for (unsigned i = 0; i < 16 && session.state() != g::Session::State::draining; ++i)
+        if (!step()) return;
+    sink.state = g::Output::State::drained;
+    check(session.poll_drain() == a::Error::none && session.state() == g::Session::State::drained &&
+          session.service().voices_retired() && sink.finishes == 1,
+          "owned voices and output drain after the invalid requests");
+}
+
 void live_priority_steal_retirement() {
     f::Fixture fixture; auto bank = fixture.decode(); const std::array owners{bank.asset};
     auto made = a::AudioService::create(owners, {32006, 1, 42}, f::coefficients(), {a::effects::Routing::direct});
@@ -953,6 +997,6 @@ int main() {
     unbound_priority_preserves_steal_order();
     flute_cycle_and_reconstruction(); flute_natural_completion_and_stopped_timestamp(); flute_checked_audio_errors();
     source_epoch_admission_and_equal_timestamps();
-    effects_reset_atomicity(); live_priority_steal_retirement();
+    effects_reset_atomicity(); overflowing_pitch_preserves_playing_sounds(); live_priority_steal_retirement();
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

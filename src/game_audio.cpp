@@ -1,5 +1,5 @@
 #include "game_audio.hpp"
-#include "audio_effects_internal.hpp"
+#include "audio_synth_internal.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -272,9 +272,17 @@ a::Error Session::play_sound(std::uint32_t id, Parameters parameters, int& slot)
     slot = -1;
     if (control() != a::Error::none) return a::Error::invalid_state;
     if (!valid(parameters)) return a::Error::invalid_parameter;
+    const bool present = has_sound(id);
+    if (present) {
+        const auto* envelope = resources_.sounds.banks()[0]->instruments[0]->sounds[id]->envelope;
+        if (!envelope) return a::Error::invalid_resource;
+        // Reject before aging slots or stopping a voice for a deferred start.
+        if (!a::detail::envelope_pitch_fits(*envelope, parameters.pitch))
+            return a::Error::invalid_parameter;
+    }
     for (auto& s : sounds_) if (s.idle < 255) ++s.idle;
     // Absent GAME sound IDs are ordinary -1 results, not service failures.
-    if (!has_sound(id)) return a::Error::none;
+    if (!present) return a::Error::none;
     const auto priority = resources_.priorities[id];
     int selected = -1;
     for (unsigned i = 0; i < sounds_.size(); ++i) {
@@ -341,8 +349,12 @@ a::Error Session::sound_pan(unsigned slot, std::uint32_t value) noexcept {
 a::Error Session::sound_pitch(unsigned slot, float value) noexcept {
     if (slot >= sounds_.size() || control() != a::Error::none || !std::isfinite(value) ||
         value < 1.0f / 32768.0f) return a::Error::invalid_parameter;
-    auto& s = sounds_[slot];
-    return s.handle.generation == 0 || !service_->player(sfx_).active(s.handle) ? a::Error::none : sound_control(slot, service_->player(sfx_).stage_pitch(s.handle, std::min(value, 2.0f)));
+    auto player = service_->player(sfx_);
+    const auto handle = sounds_[slot].handle;
+    if (!player.active(handle)) return a::Error::none;
+    const auto error = player.stage_pitch(handle, std::min(value, 2.0f));
+    // A rejected pitch has not published a control and must not fail the session.
+    return error == a::Error::invalid_parameter ? error : sound_control(slot, error);
 }
 a::Error Session::sound_reverb(unsigned slot, std::uint32_t value) noexcept {
     if (slot >= sounds_.size() || control() != a::Error::none) return a::Error::invalid_parameter;

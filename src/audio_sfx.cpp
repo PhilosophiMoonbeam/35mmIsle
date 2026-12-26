@@ -75,12 +75,7 @@ Error qualified_sound(const Context& context, SoundId id, float pitch,
     error = detail::catalog_wave(context, {context.owner, selected->wave_index}, wave);
     if (error != Error::none) return error;
     if (wave->admission != Error::none) return wave->admission;
-    std::int32_t scaled = 0;
-    if (!detail::scaled_duration_us(envelope.attack_us, pitch, scaled) ||
-        (envelope.decay_us > 0 && !detail::scaled_duration_us(envelope.decay_us, pitch, scaled)) ||
-        !detail::scaled_duration_us(envelope.release_us, pitch, scaled))
-        return Error::invalid_parameter;
-    return Error::none;
+    return detail::envelope_pitch_fits(envelope, pitch) ? Error::none : Error::invalid_parameter;
 }
 
 Gain15 player_gain(const PlayerSound& sound, const Sound& resource) noexcept {

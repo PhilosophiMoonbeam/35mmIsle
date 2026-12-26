@@ -3,8 +3,8 @@
   "provider": "cave-actor",
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "cave-source235-common-egg6-v3",
-  "generator_sha256": "18ade93b25c14a14d7d0c5ce1f9309c7ed949655fe638a877211a83cdf028537",
-  "transformer_sha256": "18ade93b25c14a14d7d0c5ce1f9309c7ed949655fe638a877211a83cdf028537",
+  "generator_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
+  "transformer_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
   "source_files": {
     "src/cave/1F5E70.c": {
       "git_blob": "c27aac57e2c36a93c69a4a6d6a02d7ce13e4a6be",
@@ -2153,7 +2153,7 @@
       "identity": 2150376200,
       "receiver": "obj",
       "native_declaration": "void func_802C2308_6447B8(IsleGameObject* obj)",
-      "native_sha256": "bc96708db9dbd047d8054fab65397a4111c0738a6b0a9c3770562b4f6d67964a",
+      "native_sha256": "abdf9ac3a2b916253731bbee53a1cc5ffb559e50b21cd4d74e4260c9b3f796d4",
       "source_empty": false
     },
     {
@@ -3684,7 +3684,7 @@
     "omitted": 0
   },
   "generated_definition_count": 215,
-  "output_sha256": "d78247f0cb3d8a1b1edc6a434c84ed3399ed5572ae46f9ca3a76a9cca891db2d",
+  "output_sha256": "d7033ab7db176c245d10fbaccde06ac7a11da36088ab2a0ec64e3c5524f92b45",
   "native_support": {
     "src/cave_actor_source.h": {
       "sha256": "705f2e01f7c4692d897a4b1dd9458b23d4dc1b043981fc941ffde22ffd9565f5"
@@ -3708,7 +3708,7 @@
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
     },
     "tools/prepare_cave_actor.py": {
-      "sha256": "18ade93b25c14a14d7d0c5ce1f9309c7ed949655fe638a877211a83cdf028537"
+      "sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014"
     },
     "tools/prepare_cave_lifecycle.py": {
       "sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82"

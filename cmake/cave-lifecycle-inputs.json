@@ -4,7 +4,7 @@
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "cave-source235-common-egg6-v3",
   "generator_sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82",
-  "transformer_sha256": "18ade93b25c14a14d7d0c5ce1f9309c7ed949655fe638a877211a83cdf028537",
+  "transformer_sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014",
   "source_files": {
     "src/cave/1F5E70.c": {
       "git_blob": "c27aac57e2c36a93c69a4a6d6a02d7ce13e4a6be",
@@ -778,7 +778,7 @@
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
     },
     "tools/prepare_cave_actor.py": {
-      "sha256": "18ade93b25c14a14d7d0c5ce1f9309c7ed949655fe638a877211a83cdf028537"
+      "sha256": "ea55dc5fab3fc4b451b2b42ac9a7b52a2a36428109be54fd63c69524834c2014"
     },
     "tools/prepare_cave_lifecycle.py": {
       "sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82"

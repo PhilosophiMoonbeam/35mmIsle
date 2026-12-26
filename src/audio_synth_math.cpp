@@ -50,6 +50,12 @@ bool scaled_duration_us(std::int32_t us, float pitch, std::int32_t& result) noex
     result = static_cast<std::int32_t>(scaled);
     return true;
 }
+bool envelope_pitch_fits(const Envelope& envelope, float pitch) noexcept {
+    std::int32_t scaled = 0;
+    return scaled_duration_us(envelope.attack_us, pitch, scaled) &&
+        (envelope.decay_us <= 0 || scaled_duration_us(envelope.decay_us, pitch, scaled)) &&
+        scaled_duration_us(envelope.release_us, pitch, scaled);
+}
 std::uint32_t envelope_rate(std::uint16_t from, std::uint16_t to,
                             std::uint32_t samples, const Coefficients& coefficients) noexcept {
     const auto signed_from = std::bit_cast<std::int16_t>(from);

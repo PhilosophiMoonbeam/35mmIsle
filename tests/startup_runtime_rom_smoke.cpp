@@ -208,12 +208,43 @@ auto run_audio_owner_game(Exercise exercise) {
     return result.get();
 }
 
-void exercise_audio_owner_loss(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
+bool push_logical_removal(SDL_AudioDeviceID device) noexcept {
+    SDL_Event removed{};
+    removed.adevice.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+    removed.adevice.which = device;
+    return SDL_PushEvent(&removed);
+}
+
+SDL_malloc_func original_malloc = nullptr;
+thread_local SDL_AudioDeviceID remove_on_queue_allocation = 0;
+thread_local bool removal_posted = false;
+
+// SDL 3.4.2 allocates an 8192-byte chunk for the first PCM put. On the
+// submitting thread, post the real watched event but allow the copy to finish.
+void* SDLCALL remove_during_queue_allocation(std::size_t bytes) {
+    if (bytes == 8192 && remove_on_queue_allocation)
+        removal_posted = push_logical_removal(std::exchange(remove_on_queue_allocation, 0));
+    return original_malloc(bytes);
+}
+
+void install_audio_owner_allocator() {
+    SDL_calloc_func calloc_fn;
+    SDL_realloc_func realloc_fn;
+    SDL_free_func free_fn;
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &calloc_fn, &realloc_fn, &free_fn);
+    require(SDL_SetMemoryFunctions(remove_during_queue_allocation, calloc_fn, realloc_fn, free_fn),
+            "install the audio-owner test's SDL allocation delegate");
+}
+
+enum class RemovalTiming { before_retrace, during_copy };
+
+void exercise_audio_owner_loss(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data,
+                               RemovalTiming timing) {
     auto host = open_dummy_audio_host(host_data);
     const auto endpoint = host->audio_output();
     const auto logical_device = host->audio_info().logical_device;
     require(logical_device != 0,"dummy output did not expose the opened logical playback device");
-    run_audio_owner_game([&snapshot,endpoint,logical_device] {
+    run_audio_owner_game([&snapshot,endpoint,logical_device,timing] {
         AudioObservation observed{endpoint};
         auto made = ga::Driver::create(snapshot,observed.output());
         require(bool(made),made.message.data());
@@ -221,17 +252,30 @@ void exercise_audio_owner_loss(const isle::rom::Snapshot& snapshot, const std::f
         auto& session = audio.session();
         require(audio.pump() && session.service().has_lease(),
                 "removal scenario did not retain completed bootstrap PCM");
-        // Trigger the real transport watch and let GAME be the first owner to
-        // observe the fault. SDL dummy is still software, not a physical unplug.
-        SDL_Event removed{};
-        removed.adevice.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
-        removed.adevice.which = logical_device;
-        removed.adevice.recording = false;
-        require(SDL_PushEvent(&removed),"SDL rejected the synthetic logical playback removal event");
-        require(!audio.notify_retrace(1,0) && audio.error() == ga::DriverError::output,
-                "GAME did not observe the actual SDL endpoint loss as an output failure");
-        require(!audio.pump() && !observed.offers && !session.accepted_frames() &&
-                session.service().has_lease(),"SDL endpoint loss accepted or silently discarded retained PCM");
+        std::uint64_t expected_frames = 0;
+        std::uint64_t expected_offers = 0;
+        // Trigger the real watch on the software dummy endpoint, not a physical unplug.
+        if (timing == RemovalTiming::during_copy) {
+            require(audio.notify_retrace(1,0) && audio.pump() && !observed.offers &&
+                    audio.notify_retrace(2,16666667),"bootstrap PCM did not reach its second notification");
+            remove_on_queue_allocation = logical_device;
+            const bool pumped = audio.pump();
+            require(removal_posted,"the first SDL PCM queue copy did not see the removal event");
+            require(observed.last_endpoint_submit.result == ga::Output::Submit::failed,
+                    "Host reported a committed PCM copy as playable after the endpoint failed");
+            require(!pumped && audio.error() == ga::DriverError::output,
+                    "the terminal SDL playback failure did not fail GAME's submission");
+            expected_frames = 640; // The real silent bootstrap block.
+            expected_offers = 1;
+            require(observed.silent_bootstrap && observed.frames == expected_frames && !session.native_ai_frames(),
+                    "the failed copy lost acknowledged frames or credited them as playable");
+        } else {
+            require(push_logical_removal(logical_device),"SDL rejected the synthetic logical playback removal event");
+            require(!audio.notify_retrace(1,0) && audio.error() == ga::DriverError::output,
+                    "GAME did not observe the actual SDL endpoint loss as an output failure");
+        }
+        require(!audio.pump() && observed.offers == expected_offers && session.accepted_frames() == expected_frames &&
+                session.service().has_lease(),"SDL endpoint loss retried or lost ownership of retained PCM");
         require(!audio.retire() && audio.error() == ga::DriverError::output && !observed.finishes && !observed.polls,
                 "retirement replaced the endpoint failure or tried to drain the unavailable producer");
     });
@@ -332,12 +376,14 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
     const auto closed = host->shutdown();
     require(!closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::stream_drained,
             "main did not release the actual endpoint after GAME drain and join");
-    exercise_audio_owner_loss(snapshot,host_data/"endpoint-loss");
+    exercise_audio_owner_loss(snapshot,host_data/"endpoint-loss",RemovalTiming::before_retrace);
+    exercise_audio_owner_loss(snapshot,host_data/"endpoint-loss-after-copy",RemovalTiming::during_copy);
     std::cout << "native_audio_owner=passed cue=title_song_0x19 accepted_dummy_PCM_frames=" << accepted_frames
               << " cue_non_silent_frames_before_stop=" << cue_frames
               << " cold_bootstrap=actual_gated main_platform_calls_during_game=0"
                  " GAME_RSP=retired SDL=stream_drained_after_join physical_playback=not_claimed"
-                 " synthetic_logical_removal=GAME_observed_Host_first_audio_fault_retained_after_close\n";
+                 " synthetic_logical_removal=GAME_observed_Host_first_audio_fault_retained_after_close"
+                 " removal_during_copy=640_frames_acknowledged_no_AI_credit_no_retry\n";
     return 0;
 }
 void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::filesystem::path& profile,
@@ -1463,6 +1509,7 @@ int main(int argc,char** argv) {
                               mode == u8"audio-owner"?Scenario::audio_owner:
                               mode == u8"audio-owner-stall-reset"?Scenario::audio_owner_stall_reset:Scenario::roundtrip;
         const std::filesystem::path root(argv[2]);
+        if (scenario == Scenario::audio_owner) install_audio_owner_allocator();
         const auto status = run(std::filesystem::path(argv[1]),root,scenario);
         if (scenario == Scenario::reset_live_offsets) check_existing_profile(root/"profile");
         return status;

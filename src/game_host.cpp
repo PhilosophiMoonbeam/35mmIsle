@@ -215,8 +215,15 @@ struct Host::Impl {
     static NativeOutput::Acceptance submit_output(void* owner, std::span<const std::int16_t> samples) noexcept {
         auto& self = *static_cast<Impl*>(owner);
         const auto result = self.output.try_submit(samples);
-        if (result == Output::Submit::accepted)
-            return {NativeOutput::Submit::accepted, static_cast<std::uint32_t>(samples.size() / 2)};
+        if (result == Output::Submit::accepted) {
+            const auto frames = static_cast<std::uint32_t>(samples.size() / 2);
+            // SDL already copied the block even when unlock or playback priming fails.
+            if (self.output.state() == Output::State::failed) {
+                self.audio_failure("SDL audio playback failed after submission");
+                return {NativeOutput::Submit::failed, frames};
+            }
+            return {NativeOutput::Submit::accepted, frames};
+        }
         if (result == Output::Submit::would_block) return {NativeOutput::Submit::would_block, 0};
         self.audio_failure("SDL audio submission failed");
         return {};

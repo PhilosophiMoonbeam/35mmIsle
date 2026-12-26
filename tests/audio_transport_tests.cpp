@@ -326,6 +326,57 @@ std::string command() {
     require(bool(std::getline(std::cin, line)) && !line.empty(), "isolated routing controller closed before completing the protocol");
     return line;
 }
+void priming_migration() {
+    // A private daemon changes the default while the single actual output is
+    // still paused. Reopen its new physical endpoint with a larger period.
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio", "this test requires the isolated PulseAudio backend");
+    const char* name = SDL_GetAudioDeviceName(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    require(name != nullptr, "opening default must have an identity");
+    const std::string opening_name(name);
+    std::cout << "STARTUP_DEFAULT\t" << opening_name << std::endl;
+    const auto destination = command();
+    require(destination != opening_name, "startup migration requires distinct endpoints");
+    require(SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256"), "select smaller opening period");
+    constexpr int source_rate = 32006;
+    constexpr std::size_t bound = 16384;
+    Output output;
+    opened(output, {source_rate, bound, 0, true});
+    const auto logical = output.info().logical_device;
+    const auto opening = output.info().device;
+    const int opening_period = output.info().device_buffer_frames;
+    const auto input_frames = [](const SDL_AudioSpec& device, int period, int conversion_rate) {
+        return (std::uint64_t{static_cast<unsigned>(period)} * source_rate + device.freq - 1) /
+            device.freq + (source_rate == conversion_rate ? 0 : 7);
+    };
+    const auto before = input_frames(opening, opening_period, output.info().stream_output.freq);
+    require(before > 1 && before < bound, "opening period must fit preroll test bound");
+    const std::vector<std::int16_t> leading(static_cast<std::size_t>(before - 1) * 2, 2048);
+    require(output.try_submit(leading) == Output::Submit::accepted, "queue input on the opening default");
+    require_priming(output, static_cast<std::size_t>(before - 1));
+    require(SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024"), "select larger destination period");
+    std::cout << "STARTUP_OPEN\t" << logical << std::endl;
+    require(command() == "MIGRATE", "expected an actual default migration while paused");
+    until([&] { return named(logical, destination); }, "paused logical device did not migrate");
+    SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+    SDL_AudioSpec live{};
+    int live_period = 0;
+    require(SDL_GetAudioDeviceFormat(logical, &live, &live_period) && live.freq > 0 && live_period > 0,
+            "read actual migrated callback period");
+    const auto after = input_frames(live, live_period, live.freq);
+    require(after > before && after <= bound, "destination period must require more source frames");
+    std::cout << "STARTUP_PERIODS\t" << opening_period << '/' << before << '\t' << live_period << '/' << after << std::endl;
+    const std::array<std::int16_t, 2> frame{4096, -4096};
+    require(output.try_submit(frame) == Output::Submit::accepted, "accept the frame after default migration");
+    require(output.query().paused && SDL_AudioDevicePaused(logical),
+            "paused migration resumed on the smaller opening period");
+    require_priming(output, static_cast<std::size_t>(before));
+    const std::vector<std::int16_t> remainder(static_cast<std::size_t>(after - before) * 2, -2048);
+    require(output.try_submit(remainder) == Output::Submit::accepted && !output.query().paused,
+            "accumulating one migrated period releases the startup pause");
+    finish(output, after);
+    std::cout << "STARTUP_MIGRATION_PASS" << std::endl;
+}
+
 void routing() {
     // An external private-daemon fixture owns all backend configuration. The
     // first endpoint is discovered, never assumed from PulseAudio list order.
@@ -387,15 +438,19 @@ struct SdlLifetime {
 
 int main(int argc, char** argv) {
     try {
-        const bool route = argc == 2 && std::string_view(argv[1]) == "--routing";
-        require(argc == 1 || route, "usage: audio-transport-tests [--routing]");
-        if (!route) {
+        const std::string_view option = argc == 2 ? argv[1] : "";
+        const bool route = option == "--routing";
+        const bool migrate = option == "--startup-migration";
+        require(argc == 1 || route || migrate, "usage: audio-transport-tests [--routing|--startup-migration]");
+        if (!route && !migrate) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
         }
         SdlLifetime lifetime;
         require(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS), SDL_GetError());
-        if (route) routing(); else dummy();
+        if (route) routing();
+        else if (migrate) priming_migration();
+        else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";
         return 0;
     } catch (const std::exception& error) {

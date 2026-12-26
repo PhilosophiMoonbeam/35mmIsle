@@ -64,7 +64,7 @@ bool SdlAudioOutput::consume_removal() noexcept {
 }
 
 void SdlAudioOutput::cleanup() noexcept {
-    prime_source_frames_ = 0;
+    priming_ = false;
     if (watching_) {
         // SDL 3.4.2 SDL_eventwatch.c holds the same watch-list mutex throughout
         // dispatch and removal. On this non-callback owner, removal fences any
@@ -196,18 +196,8 @@ bool SdlAudioOutput::open(Config config) noexcept {
         cleanup();
         return false;
     }
-    if (config.prime_on_start) {
-        // All terms are positive SDL ints. The product, ceil and small padding
-        // fit in uint64_t without narrowing even when the target exceeds the bound.
-        static_assert(std::numeric_limits<int>::digits <= 31);
-        const auto source_ticks = static_cast<std::uint64_t>(info_.device_buffer_frames) *
-            static_cast<std::uint64_t>(config.source_rate);
-        const auto rate = static_cast<std::uint64_t>(info_.device.freq);
-        prime_source_frames_ = source_ticks / rate + (source_ticks % rate != 0);
-        // SDL 3.4.2 holds up to seven source frames of right-hand resampler
-        // lookahead before flush. No lookahead is needed for matching rates.
-        if (source.freq != info_.stream_output.freq) prime_source_frames_ += 7;
-    } else {
+    priming_ = config.prime_on_start;
+    if (!priming_) {
         if (!SDL_ResumeAudioStreamDevice(stream_)) {
             fail_sdl("SDL_ResumeAudioStreamDevice");
             cleanup();
@@ -268,6 +258,29 @@ SdlAudioOutput::Queue SdlAudioOutput::query() noexcept {
     return {true, queued, available, accepted_source_frames_, paused_};
 }
 
+void SdlAudioOutput::maybe_resume_primed(std::size_t queued) noexcept {
+    // A default logical stream can migrate while paused, including to a new
+    // period at the same rate. SDL binds the converted output to the current
+    // physical device rate. Sample this pair with no stream lock held.
+    SDL_AudioSpec device{};
+    int period = 0;
+    if (!SDL_GetAudioDeviceFormat(info_.logical_device, &device, &period)) {
+        if (consume_removal()) fail_sdl("SDL_GetAudioDeviceFormat");
+        return;
+    }
+    if (!consume_removal()) return;
+    if (device.freq <= 0 || period <= 0) {
+        fail(ErrorKind::invalid_state, "validate live playback period", "SDL returned an invalid playback rate or period");
+        return;
+    }
+    static_assert(std::numeric_limits<int>::digits <= 31);
+    const auto ticks = static_cast<std::uint64_t>(period) * static_cast<std::uint64_t>(info_.source.freq);
+    const auto rate = static_cast<std::uint64_t>(device.freq);
+    // SDL 3.4.2 resampling can retain up to seven right-hand source frames.
+    const auto target = ticks / rate + (ticks % rate != 0) + (info_.source.freq == device.freq ? 0 : 7);
+    if (queued >= target) resume();
+}
+
 SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> samples) noexcept {
     if (!require_stream("try_submit")) return Submit::error;
     if (state_ != State::ready) {
@@ -294,7 +307,7 @@ SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> 
         }
         if (available > 0) {
             // Release only the startup pause so SDL can make room.
-            if (!consume_removal() || (prime_source_frames_ && !resume())) return Submit::error;
+            if (!consume_removal() || (priming_ && !resume())) return Submit::error;
             return Submit::would_block;
         }
         // SDL can retain input until more arrives for resampling. Recheck after
@@ -328,13 +341,13 @@ SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> 
     // Once copied, unlock or playback startup failure cannot return ownership
     // to the caller. Report acceptance and retain any failure for the owner.
     accepted_source_frames_ += frames;
-    if (state_ == State::ready && prime_source_frames_ && queued + frames >= prime_source_frames_) resume();
+    if (state_ == State::ready && priming_) maybe_resume_primed(queued + frames);
     return Submit::accepted;
 }
 
 bool SdlAudioOutput::pause() noexcept {
     if (!require_stream("pause")) return false;
-    prime_source_frames_ = 0;
+    priming_ = false;
     if (!paused_) {
         if (!SDL_PauseAudioStreamDevice(stream_)) return fail_sdl("SDL_PauseAudioStreamDevice");
         paused_ = true;
@@ -344,7 +357,7 @@ bool SdlAudioOutput::pause() noexcept {
 
 bool SdlAudioOutput::resume() noexcept {
     if (!require_stream("resume")) return false;
-    prime_source_frames_ = 0;
+    priming_ = false;
     if (paused_) {
         if (!SDL_ResumeAudioStreamDevice(stream_)) return fail_sdl("SDL_ResumeAudioStreamDevice");
         paused_ = false;
@@ -357,7 +370,7 @@ bool SdlAudioOutput::finish_input() noexcept {
     if (state_ == State::draining || state_ == State::stream_drained) return true;
     if (!SDL_FlushAudioStream(stream_)) return fail_sdl("SDL_FlushAudioStream");
     state_ = State::draining;
-    if (prime_source_frames_) return resume();
+    if (priming_) return resume();
     return consume_removal();
 }
 

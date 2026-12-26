@@ -42,7 +42,7 @@ public:
         // when the default changes. Nonzero must be a currently enumerated
         // physical playback ID; opening/removal never falls back to another ID.
         SDL_AudioDeviceID physical_device = 0;
-        // Leave playback paused while accumulating one nominal device period.
+        // Leave playback paused while accumulating one current device period.
         bool prime_on_start = false;
     };
     struct Info {
@@ -122,6 +122,7 @@ private:
     bool consume_removal() noexcept;
     bool require_stream(const char* operation) noexcept;
     bool queued_frames(std::size_t& frames) noexcept;
+    void maybe_resume_primed(std::size_t queued) noexcept;
     bool fail(ErrorKind kind, const char* operation, const char* message) noexcept;
     bool fail_sdl(const char* operation) noexcept;
     void cleanup() noexcept;
@@ -131,9 +132,7 @@ private:
     Error error_{};
     Info info_{};
     std::uint64_t accepted_source_frames_ = 0;
-    // Nonzero only while startup owns the pause.
-    std::uint64_t prime_source_frames_ = 0;
-    bool owns_audio_ = false, watching_ = false, paused_ = false;
+    bool owns_audio_ = false, watching_ = false, paused_ = false, priming_ = false;
     CloseResult close_result_{};
     // The watch touches only these atomics, never owner state/stream/producer.
     std::atomic<SDL_AudioDeviceID> watched_physical_{0}, watched_logical_{0};

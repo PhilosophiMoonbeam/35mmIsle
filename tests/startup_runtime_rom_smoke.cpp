@@ -380,7 +380,7 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
         }
         std::cout << '\n';
     };
-    std::uint64_t ns = 0, paused_updates = 0, reset_vi = 0, tasks = 0;
+    std::uint64_t ns = 0, paused_updates = 0, title_updates = 0, reset_vi = 0, tasks = 0;
     std::uint64_t fence_vi = 0, fence_elapsed = 0, fence_tasks = 0, fence_releases = 0, fence_frames = 0;
     std::uint64_t fence_offers = 0, fence_endpoint_blocks = 0, last_progress_vi = 0;
     bool stalled = false;
@@ -698,11 +698,12 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
         // Do not wait out the first full cue to make its old graph cheaper to
         // retire. Both Title CSPs and its ambient request belong to that cue.
         std::uint32_t aux_tempo = 0;
-        bool ambient_requested = false;
+        unsigned ambient_slot = ga::sound_slots;
         for (unsigned slot = 0; slot < ga::sound_slots; ++slot)
-            ambient_requested |= session.playing_sound(slot) == 0x2c;
+            if (session.playing_sound(slot) == 0x2c) ambient_slot = slot;
+        const auto ambient_request = session.sound_request_serial(ambient_slot);
         require(session.bgm_playing(1) && session.get_bgm_tempo(1,aux_tempo) == isle::audio::Error::none &&
-                aux_tempo && ambient_requested,"first live Title mix lacked its auxiliary CSP or ambient request");
+                aux_tempo && ambient_request,"first live Title mix lacked its auxiliary CSP or ambient request");
         checked(clock.request_pause());
         require(clock.poll().kind == h::ActionKind::paused,"GTL did not pause at the returned Source fence");
         fence_vi = last_progress_vi = observed.vi;
@@ -750,6 +751,20 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
         require(hold.release_vi >= hold.prefix_vi+hold.hold_vis+1 &&
                 hold.withheld_offers >= 1+2*hold.hold_vis && observed.frames > fence_frames,
                 "three-notification suffix hold or independent SDL progress was not witnessed");
+        constexpr auto looping_sfx = 14; // Indefinitely looped SFX, unrelated to Title.
+        int replacement_slot = -1;
+        require(!session.sound_request_serial(ambient_slot) &&
+                session.play_sound(looping_sfx,{},replacement_slot) == isle::audio::Error::none &&
+                replacement_slot == static_cast<int>(ambient_slot),
+                "fresh audio did not reuse the original Title ambient GAME slot");
+        const auto replacement_request = session.sound_request_serial(ambient_slot);
+        require(replacement_request && replacement_request != ambient_request,
+                "reused GAME slot retained the old Title request identity");
+        const auto replacement_intact = [&] {
+            return session.playing_sound(ambient_slot) == looping_sfx &&
+                session.sound_request_serial(ambient_slot) == replacement_request;
+        };
+        const auto replacement_start_frames = observed.non_silent_frames;
         checked(clock.resume());
         require(clock.poll().kind == h::ActionKind::wait && runtime->updates() == paused_updates,
                 "Source resumed from a stale GTL offer");
@@ -760,6 +775,43 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
                 clock.stats().updates == gtl.updates+1,"Source did not resume exactly once on a fresh actual VI");
         require(clock.poll().kind == h::ActionKind::wait,"GTL scheduled unplanned work after the resumed Title update");
         trace("resumed",ns,runtime->updates());
+        // Keep the same Title alive, with real updates but no additional draw.
+        checked(clock.set_intervals(1,900));
+        const auto binding_limit = elapsed_vis+phase_vis;
+        while (observed.non_silent_frames-replacement_start_frames < 1024)
+            next_title_update(binding_limit,"replacement did not produce nonzero checked dummy PCM");
+        require(!session.bgm_playing(0) && !session.bgm_playing(1) && replacement_intact(),
+                "post-reset audio did not isolate the replacement SFX");
+        for (unsigned slot = 0; slot < ga::sound_slots; ++slot)
+            if (slot != ambient_slot)
+                require(!session.sound_request_serial(slot),"another SFX obscured the replacement binding witness");
+
+        // Thunder at 750, 792 and 840 is independently observable via three
+        // distinct requests. The third comes from the same real Title case
+        // as rain Stop; neither host VIs nor animation time count that case.
+        unsigned thunder_requests = 0;
+        std::uint64_t last_thunder = 0;
+        const auto late_cue_limit = elapsed_vis+900;
+        while (thunder_requests < 3) {
+            next_title_update(late_cue_limit,"Title did not reach its third thunder cue");
+            auto newest = last_thunder;
+            for (unsigned slot = 0; slot < ga::sound_slots; ++slot)
+                if (session.playing_sound(slot) == 0x18)
+                    newest = std::max(newest,session.sound_request_serial(slot));
+            if (newest != last_thunder) {
+                ++thunder_requests;
+                last_thunder = newest;
+            }
+            require(replacement_intact(),thunder_requests == 3
+                    ? "Title's delayed ambient Stop retired the exact-slot replacement at the third thunder"
+                    : "exact-slot replacement did not survive until Title's third thunder");
+            const auto view = runtime->view();
+            require(view.title && view.title->active(),"Title movie ended before the delayed ambient Stop boundary");
+        }
+        next_title_update(late_cue_limit,"Title did not advance past the delayed ambient Stop boundary");
+        require(replacement_intact(),"exact-slot replacement was lost after the delayed ambient Stop boundary");
+        title_updates = runtime->updates();
+        trace("ambient_stop_boundary_passed",ns,title_updates);
         stop_clock();
         require(clock.drawn_frames() == 1 && clock.stats().submissions == 1 && clock.stats().terminals == 1,
                 "Title GTL admission did not retire exactly one actual draw");
@@ -786,7 +838,7 @@ void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::
     require(session.state() == ga::Session::State::drained && !service.has_lease() && service.voices_retired() &&
             observed.finishes == 1 && observed.polls && observed.last_poll == ga::Output::State::drained,
             "actual final finish/poll left a stream, PCM or client owner live");
-    trace("drained",ns,paused_updates+1);
+    trace("drained",ns,title_updates);
     require(audio.retire(),audio.message());
 }
 
@@ -810,7 +862,8 @@ int run_audio_owner_stall_reset(const isle::rom::Snapshot& snapshot, const std::
     require(!closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::stream_drained,
             "main did not close the real SDL stream after GAME Driver retirement and join");
     std::cout << "native_audio_owner_stall_reset=passed startup_runtime=actual title_mix=nonzero_checked_dummy_PCM"
-                 " prefix_frames=7 withheld_VIs=3 SDL=stream_drained_after_join"
+                 " prefix_frames=7 withheld_VIs=3 exact_slot_reuse=survived_Title_ambient_stop"
+                 " SDL=stream_drained_after_join"
                  " raw_payload=none Original_and_physical_playback=not_claimed\n";
     return 0;
 }

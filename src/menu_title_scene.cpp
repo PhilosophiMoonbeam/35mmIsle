@@ -11,6 +11,7 @@ namespace isle::menu::scene {
 struct Title::Impl {
     struct ModelCallback { Impl* owner = nullptr; animation::InstanceHandle instance; };
     struct LabelCallback { Impl* owner = nullptr; IsleGameSprite* sprite = nullptr; };
+    struct SoundRequest { int slot = -1; std::uint64_t serial = 0; };
     ::isle::scene::Services& s;
     const Catalog& catalog;
     std::array<IsleGameObject*, 5> objects{};
@@ -29,7 +30,7 @@ struct Title::Impl {
     std::int32_t state = 0;
     std::uint32_t counter = 0;
     float last_time = 0;
-    int ambient = -1, voice = -1, wing = -1;
+    SoundRequest ambient, voice, wing;
     bool active = false, animations_started = false;
 
     explicit Impl(::isle::scene::Services& services, const Catalog& resources)
@@ -203,6 +204,14 @@ struct Title::Impl {
     int sound(std::uint32_t id, std::uint16_t volume, std::uint8_t pan, float pitch, std::uint8_t reverb) noexcept {
         return s.play_sound(id, {volume, pan, reverb, pitch});
     }
+    SoundRequest retained_sound(std::uint32_t id, std::uint16_t volume, std::uint8_t pan, float pitch, std::uint8_t reverb) noexcept {
+        const auto slot = sound(id, volume, pan, pitch, reverb);
+        return slot < 0 ? SoundRequest{} : SoundRequest{slot, s.audio.sound_request_serial(static_cast<unsigned>(slot))};
+    }
+    bool owns(SoundRequest request) const noexcept {
+        // A restart or a steal can reuse the GAME slot before the next Title cue.
+        return request.serial != 0 && s.audio.sound_request_serial(static_cast<unsigned>(request.slot)) == request.serial;
+    }
     void audio_tick() noexcept {
         std::int32_t source_result = -1;
         switch (counter) {
@@ -210,41 +219,49 @@ struct Title::Impl {
             s.check(s.audio.play_song(0, 0x19), "title main song");
             s.check(s.audio.bgm_volume(1, 0x1000), "title auxiliary initial volume");
             s.check(s.audio.play_song(1, 0x14), "title auxiliary song");
-            ambient = sound(0x2c, 0x2000, 0x40, 1.0f, 30);
+            ambient = retained_sound(0x2c, 0x2000, 0x40, 1.0f, 30);
             break;
         case 2:
             s.check(s.audio.bgm_volume(1, 0x6400, 60), "title auxiliary swell");
-            s.ramp_sound_volume(ambient, 0x2000, 0x4800, 60, &source_result);
+            if (owns(ambient)) s.ramp_sound_volume(ambient.slot, 0x2000, 0x4800, 60, &source_result);
             break;
         case 70:
-            s.ramp_sound_volume(ambient, 0x4800, 0x2000, 600, &source_result);
-            s.ramp_sound_pan(ambient, 0x40, 0, 400, &source_result);
+            if (owns(ambient)) {
+                s.ramp_sound_volume(ambient.slot, 0x4800, 0x2000, 600, &source_result);
+                s.ramp_sound_pan(ambient.slot, 0x40, 0, 400, &source_result);
+            }
             break;
         case 750:
             sound(0x18, 0x3800, 0, 1.0f, 0);
-            s.ramp_sound_volume(ambient, 0x2000, 0x400, 90, &source_result);
+            if (owns(ambient)) s.ramp_sound_volume(ambient.slot, 0x2000, 0x400, 90, &source_result);
             break;
         case 792: sound(0x18, 0x6800, 0x40, 1.0f, 0); break;
         case 840:
             sound(0x18, 0x3800, 0x7f, 1.0f, 0);
-            s.check(s.audio.stop_sound(static_cast<unsigned>(ambient)), "title ambient stop");
+            if (owns(ambient)) s.check(s.audio.stop_sound(static_cast<unsigned>(ambient.slot)), "title ambient stop");
             break;
         case 880: case 920: sound(0x18, 0x2000, 0x40, 1.0f, 0); break;
         case 960: case 1040: sound(0x18, 0x3800, 0x40, 1.0f, 0); break;
         case 1000: case 1080: sound(0x18, 0x4000, 0x40, 1.0f, 0); break;
         case 1110: sound(0x18, 0x3000, 0x40, 1.0f, 0); break;
         case 1690:
-            voice = sound(0x12, 0x6800, 0x14, 1.0f, 10);
+            voice = retained_sound(0x12, 0x6800, 0x14, 1.0f, 10);
             s.check(s.audio.bgm_volume(1, 0, 30), "title auxiliary duck");
             break;
-        case 1700: s.ramp_sound_pan(voice, 0x18, 0x5e, 30, &source_result); break;
-        case 1740: wing = sound(0x75, 0x3800, 40, 1.0f, 30); break;
-        case 1750: s.ramp_sound_pan(wing, 0x2c, 0x7c, 20, &source_result); break;
+        case 1700:
+            if (owns(voice)) s.ramp_sound_pan(voice.slot, 0x18, 0x5e, 30, &source_result);
+            break;
+        case 1740: wing = retained_sound(0x75, 0x3800, 40, 1.0f, 30); break;
+        case 1750:
+            if (owns(wing)) s.ramp_sound_pan(wing.slot, 0x2c, 0x7c, 20, &source_result);
+            break;
         case 1830: sound(0x12, 0x4000, 0x40, 0.9f, 20); break;
         case 1900: case 1960: case 2020: case 2140: case 2200: case 2260:
             sound(0, 0x7fff, 0x40, 1.0f, 10); break;
-        case 2320: voice = sound(0x9b, 0x6000, 0x36, 0.7f, 40); break;
-        case 2330: s.ramp_sound_pan(voice, 0x36, 0x0e, 40, &source_result); break;
+        case 2320: voice = retained_sound(0x9b, 0x6000, 0x36, 0.7f, 40); break;
+        case 2330:
+            if (owns(voice)) s.ramp_sound_pan(voice.slot, 0x36, 0x0e, 40, &source_result);
+            break;
         case 2370: sound(0x9b, 0x4800, 0x18, 0.7f, 20); break;
         case 2410: sound(0x9b, 0x3c00, 0x5e, 1.0f, 30); break;
         case 2450: sound(0x9b, 0x2c00, 0x0e, 0.7f, 30); break;
@@ -314,7 +331,7 @@ struct Title::Impl {
             state = 0;
             counter = 0;
             last_time = 0;
-            ambient = voice = wing = -1;
+            ambient = voice = wing = {};
             if (!prefix()) return false;
             const IsleGameCameraParameters* parameters = nullptr;
             if (!s.check(isle_game_camera_parameters(s.game, camera, &parameters), "title initial camera")) return false;

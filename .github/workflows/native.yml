@@ -477,17 +477,23 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             ninja-build pkg-config patchelf binutils libzip-dev zipcmp zipmerge ziptool nlohmann-json3-dev libtinyxml2-dev libspdlog-dev \
             libgl-dev libopengl-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan1 \
-            libasound2-dev libpulse-dev \
+            libasound2-dev libpulse-dev pulseaudio pulseaudio-utils \
             libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libudev-dev xvfb xauth
-      - name: Build and install pinned SDL3 outside the source tree
+      - name: Build and install pinned SDL3 with the PulseAudio fix
+        shell: bash
         run: |
-          cmake -S build-dependencies/SDL -B "$RUNNER_TEMP/sdl-build" -G Ninja \
+          set -euo pipefail
+          sdl_source=build-dependencies/SDL
+          [[ "$(git -C "$sdl_source" rev-parse HEAD)" == 683181b47cfabd293e3ea409f838915b8297a4fd ]]
+          [[ -z "$(git -C "$sdl_source" status --porcelain)" ]]
+          git -C "$sdl_source" apply --whitespace=error "$GITHUB_WORKSPACE/cmake/patches/sdl-pulse-missing-default.patch"
+          cmake -S "$sdl_source" -B "$RUNNER_TEMP/sdl-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/host-prefix" \
             -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF \
             -DSDL_INSTALL=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
-            -DSDL_X11=ON -DSDL_WAYLAND=OFF -DSDL_OPENGL=ON -DSDL_OPENGLES=ON
+            -DSDL_X11=ON -DSDL_WAYLAND=OFF -DSDL_OPENGL=ON -DSDL_OPENGLES=ON -DSDL_PULSEAUDIO=ON
           cmake --build "$RUNNER_TEMP/sdl-build" --parallel 2
           cmake --install "$RUNNER_TEMP/sdl-build"
       - name: Capture actual pinned SDL3 build and installed-byte identities
@@ -565,6 +571,11 @@ jobs:
         run: build/linux-host/35mmisle --help
       - name: Run all Release-active synthetic tests
         run: ctest --test-dir build/linux-host --output-on-failure --no-tests=error
+      - name: Exercise real PulseAudio default loss and reappearance
+        run: >-
+          python3 -B tools/verification_workspace.py --
+          python3 -B "$GITHUB_WORKSPACE/tools/test_pulse_default_loss.py"
+          "$GITHUB_WORKSPACE/build/linux-host/audio-transport-tests"
       - name: Require bounded real renderer submission and owner teardown
         shell: bash
         run: |
@@ -619,6 +630,21 @@ jobs:
           portable="$unpack/$root"
           libraries="$portable/lib/35mmisle"
           unset LD_LIBRARY_PATH LD_PRELOAD
+          python3 -B - "$portable/share/35mmisle/runtime-composition.json" "$RUNNER_TEMP/runtime-sdk-identities.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              libraries = json.load(stream)["linux_bundled_libraries"]
+          with open(sys.argv[2], encoding="utf-8") as stream:
+              sdk = json.load(stream)["libraries"]
+          sdl = [library for library in libraries if library["soname"] == "libSDL3.so.0"]
+          if len(sdl) != 1 or sdl[0]["owner"] != sdk.get(sdl[0]["original_sha256"]):
+              raise SystemExit("Bundled SDL does not match the captured SDK build")
+          source = sdl[0]["owner"]["source"]
+          if not source["tracked_changes"] or source["commit"] != "683181b47cfabd293e3ea409f838915b8297a4fd":
+              raise SystemExit("Bundled SDL is not the patched Linux SDK")
+          PY
           for family in SDL3 zip tinyxml2 spdlog fmt; do
             matches=("$libraries/lib$family.so"*)
             ((${#matches[@]} > 0)) || { echo "Missing bundled application family: $family" >&2; exit 1; }

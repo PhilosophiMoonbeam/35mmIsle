@@ -437,6 +437,62 @@ void routing() {
     pinned.close();
     std::cout << "ROUTING_PASS" << std::endl;
 }
+
+void wait_for_playback_removal(SDL_AudioDeviceID physical) {
+    until([&] {
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
+                !event.adevice.recording && event.adevice.which == physical) return true;
+        }
+        return false;
+    }, "actual last playback endpoint did not disconnect");
+}
+
+void pulse_default_loss() {
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
+            "default loss requires the isolated PulseAudio backend");
+    const auto no_playback = [] {
+        auto* devices = SDL_GetAudioPlaybackDevices(nullptr);
+        const bool empty = devices && devices[0] == 0;
+        SDL_free(devices);
+        return empty;
+    };
+    require(no_playback(), "private server must start without a playback endpoint");
+    Output output;
+    require(!output.open({32006, 256, 0}), "cannot open playback on an empty server");
+    output.close();
+
+    std::cout << "EMPTY" << std::endl;
+    const auto name = command();
+    until([&] { return named(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, name); }, "new default did not reach SDL");
+    const auto original = first_playback(false);
+    opened(output);
+    submit_and_consume(output);
+    std::cout << "REMOVE_DEFAULT" << std::endl;
+    require(command() == "REMOVED", "expected removal of the last endpoint");
+    wait_for_playback_removal(original);
+    require(no_playback(), "SDL must see zero playback endpoints after the removal");
+    const std::array<std::int16_t, 2> pcm{1200, -2300};
+    require(output.try_submit(pcm) == Output::Submit::error &&
+            output.error().kind == Output::ErrorKind::disconnected &&
+            output.poll_drain() == Output::Drain::error,
+            "last Pulse endpoint loss rejects new PCM and drain credit");
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted,
+            "missing Pulse default closes failed and aborted");
+
+    std::cout << "RESTORE_DEFAULT" << std::endl;
+    const auto replacement = command();
+    until([&] { return named(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, replacement); },
+          "SDL did not adopt the recreated default with the same server name");
+    require(first_playback(false) != original, "recreated endpoint must have a new physical SDL identity");
+    opened(output);
+    require(named(output.info().logical_device, replacement), "fresh stream must use the recreated endpoint");
+    submit_and_consume(output);
+    finish(output, 256);
+    std::cout << "PULSE_DEFAULT_LOSS_PASS" << std::endl;
+}
 #ifdef __linux__
 void last_default_loss() {
     // A private anonymous file cannot block the disk mixer waiting for a reader.
@@ -459,15 +515,7 @@ void last_default_loss() {
     require(output.pause() && output.try_submit(pcm) == Output::Submit::accepted && output.resume(),
             "default playback accepts stereo while the endpoint is present");
     require(fcntl(sink.fd, F_ADD_SEALS, F_SEAL_WRITE) == 0, "fail writes at the only backend destination");
-    bool removed = false;
-    until([&] {
-        SDL_Event event{};
-        while (SDL_PollEvent(&event)) {
-            removed |= event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
-                !event.adevice.recording && event.adevice.which == physical;
-        }
-        return removed;
-    }, "actual last playback endpoint did not disconnect");
+    wait_for_playback_removal(physical);
     auto* devices = SDL_GetAudioPlaybackDevices(nullptr);
     const bool empty = devices && devices[0] == 0;
     SDL_free(devices);
@@ -499,9 +547,10 @@ int main(int argc, char** argv) {
 #endif
         const bool route = option == "--routing";
         const bool migrate = option == "--startup-migration";
-        require(argc == 1 || route || migrate,
-                "usage: audio-transport-tests [--routing|--startup-migration|--default-loss (Linux)]");
-        if (!route && !migrate) {
+        const bool pulse_loss = option == "--pulse-default-loss";
+        require(argc == 1 || route || migrate || pulse_loss,
+                "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|--default-loss (Linux)]");
+        if (!route && !migrate && !pulse_loss) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
         }
@@ -509,6 +558,7 @@ int main(int argc, char** argv) {
         require(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS), SDL_GetError());
         if (route) routing();
         else if (migrate) priming_migration();
+        else if (pulse_loss) pulse_default_loss();
         else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";
         return 0;

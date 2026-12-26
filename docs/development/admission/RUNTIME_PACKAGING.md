@@ -301,8 +301,10 @@ not called Release. The record is a bounded candidate inventory, not an
 object-level reproducible-build or fully locked OS/driver attestation.
 
 `capture-sdk` binds actual source checkout/tree, compiler/cache/build recipe and
-equal built/installed DSO bytes. A real pinned SDL3 build/install at
-`683181b47cfabd293e3ea409f838915b8297a4fd` exercises that route. `capture-deb-sdk`
+equal built/installed DSO bytes. Linux CI applies
+`cmake/patches/sdl-pulse-missing-default.patch` to SDL3
+`683181b47cfabd293e3ea409f838915b8297a4fd` before building. The receipt records
+the changed tree, and the archive must select that SDK. `capture-deb-sdk`
 binds explicitly selected extracted ELF files to exact retained regular DEB
 members, archive hashes and declared binary/source package identities. It does
 not fabricate source/compiler evidence or independently authenticate APT/source

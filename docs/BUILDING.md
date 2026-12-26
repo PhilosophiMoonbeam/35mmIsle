@@ -169,6 +169,18 @@ The Linux development run used SDL3 **3.4.2**, OpenGL **and GLES2 development he
 
 Clang **21.1.8** with the local distro fmt **10.1.x** failed in spdlog's compile-time error-handler formatting; this is the [upstream fmt compatibility defect](https://github.com/fmtlib/fmt/issues/4807), not a reason to disable logging, exceptions, format checks or sanitizers. The verified local replacement is stock fmt **11.2.0** ([`40626af88bd7df9a5fb80be7b25ac85b122d6c21`](https://github.com/fmtlib/fmt/tree/40626af88bd7df9a5fb80be7b25ac85b122d6c21)) plus stock spdlog **1.15.3** ([`6fa36017cfd5731d617e1a934f0e5ea9c4445b13`](https://github.com/gabime/spdlog/tree/6fa36017cfd5731d617e1a934f0e5ea9c4445b13)), built with `BUILD_SHARED_LIBS=ON` for fmt and `SPDLOG_BUILD_SHARED=ON`, `SPDLOG_FMT_EXTERNAL=ON` for spdlog. Rebuild spdlog against the selected fmt: replacing headers alone mixes fmt ABI majors, while spdlog retains its existing SONAME.
 
+For current Linux PulseAudio behavior, build SDL from the pinned commit above in
+a dedicated checkout. Apply the repository patch before configuring SDL with
+`-DSDL_PULSEAUDIO=ON` and installing it into that dependency prefix:
+
+```sh
+git -C "$SDL_SOURCE" apply --whitespace=error "$PWD/cmake/patches/sdl-pulse-missing-default.patch"
+```
+
+Stock SDL at that pin can crash when PulseAudio removes its last default
+device. Do not patch a shared system SDK. Verify which SDL library the game
+loads at runtime.
+
 Use **one coherent dependency prefix**, including the unrelated SDK packages. Selecting only `fmt_DIR` and `spdlog_DIR` in an overlay can leave another package's generic include directory ahead of the new headers. For a reused build, rebase every active cached package/include/library binding to the coherent prefix; preserve actual host-system bindings. Verify regenerated compile commands and actual loaded providers, not just package discovery. The local composition keeps both logging DSOs together under `lib` with `$ORIGIN` RUNPATH; the original shared SDK remains unchanged. It passes the full Clang native build, all 63 CTests and actual host logging/teardown execution. This is a verified development composition, not a new cross-platform minimum or a locked release dependency set; the separate Native LeakSanitizer finding is recorded in [component qualification](development/COMPONENTS.md#standalone-end8gallery23credits-components).
 
 ```sh

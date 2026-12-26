@@ -283,6 +283,11 @@
     {"name": "stb_image.h", "repository": "https://github.com/nothings/stb.git", "declared_ref_kind": "commit_scoped_raw_url", "declared_ref": "0bc88af4de5fb022db643c2d8e549a0927749354", "url": "https://raw.githubusercontent.com/nothings/stb/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h", "fallback_url": "https://api.github.com/repos/nothings/stb/contents/stb_image.h?ref=0bc88af4de5fb022db643c2d8e549a0927749354", "resolved_commit": "0bc88af4de5fb022db643c2d8e549a0927749354", "content_sha256": "c54b15a689e6a1f32c75e2ec23afa442e3e0e37e894b73c1974d08679b20dd5c", "enforcement": "TLS_VERIFY on both transports; GitHub Contents API raw response only on HTTP error (status 22); SHA-256 checked before cache reuse or atomic publication", "notice_status": "MIT reported by pinned LUS inventory; final binary notice composition remains release work"}
   ],
   "platform_package_inputs": {
+    "linux_ci_sdl": {
+      "repository": "https://github.com/libsdl-org/SDL",
+      "commit": "683181b47cfabd293e3ea409f838915b8297a4fd",
+      "patch": "cmake/patches/sdl-pulse-missing-default.patch"
+    },
     "shared": [
       {"name": "SDL3", "discovery": "find_package REQUIRED CONFIG COMPONENTS SDL3", "version_constraint": "At least 3.4.2 when checked audio is enabled"},
       {"name": "libzip", "discovery": "find_package REQUIRED", "version_constraint": null},

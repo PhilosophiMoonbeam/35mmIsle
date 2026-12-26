@@ -104,6 +104,36 @@ Error post(Context* context, PlayerId id, PlayerEvent event) noexcept {
     return Error::none;
 }
 
+Error publish_mix(Context* c, PlayerId id, const PlayerEvent& event) noexcept {
+    SfxCheckpoint* player = nullptr;
+    auto error = mutable_player(c, id, player);
+    if (error != Error::none) return error;
+    PlayerSound* sound = nullptr;
+    error = playback(*c, id, *player, event.handle, sound);
+    if (error != Error::none) return error;
+    if (!playing(*sound)) return Error::stale_handle;
+
+    auto& events = player->published_events;
+    for (std::size_t i = player->published_count; i != 0; --i) {
+        const auto& previous = events[i - 1];
+        if (previous.handle.slot != event.handle.slot || previous.handle.generation != event.handle.generation) continue;
+        if (previous.kind != event.kind) {
+            // The two separate ramp lanes commute until an explicit control
+            // or combined spatial update on this playback.
+            if ((previous.kind == PlayerEventKind::mix_pan && event.kind == PlayerEventKind::mix_volume) ||
+                (previous.kind == PlayerEventKind::mix_volume && event.kind == PlayerEventKind::mix_pan)) continue;
+            break;
+        }
+        // Keep the newest event at its actual position relative to other voices.
+        std::move(events.begin() + i, events.begin() + player->published_count, events.begin() + i - 1);
+        events[player->published_count - 1] = event;
+        return Error::none;
+    }
+    if (player->published_count == events.size()) return Error::event_capacity;
+    events[player->published_count++] = event;
+    return Error::none;
+}
+
 Error control_result(PlayerSound& sound, Error error) noexcept {
     if (error == Error::unbound) {
         sound.error = Error::unbound;
@@ -237,7 +267,7 @@ Error apply_event(Context& context, CpuState& state, SfxCheckpoint& player,
         return control_result(sound, detail::fx_voice(context, state, sound.descriptor,
                                                       sound.parameters.fx_mix, time));
     case PlayerEventKind::volume:
-    case PlayerEventKind::spatial_volume:
+    case PlayerEventKind::mix_volume:
     case PlayerEventKind::spatial_volume_pan: {
         sound.desired.volume = event.parameters.volume;
         sound.parameters.volume = event.parameters.volume;
@@ -251,6 +281,7 @@ Error apply_event(Context& context, CpuState& state, SfxCheckpoint& player,
         [[fallthrough]];
     }
     case PlayerEventKind::pan:
+    case PlayerEventKind::mix_pan:
         sound.desired.pan = event.parameters.pan;
         sound.parameters.pan = event.parameters.pan;
         return control_result(sound, detail::pan_voice(context, state, sound.descriptor,
@@ -327,34 +358,28 @@ Error SoundPlayer::stage_stop(SoundHandle handle) noexcept {
     return post(context_, id_, {PlayerEventKind::stop, handle});
 }
 
-Error SoundPlayer::publish_spatial(SoundHandle handle, std::uint16_t volume,
-                                   std::optional<std::uint8_t> pan) noexcept {
-    if (volume > 0x7fff || (pan && *pan > 127)) return Error::invalid_parameter;
-    SfxCheckpoint* player = nullptr;
-    auto error = mutable_player(context_, id_, player);
-    if (error != Error::none) return error;
-    PlayerSound* sound = nullptr;
-    error = playback(*context_, id_, *player, handle, sound);
-    if (error != Error::none) return error;
-    if (!playing(*sound)) return Error::stale_handle;
-
-    const auto kind = pan ? PlayerEventKind::spatial_volume_pan : PlayerEventKind::spatial_volume;
-    PlayerEvent event{kind, handle};
+Error SoundPlayer::publish_volume(SoundHandle handle, std::uint16_t volume) noexcept {
+    if (volume > 0x7fff) return Error::invalid_parameter;
+    PlayerEvent event{PlayerEventKind::mix_volume, handle};
     event.parameters.volume = volume;
-    event.parameters.pan = pan.value_or(64);
-    auto& events = player->published_events;
-    for (std::size_t i = player->published_count; i != 0; --i) {
-        const auto& previous = events[i - 1];
-        if (previous.handle.slot != handle.slot || previous.handle.generation != handle.generation) continue;
-        if (previous.kind != kind) break; // Preserve explicit controls and lifecycle order.
-        // Keep the newest event at its actual position relative to other voices.
-        std::move(events.begin() + i, events.begin() + player->published_count, events.begin() + i - 1);
-        events[player->published_count - 1] = event;
-        return Error::none;
-    }
-    if (player->published_count == events.size()) return Error::event_capacity;
-    events[player->published_count++] = event;
-    return Error::none;
+    return publish_mix(context_, id_, event);
+}
+
+Error SoundPlayer::publish_pan(SoundHandle handle, std::uint8_t pan) noexcept {
+    if (pan > 127) return Error::invalid_parameter;
+    PlayerEvent event{PlayerEventKind::mix_pan, handle};
+    event.parameters.pan = pan;
+    return publish_mix(context_, id_, event);
+}
+
+Error SoundPlayer::publish_spatial(SoundHandle handle, std::uint16_t volume,
+                                  std::optional<std::uint8_t> pan) noexcept {
+    if (!pan) return publish_volume(handle,volume);
+    if (volume > 0x7fff || *pan > 127) return Error::invalid_parameter;
+    PlayerEvent event{PlayerEventKind::spatial_volume_pan, handle};
+    event.parameters.volume = volume;
+    event.parameters.pan = *pan;
+    return publish_mix(context_, id_, event);
 }
 
 Error SoundPlayer::set_priority(SoundHandle handle, std::int16_t priority) noexcept {

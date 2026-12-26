@@ -736,6 +736,43 @@ void rainbow_mix_survives_output_backpressure(bool flute) {
           "resumed BGM closes the normal checked output without abandoning PCM");
 }
 
+void paired_sound_ramps_survive_output_backpressure() {
+    Consumer sink;
+    sink.limit = 1024;
+    auto made = make(sink);
+    if (!made) { check(false, "paired SFX fixture initializes"); return; }
+    auto& session = *made.session;
+    int slot = -1;
+    if (session.play_sound(0, {}, slot) != a::Error::none || slot < 0) {
+        check(false, "paired ramps acquire a playback subject"); return;
+    }
+    const auto voice = static_cast<unsigned>(slot);
+    std::uint64_t tick = 0;
+    const auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 16666667); };
+    for (unsigned i = 0; i < 6; ++i) if (!step()) return;
+    sink.limit = 0;
+    if (!step()) return;
+    const auto before = session.accepted_frames();
+    const auto epoch = session.source_frame_epoch();
+    const auto request = session.sound_request_serial(voice);
+    check(session.service().has_lease() && request != 0, "both ramps target a live SFX while output retains a block");
+    for (unsigned i = 0; i < 200; ++i) {
+        if (session.sound_volume(voice, 0x7000u - i * 120u) != a::Error::none ||
+            session.sound_pan(voice, 44u + i * 30u / 199u) != a::Error::none) {
+            check(false, "overlapping authored gain and pan targets must not exhaust SFX events");
+            session.abandon_pcm(); return;
+        }
+        if (!step()) return;
+    }
+    check(session.source_frame_epoch() == epoch && session.accepted_frames() == before &&
+          session.sound_request_serial(voice) == request, "paired ramps preserve the original playback and PCM lease");
+    check(session.stop_sound(voice) == a::Error::none, "a discrete Stop still fits after the paired ramps");
+    sink.limit = 1024;
+    if (!step()) return;
+    check(session.source_frame_epoch() > epoch && session.accepted_frames() > before &&
+          session.sound_request_serial(voice) == 0, "queued Stop and held PCM retire in the normal resume path");
+}
+
 void stop_restart_and_drain() {
     Consumer sink; sink.limit = 1024;
     auto made = make(sink); if (!made) { check(false, "stop owner initializes"); return; }
@@ -1168,6 +1205,7 @@ void live_priority_steal_retirement() {
 int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
     rainbow_mix_survives_output_backpressure(false); rainbow_mix_survives_output_backpressure(true);
+    paired_sound_ramps_survive_output_backpressure();
     repeated_sfx_cancellation_preserves_owned_pcm();
     tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
     stop_retargets_the_natural_release();

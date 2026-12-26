@@ -1,7 +1,16 @@
 diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pulseaudio.c
 --- a/src/audio/pulseaudio/SDL_pulseaudio.c
 +++ b/src/audio/pulseaudio/SDL_pulseaudio.c
-@@ -420,14 +420,15 @@ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
+@@ -59,7 +59,8 @@ static SDL_AtomicInt pulseaudio_hotplug_thread_active;
+ static char *default_sink_path = NULL;
+ static char *default_source_path = NULL;
+ static bool default_sink_changed = false;
+ static bool default_source_changed = false;
++static bool hotplug_lookup_pending = false;
+ 
+ 
+ static const char *(*PULSEAUDIO_pa_get_library_version)(void);
+@@ -420,14 +421,15 @@ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
      PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
  
 -    while (!SDL_GetAtomicInt(&device->shutdown) && (h->bytes_requested == 0)) {
@@ -22,7 +31,25 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
      }
  
      PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
-@@ -877,27 +878,30 @@ static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_last, void *data)
+@@ -862,15 +864,17 @@ static void AddPulseAudioDevice(const bool recording, const char *description, const char *name, const uint32_t index, const pa_sample_spec *sample_spec)
+ static void SinkInfoCallback(pa_context *c, const pa_sink_info *i, int is_last, void *data)
+ {
+     if (i) {
+         AddPulseAudioDevice(false, i->description, i->name, i->index, &i->sample_spec);
++        hotplug_lookup_pending = true;
+     }
+     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+ }
+ 
+ // This is called when PulseAudio adds a recording ("source") device.
+ static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_last, void *data)
+ {
+     // Maybe skip "monitor" sources. These are just output from other sinks.
+     if (i && (include_monitors || (i->monitor_of_sink == PA_INVALID_INDEX))) {
+         AddPulseAudioDevice(true, i->description, i->name, i->index, &i->sample_spec);
++        hotplug_lookup_pending = true;
+     }
+@@ -877,27 +881,31 @@ static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_last, void *data)
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
  
@@ -66,11 +93,12 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +    if (i) {
 +        UpdateDefaultDevicePath(i->default_sink_name, &default_sink_path, &default_sink_changed);
 +        UpdateDefaultDevicePath(i->default_source_name, &default_source_path, &default_source_changed);
++        hotplug_lookup_pending = true;
 +    }
  
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
-@@ -905,7 +909,13 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
+@@ -905,7 +913,13 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
 +typedef struct PulseDeviceIndex
 +{
 +    uint32_t index;
@@ -86,7 +114,7 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +    return (device->recording == key->recording) && (handle->device_index == key->index);
  }
  
-@@ -913,7 +923,8 @@ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
+@@ -913,7 +927,8 @@ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
  {
      const char *path = (const char *) userdata;
      const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
@@ -96,7 +124,7 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
  }
  
  // This is called when PulseAudio has a device connected/removed/changed.
-@@ -941,5 +952,5 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint32_t idx, void *data)
+@@ -941,5 +956,5 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint32_t idx, void *data)
          } else if (removed && (sink || source)) {
 -            // removes we can handle just with the device index.
 -            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, (void *)(uintptr_t)idx));
@@ -104,7 +132,33 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, &key));
          }
      }
-@@ -999,6 +1010,6 @@ static int SDLCALL HotplugThread(void *data)
+@@ -970,15 +985,24 @@ static int SDLCALL HotplugThread(void *data)
+     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+     PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
++    hotplug_lookup_pending = false;
+     PULSEAUDIO_pa_context_set_subscribe_callback(pulseaudio_context, HotplugCallback, NULL);
+ 
+     // don't WaitForPulseOperation on the subscription; when it's done we'll be able to get hotplug events, but waiting doesn't changing anything.
+     op = PULSEAUDIO_pa_context_subscribe(pulseaudio_context, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL);
+ 
+     SDL_SignalSemaphore((SDL_Semaphore *) data);
+ 
+     while (SDL_GetAtomicInt(&pulseaudio_hotplug_thread_active)) {
+-        PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
++        // A callback can signal while the previous lookup is unlocked. Its
++        // pending bit survives that signal; an unresolved lookup alone cannot spin.
++        if (!hotplug_lookup_pending) {
++            PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
++        }
++        if (!SDL_GetAtomicInt(&pulseaudio_hotplug_thread_active)) {
++            break;
++        }
++        hotplug_lookup_pending = false;
+         if (op && PULSEAUDIO_pa_operation_get_state(op) != PA_OPERATION_RUNNING) {
+             PULSEAUDIO_pa_operation_unref(op);
+             op = NULL;
+         }
+@@ -999,6 +1023,6 @@ static int SDLCALL HotplugThread(void *data)
          SDL_free(current_default_source);
  
 -        // set these to true if we didn't handle the change OR there was _another_ change while we were working unlocked.

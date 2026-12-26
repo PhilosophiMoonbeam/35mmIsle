@@ -401,10 +401,11 @@ a::Error Session::global_sound_volume(std::uint8_t value, bool current_only) noe
         const auto* resource = resources_.sounds.banks()[0]->instruments[0]->sounds[static_cast<std::size_t>(s.bound_sound)];
         const auto volume = static_cast<std::uint16_t>((static_cast<std::uint32_t>(s.parameters.volume) * resource->volume *
             (current_only ? value : global_volume_)) >> 14);
-        const auto e = player.stage_volume(s.handle, volume);
+        // A global fade is a continuous target, like a per-voice gain ramp.
+        const auto e = player.publish_volume(s.handle, volume);
         if (e != a::Error::none) return fail(e);
     }
-    return sound_control(0, a::Error::none);
+    return a::Error::none;
 }
 a::Error Session::global_sound_reverb(std::uint8_t value, bool current_only) noexcept {
     if (control() != a::Error::none) return a::Error::invalid_state;

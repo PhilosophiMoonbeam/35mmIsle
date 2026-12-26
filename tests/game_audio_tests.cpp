@@ -773,6 +773,53 @@ void paired_sound_ramps_survive_output_backpressure() {
           session.sound_request_serial(voice) == 0, "queued Stop and held PCM retire in the normal resume path");
 }
 
+void global_sound_fade_survives_output_backpressure(bool current_only) {
+    Consumer sink;
+    sink.limit = 1024;
+    auto made = make(sink);
+    if (!made) { check(false, "global SFX fade fixture initializes"); return; }
+    auto& session = *made.session;
+    std::array<unsigned, 4> voices{};
+    for (auto& voice : voices) {
+        int slot = -1;
+        if (session.play_sound(0, {}, slot) != a::Error::none || slot < 0) {
+            check(false, "global SFX fade starts all four voices"); return;
+        }
+        voice = static_cast<unsigned>(slot);
+    }
+    std::uint64_t tick = 0;
+    const auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 16666667); };
+    for (unsigned i = 0; i < 6; ++i) if (!step()) return;
+    sink.limit = 0;
+    if (!step()) return;
+    const auto before = session.accepted_frames();
+    const auto epoch = session.source_frame_epoch();
+    check(before != 0 && session.service().has_lease(), "global SFX fade starts with retained completed PCM");
+    for (unsigned i = 0; i < 128; ++i) {
+        const auto error = session.global_sound_volume(static_cast<std::uint8_t>(127 - i), current_only);
+        if (error != a::Error::none) {
+            std::cerr << "global SFX fade current_only=" << current_only << " failed on update " << i + 1
+                      << " event_capacity=" << (error == a::Error::event_capacity) << '\n';
+            check(false, "global SFX fades must not exhaust events while output is blocked");
+            session.abandon_pcm(); return;
+        }
+        if (!step()) return;
+    }
+    check(session.source_frame_epoch() == epoch && session.accepted_frames() == before &&
+          std::all_of(voices.begin(), voices.end(), [&](unsigned voice) { return session.sound_request_serial(voice) != 0; }),
+          "global fade updates preserve active playbacks and the original PCM lease");
+    sink.limit = 1024;
+    if (!step()) return;
+    check(session.source_frame_epoch() > epoch && session.accepted_frames() > before,
+          "playback advances after the retained PCM is submitted");
+    check(session.stop() == a::Error::none, "global fade accepts normal shutdown after resuming");
+    for (unsigned i = 0; i < 16 && session.state() != g::Session::State::draining; ++i)
+        if (!step()) return;
+    sink.state = g::Output::State::drained;
+    check(session.poll_drain() == a::Error::none && session.state() == g::Session::State::drained && sink.finishes == 1,
+          "global fade finishes an orderly drain after playback resumes");
+}
+
 void stop_restart_and_drain() {
     Consumer sink; sink.limit = 1024;
     auto made = make(sink); if (!made) { check(false, "stop owner initializes"); return; }
@@ -1206,6 +1253,7 @@ int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
     rainbow_mix_survives_output_backpressure(false); rainbow_mix_survives_output_backpressure(true);
     paired_sound_ramps_survive_output_backpressure();
+    global_sound_fade_survives_output_backpressure(false); global_sound_fade_survives_output_backpressure(true);
     repeated_sfx_cancellation_preserves_owned_pcm();
     tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
     stop_retargets_the_natural_release();

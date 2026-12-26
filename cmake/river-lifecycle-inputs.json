@@ -925,7 +925,7 @@
       "sha256": "f5a14ff14182d1ee64040dd52690b6ee6250abea47cc84522ad21971d6e62bcb"
     },
     "src/river_lifecycle_source.c": {
-      "sha256": "a38e17bd09bce837049946720a26f901391b908233bb6de2f90dcfaa5142ab06"
+      "sha256": "b9065c92cece79ce88c103c2445e0614752096a4ae2c140823f397c85087b4e9"
     },
     "src/course_actor_source.h": {
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"

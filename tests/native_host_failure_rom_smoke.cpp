@@ -9,6 +9,7 @@
 #include "actual_audio_driver.hpp"
 #include "audio_fixture.hpp"
 #include "rainbow_lifecycle.hpp"
+#include "river_scene.hpp"
 #include "valley_scene.hpp"
 #include "volcano_scene.hpp"
 #include "player_photo.hpp"
@@ -99,7 +100,7 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
 constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
-    valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip
+    valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -148,7 +149,9 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     const auto handle=cart.instance(object);
     require(bool(handle),"Course intro did not install the real cart");
     std::uint32_t tick=0;
-    constexpr bool authored_effect = !std::is_same_v<Entry,valley::Lifecycle>;
+    constexpr bool river_audio = std::is_same_v<Entry,river::Lifecycle>;
+    constexpr bool authored_effect = std::is_same_v<Entry,cave::Lifecycle> || std::is_same_v<Entry,volcano::Lifecycle>;
+    constexpr unsigned intro_budget = river_audio?3u:authored_effect?8u:290u;
     struct EffectFixture {
         player::cart::Owner& owner;
         menu::RetainedEffectAttachment attachment{};
@@ -166,13 +169,13 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
             bool(cart.set_animation(cart.outro_model(),cart.outro_material(),150.0f,1.0f)),
             "Could not stage the actual Cart callback to author the skip-window effect loan");
     }
-    while (tick<(authored_effect?8u:290u) && !cart.membership(handle).effect_node_holds) {
+    while (tick<intro_budget && !cart.membership(handle).effect_node_holds) {
         native(entry.update(++tick),entry.message());
         audio_step();
     }
     const auto before=cart.membership(handle);
-    require(before.live && before.effect_node_holds>0,
-        "Course intro did not reach a real cart FX attachment before Start");
+    require(before.live && (river_audio || before.effect_node_holds>0),
+        "Course did not reach the requested live intro state before Start");
     if constexpr (authored_effect) {
         menu::EffectWorld world{};
         require(fixture.attachment.resolve(world),"Authored Cart FX loan did not resolve before Start");
@@ -191,12 +194,28 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     const bool resumed=updated==ISLE_GAME_OK && entry.status()==course::LifecycleStatus::running &&
         !host.root()->source().IsInputDisabled && !host.root()->source().IsPaused;
     const auto after=cart.membership(handle);
-    const bool retired_logically=after.retiring && !after.joined && after.effect_node_holds>0;
+    const bool retired_logically=after.retiring && !after.joined && (river_audio || after.effect_node_holds>0);
     fixture.attachment={};
+    unsigned escaped_intro_cues=0;
     if (resumed) {
         publish(0);
-        native(entry.update(++tick),entry.message());
-        audio_step();
+        // The River cues are scheduled at intro frames 60 and 178.
+        // A missing presentation must not keep their source process alive.
+        constexpr unsigned gameplay_ticks = river_audio?190u:1u;
+        const auto accepted_before=audio.accepted_frames();
+        for (unsigned i=0;i<gameplay_ticks;++i) {
+            native(entry.update(++tick),entry.message());
+            audio_step();
+            if constexpr (river_audio) {
+                for (unsigned slot=0;slot<game_audio::sound_slots;++slot) {
+                    const auto sound=audio.playing_sound(slot);
+                    if (sound==21) escaped_intro_cues|=1u;
+                    if (sound==114) escaped_intro_cues|=2u;
+                }
+            }
+        }
+        if constexpr (river_audio)
+            require(audio.accepted_frames()>accepted_before,"River Audio did not service the full delayed cue window");
     }
 
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -208,10 +227,12 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
         "Course scene and its real cart effect borrowers did not drain");
     native(entry.retire(),"Intro-skip entry did not retire");
     if (!resumed) throw std::runtime_error(std::string(course_name)+" Start did not restore normal gameplay: "+first_error);
-    require(retired_logically,
-        "Early Start erased the cart before its actual retained node effect released");
-    std::cout<<course_name<<"_early_Start=passed actual_cart_FX=retained fixture="<<(authored_effect?"authored":"natural")
-        <<" controls_restored=passed scene_joined=passed\n";
+    if (escaped_intro_cues)
+        throw std::runtime_error("River skipped intro emitted delayed cue mask="+std::to_string(escaped_intro_cues));
+    require(retired_logically,"Early Start bypassed logical Cart retirement");
+    std::cout<<course_name<<"_early_Start=passed controls_restored=passed scene_joined=passed";
+    if constexpr (river_audio) std::cout<<" delayed_intro_audio=cancelled\n";
+    else std::cout<<" actual_cart_FX=retained fixture="<<(authored_effect?"authored":"natural")<<'\n';
 }
 
 template<class Entry,class FailAudio>
@@ -425,6 +446,8 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         intro_skip<cave::Lifecycle>("Cave",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::volcano_intro_skip) {
         intro_skip<volcano::Lifecycle>("Volcano",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::river_intro_skip) {
+        intro_skip<river::Lifecycle>("River",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
         // application route: menu_ui_scene.cpp::menu_music requests song17.
@@ -531,6 +554,7 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="valley-intro-skip") mode=Mode::valley_intro_skip;
     else if (argc==4 && selection=="cave-intro-skip") mode=Mode::cave_intro_skip;
     else if (argc==4 && selection=="volcano-intro-skip") mode=Mode::volcano_intro_skip;
+    else if (argc==4 && selection=="river-intro-skip") mode=Mode::river_intro_skip;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -539,7 +563,7 @@ int main(int argc,char** argv) {
     } else if (argc!=3) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
             <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
-            <<"volcano-intro-skip|tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
+            <<"volcano-intro-skip|river-intro-skip|tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }
     try { run(argv[1],argv[2],mode,terminal_audio); return 0; }

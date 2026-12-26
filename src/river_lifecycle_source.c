@@ -353,7 +353,13 @@ IsleGameObject* isle_river_lifecycle_create_helper(IsleRiverLifecycleSource* s, 
 void isle_river_lifecycle_delete_object(IsleRiverLifecycleSource* s, IsleGameObject* object) {
     isle_river_lifecycle_enter(s);
     isle_river_lifecycle_checked(s, s->services->delete_object(s, object));
-    if (!object) omEndProcess(NULL);
+    if (!object) {
+        IsleGame* game = s->actors->base.nativeGame;
+        /* Logical Cart retirement may keep the native object and its effects
+         * alive. Whole-object deletion used to cancel this sound process. */
+        isle_river_lifecycle_checked(s, isle_game_end_source_processes(game, NULL, func_802E222C_6CA00C));
+        isle_river_lifecycle_checked(s, isle_game_end_process(game, NULL));
+    }
 }
 
 

@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -28,7 +29,7 @@ def stop(process):
             process.wait(timeout=4)
 
 
-def run(executable, root, directions=False):
+def run(executable, root, case):
     socket = root / 'native'
     client = root / 'client.conf'
     client.write_text('autospawn = no\nenable-shm = no\n', encoding='utf-8')
@@ -67,15 +68,18 @@ def run(executable, root, directions=False):
         try:
             wait_for(lambda: socket.exists() and ctl('info', check=False).returncode == 0,
                      'private PulseAudio server did not start')
-            if directions:
+            if case == 'direction-removal':
                 source = load_source('isle_input', 'IsleInput')
                 original = load_sink('isle_test', 'IsleFirst')
                 load_source('isle_other_input', 'IsleOtherInput')
                 ctl('set-default-source', 'isle_other_input')
                 if endpoints('sources')['isle_input'] != endpoints('sinks')['isle_test']:
                     raise RuntimeError('fixture needs a shared input/output backend index')
-            mode = '--pulse-direction-removal' if directions else '--pulse-default-loss'
-            test = subprocess.Popen([executable, mode], env=env, stdin=subprocess.PIPE,
+            elif case == 'replace-default':
+                original = load_sink('isle_test', 'IsleFirst')
+                load_sink('isle_fallback', 'IsleFallback')
+                ctl('set-default-sink', 'isle_test')
+            test = subprocess.Popen([executable, f'--pulse-{case}'], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True)
             with test.stdin as commands, test.stdout as receipts:
                 def expect(marker):
@@ -89,7 +93,7 @@ def run(executable, root, directions=False):
                 def send(command):
                     print(command, file=commands, flush=True)
 
-                if directions:
+                if case == 'direction-removal':
                     expect('REMOVE_SOURCE')
                     ctl('unload-module', source)
                     send('REMOVED')
@@ -107,6 +111,35 @@ def run(executable, root, directions=False):
                         raise RuntimeError('PulseAudio must keep the intended surviving sink')
                     send('REMOVED')
                     terminal = 'PULSE_DIRECTION_REMOVAL_PASS'
+                elif case == 'replace-default':
+                    expect('REPLACE_DEFAULT')
+                    opening = endpoints('sinks')['isle_test']
+                    wait_for(lambda: opening in endpoints('sink-inputs'),
+                             'SDL never routed to the original PulseAudio sink')
+                    # Stop only this private child so every server-info request
+                    # sees the new ID under the original default name.
+                    test.send_signal(signal.SIGSTOP)
+                    try:
+                        def stopped():
+                            pid, status = os.waitpid(test.pid, os.WNOHANG | os.WUNTRACED)
+                            if pid and not os.WIFSTOPPED(status):
+                                raise RuntimeError('SDL transport exited before replacement')
+                            return pid != 0
+
+                        wait_for(stopped, 'SDL child did not stop for atomic fixture replacement')
+                        ctl('unload-module', original)
+                        load_sink('isle_test', 'IsleRestored')
+                        replacement = endpoints('sinks')['isle_test']
+                        if replacement == opening:
+                            raise RuntimeError('expected a fresh backend ID for the same sink name')
+                    finally:
+                        test.send_signal(signal.SIGCONT)
+                    send('REPLACED')
+                    expect('ROUTED_REPLACEMENT')
+                    wait_for(lambda: replacement in endpoints('sink-inputs'),
+                             'SDL never routed actual output to the new same-name sink')
+                    send('DRAIN')
+                    terminal = 'PULSE_REPLACE_DEFAULT_PASS'
                 else:
                     expect('EMPTY')
                     module = load_sink('isle_test', 'IsleFirst')
@@ -142,9 +175,9 @@ def main():
     parser.add_argument('audio_transport_test', type=Path)
     args = parser.parse_args()
     executable = args.audio_transport_test.resolve(strict=True)
-    for directions in (False, True):
+    for case in ('default-loss', 'direction-removal', 'replace-default'):
         with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
-            run(executable, Path(scratch), directions)
+            run(executable, Path(scratch), case)
 
 
 if __name__ == '__main__':

@@ -1,16 +1,18 @@
 diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pulseaudio.c
 --- a/src/audio/pulseaudio/SDL_pulseaudio.c
 +++ b/src/audio/pulseaudio/SDL_pulseaudio.c
-@@ -59,7 +59,8 @@ static SDL_AtomicInt pulseaudio_hotplug_thread_active;
- static char *default_sink_path = NULL;
+@@ -60,6 +60,9 @@
  static char *default_source_path = NULL;
  static bool default_sink_changed = false;
  static bool default_source_changed = false;
 +static bool hotplug_lookup_pending = false;
++static uint32_t default_sink_index = PA_INVALID_INDEX;
++static uint32_t default_source_index = PA_INVALID_INDEX;
  
  
  static const char *(*PULSEAUDIO_pa_get_library_version)(void);
-@@ -420,14 +421,15 @@ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
+@@ -420,15 +423,16 @@
+ 
      PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
  
 -    while (!SDL_GetAtomicInt(&device->shutdown) && (h->bytes_requested == 0)) {
@@ -31,31 +33,52 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
      }
  
      PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
-@@ -862,15 +864,17 @@ static void AddPulseAudioDevice(const bool recording, const char *description, const char *name, const uint32_t index, const pa_sample_spec *sample_spec)
- static void SinkInfoCallback(pa_context *c, const pa_sink_info *i, int is_last, void *data)
+@@ -864,6 +868,11 @@
  {
      if (i) {
          AddPulseAudioDevice(false, i->description, i->name, i->index, &i->sample_spec);
++        if (default_sink_path && SDL_strcmp(default_sink_path, i->name) == 0) {
++            default_sink_index = i->index;
++            default_sink_changed = true;
++        }
 +        hotplug_lookup_pending = true;
      }
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
- 
- // This is called when PulseAudio adds a recording ("source") device.
- static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_last, void *data)
- {
+@@ -874,47 +883,66 @@
      // Maybe skip "monitor" sources. These are just output from other sinks.
      if (i && (include_monitors || (i->monitor_of_sink == PA_INVALID_INDEX))) {
          AddPulseAudioDevice(true, i->description, i->name, i->index, &i->sample_spec);
++        if (default_source_path && SDL_strcmp(default_source_path, i->name) == 0) {
++            default_source_index = i->index;
++            default_source_changed = true;
++        }
 +        hotplug_lookup_pending = true;
      }
-@@ -877,27 +881,31 @@ static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_last, void *data)
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
  
--static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
 +// 35mmIsle adaptation: PulseAudio can report no default in either direction.
-+static void UpdateDefaultDevicePath(const char *name, char **path, bool *changed)
++static void UpdateDefaultDevicePath(const char *name, char **path, uint32_t *index, bool *changed)
++{
++    if (!name) {
++        // A default can disappear and later return with the same server name.
++        SDL_free(*path);
++        *path = NULL;
++        *index = PA_INVALID_INDEX;
++        *changed = false;
++    } else if (!*path || SDL_strcmp(*path, name) != 0) {
++        char *str = SDL_strdup(name);
++        if (str) {
++            SDL_free(*path);
++            *path = str;
++            *index = PA_INVALID_INDEX;
++            *changed = true;
++        }
++    }
++}
++
+ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
  {
 -    //SDL_Log("PULSEAUDIO ServerInfoCallback!");
 -
@@ -70,35 +93,20 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 -
 -    if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
 -        char *str = SDL_strdup(i->default_source_name);
-+    if (!name) {
-+        // A default can disappear and later return with the same server name.
-+        SDL_free(*path);
-+        *path = NULL;
-+        *changed = false;
-+    } else if (!*path || SDL_strcmp(*path, name) != 0) {
-+        char *str = SDL_strdup(name);
-         if (str) {
+-        if (str) {
 -            SDL_free(default_source_path);
 -            default_source_path = str;
 -            default_source_changed = true;
-+            SDL_free(*path);
-+            *path = str;
-+            *changed = true;
-         }
-     }
-+}
-+
-+static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
-+{
+-        }
 +    if (i) {
-+        UpdateDefaultDevicePath(i->default_sink_name, &default_sink_path, &default_sink_changed);
-+        UpdateDefaultDevicePath(i->default_source_name, &default_source_path, &default_source_changed);
++        UpdateDefaultDevicePath(i->default_sink_name, &default_sink_path, &default_sink_index, &default_sink_changed);
++        UpdateDefaultDevicePath(i->default_source_name, &default_source_path, &default_source_index, &default_source_changed);
 +        hotplug_lookup_pending = true;
-+    }
+     }
  
      PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
  }
-@@ -905,7 +913,13 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *data)
+ 
 +typedef struct PulseDeviceIndex
 +{
 +    uint32_t index;
@@ -111,10 +119,11 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +    const PulseDeviceIndex *key = (const PulseDeviceIndex *) userdata;
      const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
 -    return (handle->device_index == idx);
-+    return (device->recording == key->recording) && (handle->device_index == key->index);
++    return !SDL_GetAtomicInt(&device->zombie) &&
++           (device->recording == key->recording) && (handle->device_index == key->index);
  }
  
-@@ -913,7 +927,8 @@ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
+ static bool FindAudioDeviceByPath(SDL_AudioDevice *device, void *userdata)
  {
      const char *path = (const char *) userdata;
      const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
@@ -124,7 +133,9 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
  }
  
  // This is called when PulseAudio has a device connected/removed/changed.
-@@ -941,5 +956,5 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint32_t idx, void *data)
+@@ -940,14 +968,14 @@
+         } else if (added && source) {
+             PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_source_info_by_index(pulseaudio_context, idx, SourceInfoCallback, NULL));
          } else if (removed && (sink || source)) {
 -            // removes we can handle just with the device index.
 -            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, (void *)(uintptr_t)idx));
@@ -132,15 +143,35 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, &key));
          }
      }
-@@ -970,15 +985,24 @@ static int SDLCALL HotplugThread(void *data)
+     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+ }
+ 
+-static bool CheckDefaultDevice(const bool changed, char *device_path)
++static bool CheckDefaultDevice(bool changed, char *device_path, PulseDeviceIndex *identity)
+ {
+     if (!changed) {
+         return false;  // nothing's happening, leave the flag marked as unchanged.
+@@ -955,7 +983,10 @@
+         return true;  // check again later, we don't have a device name...
+     }
+ 
+-    SDL_AudioDevice *device = SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByPath, device_path);
++    // The previous same-name device may still await main-thread removal.
++    SDL_AudioDevice *device = identity->index == PA_INVALID_INDEX ?
++        SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByPath, device_path) :
++        SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, identity);
+     if (device) {  // if NULL, we might still be waiting for a SinkInfoCallback or something, we'll try later.
+         SDL_DefaultAudioDeviceChanged(device);
+         return false;  // changing complete, set flag to unchanged for future tests.
+@@ -970,6 +1001,7 @@
+ 
      SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
      PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
 +    hotplug_lookup_pending = false;
      PULSEAUDIO_pa_context_set_subscribe_callback(pulseaudio_context, HotplugCallback, NULL);
  
      // don't WaitForPulseOperation on the subscription; when it's done we'll be able to get hotplug events, but waiting doesn't changing anything.
-     op = PULSEAUDIO_pa_context_subscribe(pulseaudio_context, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL);
- 
+@@ -978,7 +1010,15 @@
      SDL_SignalSemaphore((SDL_Semaphore *) data);
  
      while (SDL_GetAtomicInt(&pulseaudio_hotplug_thread_active)) {
@@ -157,8 +188,22 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
          if (op && PULSEAUDIO_pa_operation_get_state(op) != PA_OPERATION_RUNNING) {
              PULSEAUDIO_pa_operation_unref(op);
              op = NULL;
-         }
-@@ -999,6 +1023,6 @@ static int SDLCALL HotplugThread(void *data)
+@@ -989,19 +1029,21 @@
+         bool check_default_source = default_source_changed;
+         char *current_default_sink = check_default_sink ? SDL_strdup(default_sink_path) : NULL;
+         char *current_default_source = check_default_source ? SDL_strdup(default_source_path) : NULL;
++        PulseDeviceIndex sink_identity = { default_sink_index, false };
++        PulseDeviceIndex source_identity = { default_source_index, true };
+         default_sink_changed = default_source_changed = false;
+         PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+-        check_default_sink = CheckDefaultDevice(check_default_sink, current_default_sink);
+-        check_default_source = CheckDefaultDevice(check_default_source, current_default_source);
++        check_default_sink = CheckDefaultDevice(check_default_sink, current_default_sink, &sink_identity);
++        check_default_source = CheckDefaultDevice(check_default_source, current_default_source, &source_identity);
+         PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+ 
+         // free our copies (which will be NULL if nothing changed)
+         SDL_free(current_default_sink);
          SDL_free(current_default_source);
  
 -        // set these to true if we didn't handle the change OR there was _another_ change while we were working unlocked.
@@ -168,3 +213,13 @@ diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pu
 +        default_sink_changed = default_sink_path && (default_sink_changed || check_default_sink);
 +        default_source_changed = default_source_path && (default_source_changed || check_default_source);
      }
+ 
+     if (op) {
+@@ -1072,6 +1114,7 @@
+     SDL_free(default_source_path);
+     default_source_path = NULL;
+     default_source_changed = false;
++    default_sink_index = default_source_index = PA_INVALID_INDEX;
+ 
+     UnloadPulseAudioLibrary();
+ }

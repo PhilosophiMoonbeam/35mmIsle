@@ -150,7 +150,7 @@ inline NameOakMetrics exercise_name_to_oak(
             },
             [](void* owner) noexcept { return static_cast<NativeDriver*>(owner)->fence(); }};
         std::string error;
-        const bool exercised = oaks_lab::private_smoke::exercise(lab,state,hooks,
+        const bool exercised = oaks_lab::private_smoke::exercise(lab,state,audio.session(),hooks,
             oaks_lab::private_smoke::Scenario::first_meet_course,0,8000,error);
         demand(exercised,driver.error()[0]?driver.error():error.c_str());
         demand(driver.fence(),driver.error());

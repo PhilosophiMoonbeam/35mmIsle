@@ -77,6 +77,7 @@ struct Scene::Impl {
     float plaque_angle=0;
     bool plaque_animating=false;
     bool retired=false,started=false,item_song=false,route_busy=false,route_complete=false,illegal_back=false;
+    int reveal_ticks=0,reveal_left=0;
     float icon_y=-72;
 
     Impl(scene::Services& services,std::shared_ptr<const Resources> resources,sprite::Producer& p,Config c)
@@ -269,6 +270,11 @@ struct Scene::Impl {
     static void calendars(IsleGameObject*,void* ptr) noexcept {
         auto& p=*static_cast<Impl*>(ptr);
         try {
+            if(p.reveal_left) {
+                auto& overlay=*p.s.view(p.fade_sprite.sprite);
+                overlay.alpha=static_cast<std::uint8_t>(--p.reveal_left*255/p.reveal_ticks);
+                if(!p.reveal_left)overlay.attr|=ISLE_SP_HIDDEN;
+            }
             p.icon_y+=(float(p.icon_mode?13:-72)-p.icon_y)*.2f;
             p.place(5,208,p.icon_y);p.place(6,214,p.icon_y+6);p.place(7,233,p.icon_y+13);
             if(p.art[16].sprite) {
@@ -357,11 +363,18 @@ struct Scene::Impl {
            !s.process(owner,main,this,ISLE_GAME_STACKFUL,0))return false;
         return !s.failed();
     }
-    bool fade_screen(bool reveal,float seconds) {
+    bool reveal_screen(float seconds) {
+        auto* overlay=s.view(fade_sprite.sprite);if(!overlay)return false;
+        overlay->attr&=~ISLE_SP_HIDDEN;overlay->alpha=255;
+        reveal_left=reveal_ticks=std::max(1,static_cast<int>(seconds*60));
+        return true;
+    }
+    bool cover_screen(float seconds) {
+        // A quick return can replace the still-running reveal on this sprite.
+        reveal_left=0;
         const int ticks=std::max(1,static_cast<int>(seconds*60));
         auto* v=s.view(fade_sprite.sprite);if(!v)return false;v->attr&=~ISLE_SP_HIDDEN;
-        for(int i=0;i<=ticks;++i){v->alpha=static_cast<std::uint8_t>((reveal?ticks-i:i)*255/ticks);if(!wait())return false;}
-        if (reveal) v->attr|=ISLE_SP_HIDDEN;
+        for(int i=0;i<=ticks;++i){v->alpha=static_cast<std::uint8_t>(i*255/ticks);if(!wait())return false;}
         return true;
     }
     bool grow_button(int id) {
@@ -387,7 +400,7 @@ struct Scene::Impl {
         s.check(s.audio.bgm_volume(0,0,30),"Oak final save music fade");if(!wait(33)||!commit())return false;
         if (!wait(6)) return false;
         dialog->clear();
-        return fade_screen(false,1);
+        return cover_screen(1);
     }
     bool notices() {
         text.set_print_delay(2);initial_slot=0;
@@ -725,19 +738,19 @@ struct Scene::Impl {
             if(selection==14||selection==12){close_scene(selection);return;}
             if(selection==3){const int result=save_prompt();if(result==8){close_scene(8);return;}if(result<0)return;continue;}
             if(selection==1) {
-                if (!fade_screen(false,.2f)) return;
+                if (!cover_screen(.2f)) return;
                 focus.show(false);
                 frame.set_style(0);
                 dialog->set_color(false,frame.background_color());
                 dialog->clear();
-                // Source starts the music fade with the asynchronous screen reveal.
+                // Source accepts selector input while the screen and music reveal.
+                if(!reveal_screen(.2f))return;
                 music(1);
-                if(!fade_screen(true,.2f))return;
                 const int result=courses();if(result<0)return;
                 // Source result zero is a confirmed Beach choice, while selector
                 // cancellation is a distinct local result, never a scene return.
                 if(route_complete){close_scene(result);return;}
-                if (!fade_screen(false,.2f)) return;
+                if (!cover_screen(.2f)) return;
                 focus.show(false);
                 frame.set_style(1);
                 dialog->set_color(false,frame.background_color());
@@ -745,8 +758,8 @@ struct Scene::Impl {
                 course_mode(false);
                 map_mode(false);
                 stage_icons(false);
+                if (!reveal_screen(.2f)) return;
                 music(0);
-                if (!fade_screen(true,.2f)) return;
             }
         }
     }

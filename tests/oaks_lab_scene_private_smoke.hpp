@@ -24,6 +24,7 @@ struct Hooks {
 // result. Save-failure requires Main to arrange a real filesystem publication
 // failure/evidence condition; the consumer never fabricates CommitResult.
 // course is an actual unlocked source0..6 choice, never a backend replacement.
-bool exercise(Scene&,game::State&,Hooks,Scenario,unsigned course,unsigned maximum_updates,std::string& error);
+bool exercise(Scene&,game::State&,const game_audio::Session&,Hooks,Scenario,unsigned course,
+              unsigned maximum_updates,std::string& error);
 } // namespace isle::oaks_lab::private_smoke
 #endif

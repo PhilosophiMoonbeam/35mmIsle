@@ -64,7 +64,8 @@ bool unchanged_name(game::State& state,const save::GameSnapshot& before,std::str
     return true;
 }
 }
-bool exercise(Scene& scene,game::State& state,Hooks hooks,Scenario scenario,unsigned course,unsigned maximum,std::string& error) {
+bool exercise(Scene& scene,game::State& state,const game_audio::Session& audio,Hooks hooks,Scenario scenario,
+              unsigned course,unsigned maximum,std::string& error) {
     if(!hooks.advance||!hooks.fence||!maximum||!state.initialized()||course>6){error="Oak consumer requires actual initialized owners, source course and scheduler/fence";return false;}
     const auto before=state.save()->snapshot();if(!before){error="Oak initial persistent source snapshot";return false;}
     const auto initial_generation=before.value.generation();
@@ -90,8 +91,19 @@ bool exercise(Scene& scene,game::State& state,Hooks hooks,Scenario scenario,unsi
     if(first&&scene.view().printed_characters==0){error="Oak typewriter/per-character native hook was never called";return false;}
     if(scene.view().commit_attempts||scene.view().exit_requested){error="Oak intro implicitly saved or completed the scene";return false;}
     if(scenario==Scenario::first_meet_course||scenario==Scenario::reentry_course) {
-        if(!driver.pulse(0x8000)||!driver.until(Phase::courses))return false;
-        if(!driver.pulse(0x4000)||!driver.until(Phase::lab))return false;
+        const auto back_sound=[&] {
+            std::uint64_t newest=0;
+            for(unsigned slot=0;slot<game_audio::sound_slots;++slot)
+                if(audio.playing_sound(slot)==67)newest=std::max(newest,audio.sound_request_serial(slot));
+            return newest;
+        };
+        if(!driver.pulse(0x8000))return false;
+        // Let the 13-update cover finish, but press B before a second fade could finish.
+        for(unsigned i=0;i<17;++i)if(!driver.step())return false;
+        const auto previous=back_sound();
+        if(!driver.pulse(0x4000))return false;
+        if(back_sound()<=previous){error="course reveal swallowed cancel without playing Oak's back cue";return false;}
+        if(!driver.until(Phase::lab))return false;
         if(scene.view().exit_requested){error="course B fabricated a title/name/Beach transition";return false;}
         if(!driver.pulse(0x8000)||!driver.until(Phase::courses))return false;
         while(scene.view().selected_slot!=static_cast<int>(course))if(!driver.pulse(0,-60))return false;

@@ -10,6 +10,7 @@
 #include "player_renderer.hpp"
 #include "player_ui.hpp"
 #include "scene_services.hpp"
+#include "sound_request.hpp"
 #include <algorithm>
 #include <exception>
 #include <stdexcept>
@@ -435,8 +436,22 @@ IsleGameResult isle_player_root_native_play_sound(IslePlayerSource* source, int3
         return services.failed() ? ISLE_GAME_EXECUTION_FAILURE : ISLE_GAME_OK;
     });
 }
-IsleGameResult isle_player_root_native_stop_sound(IslePlayerSource* source, int32_t handle) {
-    return Access::invoke(source, [&](Root& root) { return Access::audio(root, Access::services(root).audio.stop_sound(static_cast<unsigned>(handle))); });
+IsleGameResult isle_player_root_native_play_sound_request(IslePlayerSource* source, int32_t sound, IsleSoundRequest* output) {
+    if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+    *output = {UINT8_MAX,0};
+    return Access::invoke(source, [&](Root& root) {
+        auto& services = Access::services(root);
+        const int slot = services.play_sound(static_cast<uint32_t>(sound));
+        *output = isle::game_audio::capture_request(services.audio,slot);
+        return services.failed() ? ISLE_GAME_EXECUTION_FAILURE : ISLE_GAME_OK;
+    });
+}
+IsleGameResult isle_player_root_native_stop_sound(IslePlayerSource* source, IsleSoundRequest request) {
+    return Access::invoke(source, [&](Root& root) {
+        auto& audio = Access::services(root).audio;
+        return isle::game_audio::owns_request(audio,request) ?
+            Access::audio(root,audio.stop_sound(request.slot)) : ISLE_GAME_OK;
+    });
 }
 IsleGameResult isle_player_root_native_play_song(IslePlayerSource* source, int32_t player, int32_t song) {
     return Access::invoke(source, [&](Root& root) {

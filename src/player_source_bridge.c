@@ -47,7 +47,6 @@ IsleGameResult isle_player_source_prepare(IsleGame* game, IslePlayerSource* sour
     source->LevelBGMSongID = -1;
     source->sMinTimeBetweenPhotos = minimum_photo_interval;
     source->D_80382D54_523164 = 100;
-    source->dashEngineSoundHandle = -1;
     source->D_80382D5C_52316C = 50.0f;
     source->D_80382D64_523174 = 50.0f;
     source->sTimerAfterPhotoTaken = -1;

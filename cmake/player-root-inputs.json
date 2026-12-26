@@ -3439,38 +3439,13 @@
       "first": 518,
       "last": 533,
       "source_sha256": "1f38560b11dd088f86d1ca06407e82beb9811c9964a0629d0f18f36fd870c4f0",
-      "native_sha256": "5e1494520293d2884020a4b62070fbf76e15ee86f7ade0b45d3532999599f1fc",
+      "native_sha256": "ad248a2400ece2f4e65bbd2b14fb177df0a3a8361c22b1d66ab4971396d229f9",
       "native_declaration": "void isle_player_playDashEngineSounds(IslePlayerSource* player, int32_t enabled)",
       "actual_one_argument_callback": false,
       "changes": [
         {
-          "find": "    Dash",
-          "replace": "    player->Dash",
-          "occurrences": 1
-        },
-        {
-          "find": "ID_15);\n        dashEngineSoundH",
-          "replace": "ID_15);\n        player->dashEngineSoundH",
-          "occurrences": 1
-        },
-        {
-          "find": "und(dash",
-          "replace": "und(player->dash",
-          "occurrences": 1
-        },
-        {
-          "find": "e {\n        if (dashEngineSoundH",
-          "replace": "e {\n        if (player->dashEngineSoundH",
-          "occurrences": 1
-        },
-        {
-          "find": "    dash",
-          "replace": "    player->dash",
-          "occurrences": 1
-        },
-        {
-          "find": "if (dash",
-          "replace": "if (player->dash",
+          "find": "void playDashEngineSounds(s32 enabled)",
+          "replace": "void isle_player_playDashEngineSounds(IslePlayerSource* player, int32_t enabled)",
           "occurrences": 1
         },
         {
@@ -3479,33 +3454,33 @@
           "occurrences": 1
         },
         {
-          "find": "nds(s32 ",
-          "replace": "nds(IslePlayerSource* player, s32 ",
+          "find": "dashEngineSoundHandle == -1",
+          "replace": "player->dashEngineSound.serial == 0",
+          "occurrences": 2
+        },
+        {
+          "find": "dashEngineSoundHandle = auPlaySound(SOUND_ID_14);",
+          "replace": "isle_player_source_checked(player, isle_player_root_native_play_sound_request(player, SOUND_ID_14, &player->dashEngineSound));",
           "occurrences": 1
         },
         {
-          "find": "oid play",
-          "replace": "oid isle_player_play",
+          "find": "auStopSound(dashEngineSoundHandle);",
+          "replace": "isle_player_source_checked(player, isle_player_root_native_stop_sound(player, player->dashEngineSound));",
           "occurrences": 1
         },
         {
-          "find": "auPlaySound(SOUND_ID_14)",
-          "replace": "isle_player_root_play_sound(player, SOUND_ID_14)",
+          "find": "auPlaySound(SOUND_ID_15);",
+          "replace": "isle_player_root_play_sound(player, SOUND_ID_15);",
           "occurrences": 1
         },
         {
-          "find": "auPlaySound(SOUND_ID_15)",
-          "replace": "isle_player_root_play_sound(player, SOUND_ID_15)",
+          "find": "dashEngineSoundHandle = -1;",
+          "replace": "player->dashEngineSound = (IsleSoundRequest){0};",
           "occurrences": 1
         },
         {
-          "find": "auStopSound(player->dashEngineSoundHandle)",
-          "replace": "isle_player_source_checked(player, isle_player_root_native_stop_sound(player, player->dashEngineSoundHandle))",
-          "occurrences": 1
-        },
-        {
-          "find": "s32",
-          "replace": "int32_t",
+          "find": "DashEngineSoundTimeout = 10;",
+          "replace": "player->DashEngineSoundTimeout = 10;",
           "occurrences": 1
         }
       ],
@@ -28356,23 +28331,23 @@
     }
   ],
   "output_sha256": {
-    "root": "f2bc6b0de508ef3af683f12bf01c1385409932aa9d545d3fe1918551dde6bea9",
+    "root": "1742e50defa1f302faa5ae66f69c8428d336147cb6bebef0b1378b9230dbbc53",
     "support": "28e2dd821d5ee132ea11c87146547ef746cce5b932030d946a98d9eef9b25f50",
     "header": "0b041c5f39e3253d93ef762f7c13c5f6067cfc8e384124d972ccf92a2700eb22"
   },
-  "generator_sha256": "5ea7f5fc739af3daa10a73bca2df70252656cb822e7683cedb26d64b2d33cada",
+  "generator_sha256": "7da2f3efd8ca9ec939ccaf878fd124f2b6ab9d09da96d8bd1f44d678c32a3a1c",
   "native_support": {
     "src/player_root_source.h": {
-      "sha256": "7442da25196a994e330c38921c7bda3e7dcd9a0450ff4a1e8ca0b30e9e26b7f1"
+      "sha256": "c0ef5091d1ba73ab821af50e4f19f61589a8a64138202cda6d7abb26ac5aba7f"
     },
     "src/player_root_source.c": {
       "sha256": "4af092e1a34bf5220f41a2eb1eb7d6c39bd2032d11bdc835090ac8a9cb5a8e93"
     },
     "src/player_source.h": {
-      "sha256": "5ad51f9b29bb9f6cac377b63ae2fcb8a2f177e15dc30ef0c14d77dc9a924d1f1"
+      "sha256": "2209b53d6c4204a3ec8a1b4f85ce1cb947a2e7e65ef22ab610e047cccd1e29c1"
     },
     "src/player_source_bridge.c": {
-      "sha256": "4378312f76accbdd8082863c0ee9d1a841d6f74d11edab58d9edf9ac7980790f"
+      "sha256": "7a521c39c00a96986e8326abd7f47bbd0fc088099eb2d696c22ac4f8fb1f18e9"
     },
     "src/engine_internal.h": {
       "sha256": "c9700b1a9d2943733fbe9cda66ae486c16422335000e629be8fa2d74d68eb4fc"
@@ -28411,13 +28386,13 @@
       "sha256": "b5722a948478c27089db170edd0993885dc07f9e77e96d90cdc8792821095f62"
     },
     "cmake/player-render-inputs.json": {
-      "sha256": "a3a7eaeb65371cea1401df648ac7f2d716b503125eefacfb7333c0d829cbab02"
+      "sha256": "babc5ae5ff331ecee6ceb24b73f52f5fee562a9c7ae9b8bd6f8c86df414b1d91"
     },
     "src/player_root.hpp": {
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
     },
     "src/player_root.cpp": {
-      "sha256": "d3ec7a8810fa66ed021ad7edaf70423f37dbf358d5fc3863046322d020e0849e"
+      "sha256": "4ba295795147eaf7c437a66a7be3a3b5489309bceac3ea348d0fc9b0c03470cf"
     },
     "src/scene_services.hpp": {
       "sha256": "d2fd5c8639b85e7bd4d0d06ebb7c77c29e5aa7611ee754b9b46296f6edf749ae"
@@ -28433,6 +28408,12 @@
     },
     "src/application_source.h": {
       "sha256": "949ecadfd4f239db6d4e054747dc702deb5ab7314a8342de9ec9c85d5931404f"
+    },
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/game_audio.hpp": {
       "sha256": "a70db24e68d44c9f862c198f7601df2b1f9299159011c17b692ae14645ec9cf0"

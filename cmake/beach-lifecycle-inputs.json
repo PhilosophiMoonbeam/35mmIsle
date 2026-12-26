@@ -146,7 +146,7 @@
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
     },
     "src/player_root.cpp": {
-      "sha256": "d3ec7a8810fa66ed021ad7edaf70423f37dbf358d5fc3863046322d020e0849e"
+      "sha256": "4ba295795147eaf7c437a66a7be3a3b5489309bceac3ea348d0fc9b0c03470cf"
     },
     "src/beach_music.hpp": {
       "sha256": "56f6b2999fb6078477ff69d02854ccddb5b6657fb63b72780cc2263952d6cc7e"
@@ -161,10 +161,10 @@
       "sha256": "b5dea41761b024e3572afdf2c29ff3821b70806cb530603473aadddaf434ff59"
     },
     "src/player_source.h": {
-      "sha256": "5ad51f9b29bb9f6cac377b63ae2fcb8a2f177e15dc30ef0c14d77dc9a924d1f1"
+      "sha256": "2209b53d6c4204a3ec8a1b4f85ce1cb947a2e7e65ef22ab610e047cccd1e29c1"
     },
     "src/player_root_source.h": {
-      "sha256": "7442da25196a994e330c38921c7bda3e7dcd9a0450ff4a1e8ca0b30e9e26b7f1"
+      "sha256": "c0ef5091d1ba73ab821af50e4f19f61589a8a64138202cda6d7abb26ac5aba7f"
     },
     "src/player_cart_source.h": {
       "sha256": "2907f48a3cfb643a767317ab6d6c76a479032eeae4633b070a875c7b68a851bb"

@@ -153,7 +153,8 @@ IsleGameResult isle_player_root_native_skybox_animation_speed(IslePlayerSource*,
 IsleGameResult isle_player_root_native_camera_animation_set(IslePlayerSource*, IsleGameCamera*, const IslePlayerCameraAnimationClip*, float);
 IsleGameResult isle_player_root_native_camera_animation_update(IslePlayerSource*, IsleGameObject*);
 IsleGameResult isle_player_root_native_play_sound(IslePlayerSource*, int32_t sound, int32_t* handle);
-IsleGameResult isle_player_root_native_stop_sound(IslePlayerSource*, int32_t handle);
+IsleGameResult isle_player_root_native_play_sound_request(IslePlayerSource*, int32_t sound, IsleSoundRequest*);
+IsleGameResult isle_player_root_native_stop_sound(IslePlayerSource*, IsleSoundRequest);
 IsleGameResult isle_player_root_native_play_song(IslePlayerSource*, int32_t player, int32_t song);
 IsleGameResult isle_player_root_native_stop_song(IslePlayerSource*, int32_t player);
 IsleGameResult isle_player_root_native_stop_bgm(IslePlayerSource*);

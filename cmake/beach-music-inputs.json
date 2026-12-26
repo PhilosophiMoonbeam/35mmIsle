@@ -131,16 +131,16 @@
       "sha256": "a70db24e68d44c9f862c198f7601df2b1f9299159011c17b692ae14645ec9cf0"
     },
     "src/player_source.h": {
-      "sha256": "5ad51f9b29bb9f6cac377b63ae2fcb8a2f177e15dc30ef0c14d77dc9a924d1f1"
+      "sha256": "2209b53d6c4204a3ec8a1b4f85ce1cb947a2e7e65ef22ab610e047cccd1e29c1"
     },
     "src/player_source_bridge.c": {
-      "sha256": "4378312f76accbdd8082863c0ee9d1a841d6f74d11edab58d9edf9ac7980790f"
+      "sha256": "7a521c39c00a96986e8326abd7f47bbd0fc088099eb2d696c22ac4f8fb1f18e9"
     },
     "src/player_root_source.h": {
-      "sha256": "7442da25196a994e330c38921c7bda3e7dcd9a0450ff4a1e8ca0b30e9e26b7f1"
+      "sha256": "c0ef5091d1ba73ab821af50e4f19f61589a8a64138202cda6d7abb26ac5aba7f"
     },
     "cmake/player-root-inputs.json": {
-      "sha256": "dbf7eaea6c865d7a4aa68e585c956468ee8544c88b915141e5b0e3e6bc14fbba"
+      "sha256": "70370db73f10f70fade57614b88b30b68b71b12b126f6f8d925d596762120759"
     }
   }
 }

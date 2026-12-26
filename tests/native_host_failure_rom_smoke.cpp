@@ -112,7 +112,8 @@ enum class Mode {
     cave_movement_volume, cave_movement_stop, valley_movement_volume, valley_movement_stop,
     cave_ending_reuse, tunnel_ending_reuse, tunnel_movement_volume, tunnel_movement_stop,
     volcano_movement_volume, volcano_movement_stop, volcano_ending_reuse, tunnel_cutscene_reuse,
-    river_ending_reuse, valley_ending_reuse, river_cutscene_reuse, valley_cutscene_reuse, rainbow_ending_reuse
+    river_ending_reuse, valley_ending_reuse, river_cutscene_reuse, valley_cutscene_reuse, rainbow_ending_reuse,
+    dash_release_reuse, dash_forced_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -701,6 +702,70 @@ ReusedSlot recycle_sound(game_audio::Session& audio,IsleSoundRequest old,unsigne
     return {slot,serial};
 }
 
+template<class AudioStep>
+void dash_request_reuse(river::Lifecycle& entry,game_input::Service& input,game_input::HostFrame ports,
+        game_audio::Session& audio,AudioStep& audio_step,bool forced) {
+    native(entry.resume(),entry.message());
+    native(entry.initialize_scene(),entry.message());
+    auto& player=entry.native_host()->root()->source();
+    constexpr std::uint16_t start=0x1000,dash=0x10;
+    const auto publish=[&](std::uint16_t buttons) {
+        ports[0].buttons=buttons;
+        const auto request=input.read_and_update();
+        require(request.error==game_input::Error::none && bool(request.read) &&
+            input.complete_read(request.read,ports).acknowledged==request.accepted,
+            "Dash controller input not acknowledged");
+    };
+    unsigned tick=0;
+    const auto step=[&] { native(entry.update(++tick),entry.message()); audio_step(); };
+    const auto newest=[&](int id) {
+        IsleSoundRequest result{};
+        for (unsigned slot=0;slot<game_audio::sound_slots;++slot) {
+            const auto serial=audio.sound_request_serial(slot);
+            if (serial>result.serial && audio.playing_sound(slot)==id)
+                result={static_cast<std::uint8_t>(slot),serial};
+        }
+        return result;
+    };
+    while (tick<8) step();
+    publish(start); step(); publish(0);
+    while (player.IsInputDisabled && tick<300) step();
+    require(!player.IsInputDisabled && player.IsDashEngineAvailable,"River did not admit ordinary Dash input");
+    const auto wait_for_cue=[&](int id,std::uint64_t previous) {
+        auto current=newest(id);
+        for (unsigned n=0;n<45 && current.serial<=previous;++n) { step(); current=newest(id); }
+        if (current.serial<=previous)
+            std::cerr<<"Dash fixture input="<<player.input.current_buttons<<" disabled="<<int(player.IsInputDisabled)
+                <<" forced="<<int(player.ForceDashEngineDisabled)<<" timeout="<<player.DashEngineSoundTimeout
+                <<" speed="<<player.DashEngineSpeedMult<<'\n';
+        return current;
+    };
+    const auto prior_stop=newest(15).serial;
+    publish(dash);
+    const auto normal=wait_for_cue(14,0);
+    require(normal.serial && player.DashEngineSpeedMult==3,"R did not start the genuine Dash engine");
+    publish(0);
+    const auto normal_stop=wait_for_cue(15,prior_stop).serial;
+    require(audio.sound_request_serial(normal.slot)!=normal.serial && normal_stop>prior_stop &&
+        player.DashEngineSpeedMult==1,"Ordinary R release did not stop the owned engine and emit its release cue");
+    for (unsigned n=0;n<12;++n) step();
+    publish(dash);
+    const auto old=wait_for_cue(14,normal.serial);
+    require(old.serial>normal.serial,"Dash did not start again after its ordinary release cooldown");
+    const auto replacement=recycle_sound(audio,old,14,14,0x4000,[&] { settle_audio(audio_step); });
+    if (forced) player.ForceDashEngineDisabled=1;
+    else publish(0);
+    const auto stopped=wait_for_cue(15,normal_stop);
+    const bool preserved=audio.sound_request_serial(replacement.slot)==replacement.serial;
+    const bool released=stopped.serial>normal_stop && player.DashEngineSpeedMult==1;
+    native(entry.cancel(),"Dash ownership fixture did not cancel");
+    require(entry.retire_scene() && entry.scene_join_receipt().joined(),"Dash ownership fixture did not join its NativeHost");
+    native(entry.retire(),"Dash ownership fixture did not retire");
+    require(released,"Dash end lost the real release cue or retained the speed boost");
+    require(preserved,"Dash release stopped the same-ID replacement in its former sound slot");
+    std::cout<<"River_Dash_request_reuse=passed forced="<<forced<<'\n';
+}
+
 template<class Entry,class AudioStep>
 void regional_movement_request_reuse(Entry& entry,game_audio::Session& audio,
         const private_audio::Capture& capture,AudioStep& audio_step,bool volume) {
@@ -1204,6 +1269,11 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
             captured_before_reuse=rail_ending_request_reuse(*made.lifecycle,input,ports,audio_session,pcm,audio_step);
         else
             regional_movement_request_reuse(*made.lifecycle,audio_session,pcm,audio_step,mode==Mode::volcano_movement_volume);
+    } else if (mode==Mode::dash_release_reuse || mode==Mode::dash_forced_reuse) {
+        require(!state.save()->set_player_flag(5,true),"River Dash availability fixture failed");
+        auto made=river::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
+        require(bool(made),made.message.data());
+        dash_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,mode==Mode::dash_forced_reuse);
     } else if (mode==Mode::river_ending_reuse || mode==Mode::river_cutscene_reuse) {
         if (mode==Mode::river_ending_reuse)
             require(!state.save()->set_player_flag(5,true),"River ending RAM Dash fixture failed");
@@ -1349,6 +1419,8 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="valley-ending-reuse") mode=Mode::valley_ending_reuse;
     else if (argc==4 && selection=="valley-cutscene-reuse") mode=Mode::valley_cutscene_reuse;
     else if (argc==4 && selection=="rainbow-ending-reuse") mode=Mode::rainbow_ending_reuse;
+    else if (argc==4 && selection=="dash-release-reuse") mode=Mode::dash_release_reuse;
+    else if (argc==4 && selection=="dash-forced-reuse") mode=Mode::dash_forced_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -1365,7 +1437,7 @@ int main(int argc,char** argv) {
             <<"tunnel-ending-reuse|tunnel-movement-volume|tunnel-movement-stop|tunnel-cutscene-reuse|"
             <<"volcano-movement-volume|volcano-movement-stop|volcano-ending-reuse|"
             <<"river-ending-reuse|river-cutscene-reuse|valley-ending-reuse|valley-cutscene-reuse|rainbow-ending-reuse|"
-            <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
+            <<"dash-release-reuse|dash-forced-reuse|tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }
     try { run(argv[1],argv[2],mode,terminal_audio); return 0; }

@@ -14,9 +14,9 @@ SOURCE_SHA256 = "229ba02d3a49c41300cb31023847ddcb86fa9ae11ba6f201fce48ead3368298
 SELECTION_SHA256 = "8bb75b6e1a0d436854c9d0787ee9667de4cd628d4190b8ff21ac9e567d716a84"
 VERSION = "player-root-complete106-v1"
 SOURCE_INVENTORY_SHA256 = "162f71bade9b13002b64faa26c1689ce055e4601f6912d84704dee1b32e22b55"
-RECIPE_SHA256 = "709c39e49e076ab344502362861c60a5f422fd7b4a413dd5a46b964f7ccc156f"
+RECIPE_SHA256 = "5442ff61f16862ce8766e7934e4580c002b800c8c9c06f649c966f678883b240"
 OUTPUT_SHA256 = {
-    "root": "f2bc6b0de508ef3af683f12bf01c1385409932aa9d545d3fe1918551dde6bea9",
+    "root": "1742e50defa1f302faa5ae66f69c8428d336147cb6bebef0b1378b9230dbbc53",
     "support": "28e2dd821d5ee132ea11c87146547ef746cce5b932030d946a98d9eef9b25f50",
     "header": "0b041c5f39e3253d93ef762f7c13c5f6067cfc8e384124d972ccf92a2700eb22",
 }
@@ -32,6 +32,7 @@ SUPPORT = (
     "src/game_state.hpp", "src/game_state.cpp",
     "src/application_source.h",
     "src/game_audio.hpp", "src/game_audio.cpp",
+    "src/sound_request.h", "src/sound_request.hpp",
     "src/player_ui_resources.hpp", "src/player_ui_resources.cpp",
     "include/35mmisle/game_save.hpp", "src/game_save.cpp",
     "src/screen_transition_source.h", "tests/player_root_rsp_smoke.cpp",

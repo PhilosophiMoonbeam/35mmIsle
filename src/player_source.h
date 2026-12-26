@@ -3,6 +3,7 @@
 
 #include "35mmisle/engine.h"
 #include "35mmisle/rng.h"
+#include "sound_request.h"
 #include "world_movement_state.h"
 
 #ifdef __cplusplus
@@ -132,7 +133,7 @@ typedef struct IslePlayerSource {
     int32_t D_80382DAC_5231BC, D_80382DB0_5231C0;
 
     /* Original function-static state, isolated per retained Player owner. */
-    int32_t dashEngineSoundHandle;
+    IsleSoundRequest dashEngineSound;
     float D_80382D58_523168, D_80382D5C_52316C;
     float D_80382D60_523170, D_80382D64_523174;
     int32_t sTimerAfterPhotoTaken;

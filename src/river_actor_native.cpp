@@ -189,10 +189,7 @@ IsleRiverActorServices make_river_actor_services() noexcept {
             });
         },
         .sound_stop=+[](Source* s,IsleSoundRequest request) noexcept {
-            return call(s,[&](Context& c) {
-                if (!game_audio::owns_request(c.host.audio(),request)) return ISLE_GAME_OK;
-                return isle_player_root_native_stop_sound(&c.player(),request.slot);
-            });
+            return call(s,[&](Context& c) { return isle_player_root_native_stop_sound(&c.player(),request); });
         },
         .bgm_play=+[](Source* s,std::int32_t player,std::int32_t song) noexcept { return call(s,[&](Context& c) { return isle_player_root_native_play_song(&c.player(),player,song); }); },
         .bgm_volume=+[](Source* s,std::int32_t player,std::uint32_t volume) noexcept { return call(s,[&](Context& c) { return audio(c,c.host.audio().bgm_volume(std::uint32_t(player),volume)); }); },

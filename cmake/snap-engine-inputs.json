@@ -41,10 +41,10 @@
       "sha256": "e6fbef2ed7f926d64e5f0492dbac2ec25ed15636c51706b7a44d8b95c552e24e"
     },
     "src/player_source.h": {
-      "sha256": "5ad51f9b29bb9f6cac377b63ae2fcb8a2f177e15dc30ef0c14d77dc9a924d1f1"
+      "sha256": "2209b53d6c4204a3ec8a1b4f85ce1cb947a2e7e65ef22ab610e047cccd1e29c1"
     },
     "src/player_source_bridge.c": {
-      "sha256": "4378312f76accbdd8082863c0ee9d1a841d6f74d11edab58d9edf9ac7980790f"
+      "sha256": "7a521c39c00a96986e8326abd7f47bbd0fc088099eb2d696c22ac4f8fb1f18e9"
     },
     "src/world_movement_state.h": {
       "sha256": "0d231cd3556bc0004abd77bb5d6f97474cf0762ed4fdeacfd0f0af0f928195b3"

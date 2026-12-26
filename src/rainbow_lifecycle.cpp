@@ -1400,8 +1400,7 @@ const IsleRainbowActorServices Lifecycle::Impl::actor_services{
     },
     [](IsleRainbowActorSource* s,IsleSoundRequest request) {
         return LifecycleAccess::actor(s,[&](Impl& self) {
-            return game_audio::owns_request(self.audio,request) ?
-                isle_player_root_native_stop_sound(self.source.player,request.slot) : ISLE_GAME_OK;
+            return isle_player_root_native_stop_sound(self.source.player,request);
         });
     },
     [](IsleRainbowActorSource* s) {

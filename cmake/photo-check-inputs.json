@@ -11,7 +11,7 @@
       "sha256": "ec7578f100317af66f5d9aa165bc35f5069b6a637c8f338892cc56a9169c4fb7"
     },
     "tools/materialize_photo_check.py": {
-      "sha256": "de71afa30ace2ec56c3ae3057fc0beef635cfa0e019b9bef087fb3aaf1ef1c3d"
+      "sha256": "4d9b3a86ed919b55bef21bf36df3dccce127909d235f861d6338edad72ce019f"
     },
     "src/post_course_scene_source.h": {
       "sha256": "87fe86b4f837607881d77e5c20cdb87d9cdb717112af12e65847571ecf0ad48c"
@@ -539,6 +539,7 @@
   "intentional_source_defect_corrections": [
     "98C330:1119 guard dead uninitialized sign sp1FA arithmetic until original actual total overwrites",
     "98C330:1720-1749 assign zero on both new/poor completion paths independent of skip; original ROM defect correction, not recovered residue",
+    "98C330:1808 preserve the previous Report photo on the original choice by clearing both Report publication bits; keep the independent Album mark",
     "98C330:2425-2428 refresh evaluation element from current global after summary replacement; retain incarnation checks"
   ],
   "native_pointer_corrections": [
@@ -1484,7 +1485,7 @@
       "first": 849,
       "last": 1832,
       "sha256": "c1574961167ca4301e293185bdc7b8f6fd722290f8296d84357b0cf8eef49af9",
-      "native_sha256": "892d3352f8e85163c1b031af68444b10f2edbbd443b643c8a55df9105545bd75",
+      "native_sha256": "e8100d1b6281353b1cca09583f3cff8b83559b3e21947a1d8427c0c33649a293",
       "rewrites": [
         {
           "kind": "exact",
@@ -1512,6 +1513,13 @@
           "label": "func_801DE204_98DC74",
           "find": "if (sp3C != NULL)",
           "replace": "if (sp3C != 0)",
+          "count": 1
+        },
+        {
+          "kind": "exact",
+          "label": "intentional-keep-previous-report-photo",
+          "find": "                    photo->unk_1A_14 = 0;",
+          "replace": "                    photo->unk_1A_14 = photo->unk_1A_13 = 0;",
           "count": 1
         },
         {
@@ -1618,7 +1626,7 @@
             "original callback identities",
             "source-byte strings"
           ],
-          "native_sha256": "892d3352f8e85163c1b031af68444b10f2edbbd443b643c8a55df9105545bd75"
+          "native_sha256": "e8100d1b6281353b1cca09583f3cff8b83559b3e21947a1d8427c0c33649a293"
         }
       ]
     },
@@ -3005,10 +3013,10 @@
     }
   ],
   "native_outputs": {
-    "body_sha256": "c0974288b5c145e3a6ba9a4af7e10934258b1344b409735689bcdf62070c1090",
+    "body_sha256": "8a5e5a68c9785660db3a0bc7f26ebcb8556e7994df23edf042de765568ab054b",
     "declarations_sha256": "a7fb7b3742bc4054a1cffae9a8c25b4732880dce1a01ec5968b5b7d520794a37",
     "data_sha256": "545dc6d97437a710e2825f9510de4301a2ff7a8d922fe1abc00a2ce1119b51ee",
-    "game_sha256": "0536da492d038ea4468c8dfdf67543200c42cf0ec7fefe2187668410536caa85"
+    "game_sha256": "9fc84658ec57d0d20beb9fd2e7aaf0282bfda4dce794e2e6d409b8a1d076e7ca"
   },
   "shared_dependencies": [
     "isle_original_source_qsort2"

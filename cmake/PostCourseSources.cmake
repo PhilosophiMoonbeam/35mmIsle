@@ -76,8 +76,8 @@ isle_prepare_post_course_source(original-sort prepare_original_sort.py
     42364399b6b78b023ce393d3cd3b141b930229dcd8ecbfee3ddc037771ca4294
     abcaf6af309c144a0a8f13d0fae5a8f67e377950c9e5699304d492c6f9adc30e)
 isle_prepare_post_course_source(photo-check materialize_photo_check.py
-    de71afa30ace2ec56c3ae3057fc0beef635cfa0e019b9bef087fb3aaf1ef1c3d
-    4827a5c3759301fa32e6813fc209464b2971c26f7a08df8a8f4a87035fef0972)
+    4d9b3a86ed919b55bef21bf36df3dccce127909d235f861d6338edad72ce019f
+    a06b27d98cd000efc29658ce7e17f2c51e658f4e50b28c64b30a7ea69deaa88a)
 isle_prepare_post_course_source(printer-diagnostic prepare_printer_diagnostic.py
     65bbadd50b6a3be6f7010e54d7e162c362ddef5bcf7605646a0ba13aaa5d6294
     f2c3b9cf3d026d50e8a21ef98042e819e3a23c68f89dbb84484244c9d3657466)

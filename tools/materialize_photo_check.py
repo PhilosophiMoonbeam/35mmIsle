@@ -159,6 +159,10 @@ def rewrite_definition(original, name, names):
         change('        if (sp204 == 0) {\n            if (!isPokemonSign)',
                '        if (sp204 != 0) sp1EC = 0; /* INTENTIONAL original missing-assignment correction. */\n        if (sp204 == 0) {\n            if (!isPokemonSign)',label='intentional-new-poor-return-zero-on-both-paths')
         change('if (sp3C != NULL)', 'if (sp3C != 0)')
+        # Last time rejects the candidate's Report write, including for Signs.
+        change('                    photo->unk_1A_14 = 0;',
+               '                    photo->unk_1A_14 = photo->unk_1A_13 = 0;',
+               label='intentional-keep-previous-report-photo')
     if name=='func_801E2454_991EC4':
         change('            if (sp54 != 0) {\n                func_801E1FA8_991A18(photo, 0, sp54);\n            } else {\n                func_801E242C_991E9C(photo->unk_0, 0, 0);\n            }',
                '            func_801E1FA8_991A18(photo, 0, sp54); /* sp54=-26; PANIC branch unreachable. */',label='proven-entry-PANIC-exclusion')

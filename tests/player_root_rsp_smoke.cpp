@@ -48,7 +48,7 @@ namespace r = scene::render;
 namespace a = menu::animation;
 constexpr std::size_t plane = 320 * 240 * 2;
 constexpr std::uint16_t button_a = 0x8000, button_b = 0x4000,
-    button_z = 0x2000, button_start = 0x1000;
+    button_z = 0x2000, button_start = 0x1000, button_c_right = 0x0001;
 constexpr world::ProducerLayout world_layout{{0x200000,0x10000},{0x210000,0x10000},{0x220000,0x10000}};
 constexpr actor::ProducerLayout actor_layout{{0x400000,0x80000},{0x480000,0x80000},{0x500000,0x100000},
     {{{0x3b5000,plane},{0x3da800,plane}}}};
@@ -1027,7 +1027,38 @@ struct Case {
             "original pause label survived the actual resume hide process");
         capture("resumed-root");
         require(!events.request_exit,"fresh tutorial/pause recording unexpectedly requested course exit");
-        checkpoint("resume-1730-1749"); release();
+        checkpoint("resume-1730-1749");
+
+        require(source().gDirectionIndex>=0 && source().TurnToDirSpeed==0,
+            "ordinary cart did not return to its settled camera");
+        const auto target=(source().gDirectionIndex+1)%4;
+        cycle(button_c_right);
+        require(source().gDirectionIndex==target && source().TurnToDirSpeed!=0,
+            "physical camera input did not start a normal turn");
+        cycle(button_start);
+        require(source().IsPaused && events.pause_calls==2,"pause did not interrupt the live turn");
+        for(unsigned n=0;n<31;++n)cycle();
+        cycle(button_b);
+        for(unsigned n=0;n<24 && source().IsPaused;++n)cycle();
+        require(!source().IsPaused && events.resume_calls==2 && source().TurnToDirSpeed!=0,
+            "ordinary resume did not preserve the unfinished turn");
+        const auto stopped_at=source().movement.move_time;
+        const auto before_yaw=source().CurrentDirectionYaw;
+        for(unsigned n=0;n<3;++n) {
+            cycle(0,32);
+            require(source().gDirectionIndex==target && source().TurnToDirSpeed!=0 &&
+                source().StickXAccum==0 && source().movement.move_time==stopped_at,
+                "resumed cart and stick moved before the active camera turn finished");
+        }
+        require(source().CurrentDirectionYaw!=before_yaw,"the resumed turn itself did not advance");
+        for(unsigned n=0;n<48 && source().gDirectionIndex!=-1;++n) {
+            cycle(button_z);
+            if(source().TurnToDirSpeed!=0)
+                require(source().gDirectionIndex==target,"zoom interrupted the resumed camera turn");
+        }
+        require(source().TurnToDirSpeed==0 && source().gDirectionIndex==-1 && !events.request_exit,
+            "ordinary held zoom did not settle after the pending turn completed");
+        checkpoint("pause-return-to-active-turn-then-zoom"); release();
     }
     void idle_case() {
         tick(button_b);

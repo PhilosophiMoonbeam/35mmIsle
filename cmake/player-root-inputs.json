@@ -13540,7 +13540,7 @@
       "first": 1729,
       "last": 1751,
       "source_sha256": "729766e7807bd9b00c8b0a0bf275950a0767dcbfb543279ef0b0e721e7917ae5",
-      "native_sha256": "6815004c59cef074d887763b29b91e0b402bfafb7701c74da4ad7e088f7ffe06",
+      "native_sha256": "078ec2f7839f6d3f9069469ea259b41e3f07e33ede3fd2495913ee7ec8bec5ac",
       "native_declaration": "void isle_player_func_80354860_4F4C70(IsleGameObject* arg0)",
       "actual_one_argument_callback": true,
       "changes": [
@@ -14332,6 +14332,11 @@
         {
           "find": "PokemonDetector_Enable()",
           "replace": "isle_player_source_checked(player, isle_player_root_native_detector_enabled(player, 1))",
+          "occurrences": 1
+        },
+        {
+          "find": "    } else {\n        isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_updateMovementState, 0));\n        isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_handleAnalogStick, 0));\n        isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_handleCButtons, 0));\n",
+          "replace": "    } else {\n        /* The pending turn still owns these controls until it settles. */\n        if (player->TurnToDirSpeed == 0.0f) {\n            isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_updateMovementState, 0));\n            isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_handleAnalogStick, 0));\n            isle_player_source_checked(player, isle_game_pause_source_processes(player->game, player->object, isle_player_handleCButtons, 0));\n        }\n",
           "occurrences": 1
         }
       ],
@@ -28351,11 +28356,11 @@
     }
   ],
   "output_sha256": {
-    "root": "f22cd951fadcf7476b65125e5e3cce650b957a3430c226443a3a2cca8a862e14",
+    "root": "f2bc6b0de508ef3af683f12bf01c1385409932aa9d545d3fe1918551dde6bea9",
     "support": "28e2dd821d5ee132ea11c87146547ef746cce5b932030d946a98d9eef9b25f50",
     "header": "0b041c5f39e3253d93ef762f7c13c5f6067cfc8e384124d972ccf92a2700eb22"
   },
-  "generator_sha256": "2bfed92d4a40f0a93303cce0d35b154014f766a19c8de873620e2ab8a3d7e571",
+  "generator_sha256": "5ea7f5fc739af3daa10a73bca2df70252656cb822e7683cedb26d64b2d33cada",
   "native_support": {
     "src/player_root_source.h": {
       "sha256": "7442da25196a994e330c38921c7bda3e7dcd9a0450ff4a1e8ca0b30e9e26b7f1"
@@ -28451,7 +28456,7 @@
       "sha256": "a46bf69443bc26e56c5881734796766bdd79e1b39f62b54fd13958dc526c15da"
     },
     "tests/player_root_rsp_smoke.cpp": {
-      "sha256": "b3192feddaea712414cca26829d7c3eee55a80242b009ed7decd83c52c3a268a"
+      "sha256": "db07ae4f3acb035006ca1b3e8987210ecb8fe6d6267ef8b228332b765006008d"
     },
     "tests/player_root_rsp_fixture.c": {
       "sha256": "edce685cf3c774cfb31a8b51a59c6534749b77c399d52e6ac67e2f355f7f5a80"

@@ -120,7 +120,7 @@ struct CspNote {
     std::uint64_t incarnation = 0;
     CspPhase phase = CspPhase::free;
     std::uint8_t channel = 0, key = 0, velocity = 0;
-    bool sustained = false;
+    bool sustained = false, pending_attack_gain = false;
     float base_pitch = 1.0f, bent_pitch = 1.0f, vibrato = 1.0f, tremolo = 127.0f;
     std::uint16_t tremolo_slot = no_slot, vibrato_slot = no_slot;
     float envelope_factor = 1.0f;

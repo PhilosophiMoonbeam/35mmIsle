@@ -803,6 +803,50 @@ void effective_constructor_master_reaches_real_synthesis() {
     check(left_target, "no-master-setter constructor produces observed gain21976, not GAME bookkeeping master");
     release(audio, task);
 }
+void held_note_picks_up_master_mute_after_attack() {
+    f::Fixture fixture;
+    (*fixture.bank)[32] = std::byte{127};
+    f::put32(*fixture.bank, 80, 32000);
+    const auto bank = fixture.decode(); // Indefinite decay, looping wave, no modulation.
+    const auto song = sequence({0, 0xb0, 7, 127, 0, 0xb0, 21, 120,
+                                0, 0x90, 60, 100, 0, 100, 0xff, 0x2f});
+    for (const unsigned mute_before : {2u, 3u, 0u}) {
+        auto made = service(bank.asset);
+        if (!made) { check(false, "held-note service created"); return; }
+        auto& audio = *made.service;
+        a::PlayerId id{};
+        check(audio.add_sequence_player({bank.asset, 0, song}, id) == a::Error::none,
+              "authored held note registers");
+        auto player = audio.sequence_player(id);
+        check(player.stage_sequence(0) == a::Error::none && player.stage_play() == a::Error::none &&
+              player.stage() == a::Error::none, "authored held note publishes");
+        unsigned nonzero_targets = 0, zero_targets_before_sustain = 0, zero_targets_in_sustain = 0;
+        for (unsigned serial = 1; serial <= 5; ++serial) {
+            if (serial == mute_before)
+                check(player.stage_volume(0) == a::Error::none && player.stage() == a::Error::none,
+                      "public master mute publishes");
+            a::TaskView task{};
+            if (audio.build({serial, 0, 512}, task) != a::Error::none) {
+                check(false, "held-note DSP task builds");
+                return;
+            }
+            const auto words = audio.rdram_words();
+            for (auto at = task.command_address; at < task.command_address + task.command_bytes; at += 8) {
+                const auto first = words[at / 4];
+                const auto op = first & 0xffff0000u;
+                if (op != 0x09020000u && op != 0x09000000u) continue;
+                if ((first & 65535u) != 0) ++nonzero_targets;
+                else if (serial < 3) ++zero_targets_before_sustain;
+                else ++zero_targets_in_sustain;
+            }
+            release(audio, task);
+        }
+        check(nonzero_targets == 2 && zero_targets_before_sustain == 0,
+              "master mute preserves the authored attack's nonzero stereo targets");
+        check(zero_targets_in_sustain == (mute_before ? 2u : 0u),
+              "the same held note acquires both zero DSP targets after a master mute, without an unneeded unchanged retarget");
+    }
+}
 void staged_game_controls_and_wire_fx_override() {
     f::Fixture fixture;
     (*fixture.bank)[32] = std::byte{127};
@@ -1014,6 +1058,7 @@ int main() {
     rising_decay_control_estimate_holds_starting_scalar();
     tremolo_retargets_remaining_attack_and_release();
     effective_constructor_master_reaches_real_synthesis();
+    held_note_picks_up_master_mute_after_attack();
     staged_game_controls_and_wire_fx_override();
     natural_end_preserves_only_existing_release_tails();
     sequence_replacement_preserves_custom_gain_fields();

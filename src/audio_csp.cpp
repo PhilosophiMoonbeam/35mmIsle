@@ -264,6 +264,7 @@ Error envelope(Context& c, CpuState& state, CspCheckpoint& p,
     const auto from = envelope_level(n, p.client_us);
     cancel(p, slot, false);
     n.phase = phase; n.envelope_from = from; n.envelope_to = target;
+    n.pending_attack_gain = false;
     n.envelope_factor = phase_factor(from, target, us);
     n.envelope_start = p.client_us;
     auto error = add_us(p.client_us, static_cast<std::uint32_t>(us), n.envelope_end);
@@ -389,9 +390,13 @@ Error refresh(Context& c, CpuState& state, CspCheckpoint& p, const CspResources&
             n.bent_pitch = n.base_pitch * bend;
             error = pitch_voice(c, state, n.descriptor, note_pitch(n), time); break;
         default: {
-            // Controls still update channel state during attack/release, but
-            // do not replace those already-running DSP envelope ramps.
-            if (n.phase == CspPhase::attack || n.phase == CspPhase::release) break;
+            // Preserve attack/release ramps. A held note must pick up the
+            // latest gain when it leaves attack, even without a decay ramp.
+            if (n.phase == CspPhase::attack) {
+                n.pending_attack_gain = true;
+                break;
+            }
+            if (n.phase == CspPhase::release) break;
             std::uint64_t resume;
             const auto clock_error = add_us(p.client_us, 1000, resume);
             if (clock_error != Error::none) return clock_error;
@@ -561,6 +566,8 @@ Error event(Context& c, CpuState& state, CspCheckpoint& p, const CspResources& r
             const auto& env = *s->resource->envelope;
             if (env.decay_us >= 0)
                 return envelope(c, state, p, e.note, CspPhase::decay, env.decay_volume, env.decay_us, time);
+            if (n.pending_attack_gain)
+                return envelope(c, state, p, e.note, CspPhase::sustain, n.envelope_to, 1000, time);
         }
         n.phase = CspPhase::sustain;
         return Error::none;
@@ -585,6 +592,7 @@ Error event(Context& c, CpuState& state, CspCheckpoint& p, const CspResources& r
         if (error != Error::none) return error;
         error = gain_voice(c, state, n.descriptor, gain,
                            {duration_frames(static_cast<std::int32_t>(remaining), c.config.synthesis_rate)}, time);
+        n.pending_attack_gain = false;
     }
     error = tolerate_unbound(error);
     return error == Error::none ? schedule(p, e.kind, e.note, due) : error;

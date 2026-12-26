@@ -23,6 +23,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -191,11 +192,69 @@ std::unique_ptr<g::Host> open_dummy_audio_host(const std::filesystem::path& host
     return std::move(platform.host);
 }
 
+template<class Exercise>
+auto run_audio_owner_game(Exercise exercise) {
+    std::packaged_task task(std::move(exercise));
+    auto result = task.get_future();
+    const auto deadline = Time::now()+std::chrono::seconds(30);
+    std::thread game(std::move(task));
+    // Main deliberately does not service any events, input, graphics or calls
+    // until the actual SDL/RSP producer has retired.
+    if (result.wait_until(deadline) != std::future_status::ready) {
+        std::cerr << "private audio-owner: GAME did not retire without main platform service\n";
+        std::_Exit(EXIT_FAILURE); // Cannot close the borrowed endpoint or wait forever on a stalled owner.
+    }
+    game.join();
+    return result.get();
+}
+
+void exercise_audio_owner_loss(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
+    auto host = open_dummy_audio_host(host_data);
+    const auto endpoint = host->audio_output();
+    const auto logical_device = host->audio_info().logical_device;
+    require(logical_device != 0,"dummy output did not expose the opened logical playback device");
+    run_audio_owner_game([&snapshot,endpoint,logical_device] {
+        AudioObservation observed{endpoint};
+        auto made = ga::Driver::create(snapshot,observed.output());
+        require(bool(made),made.message.data());
+        auto& audio = *made.driver;
+        auto& session = audio.session();
+        require(audio.pump() && session.service().has_lease(),
+                "removal scenario did not retain completed bootstrap PCM");
+        // Trigger the real transport watch and let GAME be the first owner to
+        // observe the fault. SDL dummy is still software, not a physical unplug.
+        SDL_Event removed{};
+        removed.adevice.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+        removed.adevice.which = logical_device;
+        removed.adevice.recording = false;
+        require(SDL_PushEvent(&removed),"SDL rejected the synthetic logical playback removal event");
+        require(!audio.notify_retrace(1,0) && audio.error() == ga::DriverError::output,
+                "GAME did not observe the actual SDL endpoint loss as an output failure");
+        require(!audio.pump() && !observed.offers && !session.accepted_frames() &&
+                session.service().has_lease(),"SDL endpoint loss accepted or silently discarded retained PCM");
+        require(!audio.retire() && audio.error() == ga::DriverError::output && !observed.finishes && !observed.polls,
+                "retirement replaced the endpoint failure or tried to drain the unavailable producer");
+    });
+
+    const auto first_error = host->error();
+    const std::string first_message = host->message();
+    require(!host->queue_present({}),"empty presentation unexpectedly succeeded after endpoint loss");
+    require(first_error == g::Error::audio && first_message.find("was removed") != std::string::npos,
+            "Host did not publish GAME's SDL removal before the unrelated invalid presentation");
+    require(host->error() == first_error && host->message() == first_message,
+            "invalid presentation replaced the first Host audio diagnostic");
+    const auto closed = host->shutdown();
+    require(closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::aborted,
+            "main did not abort and release the failed SDL endpoint after GAME retired and joined");
+    require(host->error() == first_error && host->message() == first_message,
+            "Host lost the first SDL audio diagnostic during shutdown");
+}
+
 int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::path& host_data) {
     auto host = open_dummy_audio_host(host_data);
     const auto endpoint = host->audio_output();
-    std::packaged_task<std::pair<std::uint64_t,std::uint64_t>()> exercise([&snapshot,endpoint] {
-        for (const bool endpoint_lost : {true, false}) {
+    const auto [accepted_frames,cue_frames] = run_audio_owner_game([&snapshot,endpoint] {
+        {
             AudioObservation failed{endpoint};
             auto candidate = ga::Driver::create(snapshot,failed.output());
             require(bool(candidate),candidate.message.data());
@@ -203,16 +262,12 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
             auto& session = driver.session();
             require(driver.pump() && session.service().has_lease(),
                     "actual failure scenario did not retain completed bootstrap PCM");
-            failed.endpoint_lost = endpoint_lost;
-            const auto ordinal = endpoint_lost ? 1u : 0u;
-            const auto expected = endpoint_lost ? ga::DriverError::output : ga::DriverError::execution;
-            require(!driver.notify_retrace(ordinal,0) && driver.error() == expected,
-                    endpoint_lost ? "lost playback endpoint was misreported as a retrace failure" :
-                                    "invalid retrace with healthy output was misreported as an endpoint failure");
+            require(!driver.notify_retrace(0,0) && driver.error() == ga::DriverError::execution,
+                    "invalid retrace with healthy output was misreported as an endpoint failure");
             require(!driver.pump() && !failed.offers && !session.accepted_frames() &&
                     session.service().has_lease(),
                     "audio failure accepted or silently discarded the owned bootstrap PCM");
-            require(!driver.retire() && driver.error() == expected && !failed.finishes && !failed.polls,
+            require(!driver.retire() && driver.error() == ga::DriverError::execution && !failed.finishes && !failed.polls,
                     "audio retirement replaced the first failure or tried to drain the unavailable producer");
         }
         {
@@ -274,24 +329,15 @@ int run_audio_owner(const isle::rom::Snapshot& snapshot, const std::filesystem::
         require(audio.retire(),audio.message());
         return std::pair{accepted_frames,cue_frames};
     });
-    auto result = exercise.get_future();
-    const auto deadline = Time::now()+std::chrono::seconds(30);
-    std::thread game(std::move(exercise));
-    // Main deliberately does not service any events, input, graphics or calls
-    // until the actual SDL/RSP producer has stopped, drained and retired.
-    if (result.wait_until(deadline) != std::future_status::ready) {
-        std::cerr << "private audio-owner: GAME did not retire without main platform service\n";
-        std::_Exit(EXIT_FAILURE); // Cannot close the borrowed endpoint or wait forever on a stalled owner.
-    }
-    game.join();
-    const auto [accepted_frames,cue_frames] = result.get();
     const auto closed = host->shutdown();
     require(!closed.failed && closed.owners_released && closed.audio == isle::audio::SdlAudioOutput::CloseDisposition::stream_drained,
             "main did not release the actual endpoint after GAME drain and join");
+    exercise_audio_owner_loss(snapshot,host_data/"endpoint-loss");
     std::cout << "native_audio_owner=passed cue=title_song_0x19 accepted_dummy_PCM_frames=" << accepted_frames
               << " cue_non_silent_frames_before_stop=" << cue_frames
               << " cold_bootstrap=actual_gated main_platform_calls_during_game=0"
-                 " GAME_RSP=retired SDL=stream_drained_after_join physical_playback=not_claimed\n";
+                 " GAME_RSP=retired SDL=stream_drained_after_join physical_playback=not_claimed"
+                 " synthetic_logical_removal=GAME_observed_Host_first_audio_fault_retained_after_close\n";
     return 0;
 }
 void exercise_audio_stall_reset(const isle::rom::Snapshot& snapshot, const std::filesystem::path& profile,

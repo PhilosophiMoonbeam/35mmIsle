@@ -377,7 +377,11 @@ public:
         cancelling_ = true;
         if (continuation_ && isle_continuation_cancel(continuation_) != ISLE_CONT_OK)
             return fail(ISLE_GAME_INVALID_STATE,"independent course continuation cancellation did not join");
-        if (host_ && !host_->retire_scene(true,hooks(),receipt_)) return ISLE_GAME_INVALID_STATE;
+        if (host_) {
+            const bool joined = host_->retire_scene(true,hooks(),receipt_);
+            if (host_->error() != ISLE_GAME_OK) fail(host_->error(),host_->message());
+            if (!joined) return ISLE_GAME_INVALID_STATE;
+        }
         if (error_ == ISLE_GAME_OK) status_ = LifecycleStatus::cancelled;
         return ISLE_GAME_OK;
     }

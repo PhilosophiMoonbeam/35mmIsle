@@ -96,6 +96,8 @@ public:
     // would_block means playback can consume queued output to make room.
     // Invalid blocks and blocks that cannot fit while SDL needs more input to
     // produce output fail with terminal invalid_argument.
+    // An SDL put failure aborts all pending stream data, including earlier
+    // accepted input. It cannot retract data already handed downstream.
     // Success copies synchronously in SDL; the caller may reuse its scratch.
     // No allocation or extra PCM copy is performed by this leaf per submission.
     Submit try_submit(std::span<const std::int16_t> samples) noexcept;

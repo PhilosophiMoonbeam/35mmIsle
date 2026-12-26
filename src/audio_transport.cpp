@@ -308,15 +308,27 @@ SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> 
     }
     // A single writer and asynchronous consumption make admission conservative.
     // The bound above also guarantees SDL's signed byte length cannot overflow.
-    if (!SDL_PutAudioStreamData(stream_, samples.data(), static_cast<int>(frames * source_frame_bytes))) {
-        fail_sdl("SDL_PutAudioStreamData");
+    // SDL 3.4.2 can append a prefix before a later queue chunk allocation
+    // fails. Exclude the consumer through discard with the recursive stream
+    // lock. Device calls (including resume) must stay outside this lock.
+    if (!SDL_LockAudioStream(stream_)) {
+        fail_sdl("SDL_LockAudioStream");
         return Submit::error;
     }
+    const bool copied = SDL_PutAudioStreamData(stream_, samples.data(), static_cast<int>(frames * source_frame_bytes));
+    if (!copied) {
+        fail_sdl("SDL_PutAudioStreamData");
+        // Terminal abort: discard all pending input, including earlier puts.
+        // SDL 3.4.2 clear cannot fail for a live, non-null stream.
+        SDL_ClearAudioStream(stream_);
+    }
+    if (!SDL_UnlockAudioStream(stream_)) fail_sdl("SDL_UnlockAudioStream");
+    if (!copied) return Submit::error;
+
+    // Once copied, unlock or playback startup failure cannot return ownership
+    // to the caller. Report acceptance and retain any failure for the owner.
     accepted_source_frames_ += frames;
-    // The put committed; even if starting playback fails, returning error here
-    // would misreport acceptance of this block. Retain the failure for the next
-    // owner operation (as for removal racing a successful put).
-    if (prime_source_frames_ && queued + frames >= prime_source_frames_) resume();
+    if (state_ == State::ready && prime_source_frames_ && queued + frames >= prime_source_frames_) resume();
     return Submit::accepted;
 }
 

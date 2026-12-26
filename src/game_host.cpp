@@ -134,8 +134,9 @@ struct Host::Impl {
     using GlFinish = void (*)();
 #endif
     Config options;
-    Error error = Error::none;
-    std::array<char, 512> message{};
+    std::atomic_flag claiming_failure{};
+    std::atomic<Error> failure{Error::none};
+    std::array<char, 512> failure_message{};
     std::filesystem::path configuration_path;
     std::shared_ptr<Ship::Context> context;
     std::shared_ptr<Ship::Config> config;
@@ -168,8 +169,20 @@ struct Host::Impl {
 
     explicit Impl(Config c) : options(std::move(c)) {}
     ~Impl() { shutdown(); }
+    Error first_error() const noexcept { return failure.load(std::memory_order_acquire); }
+    const char* first_message() const noexcept {
+        return first_error() == Error::none ? "" : failure_message.data();
+    }
     bool fail(Error kind, const char* reason) noexcept {
-        if (error == Error::none) { error = kind; text(message, reason); }
+        // Host and GAME can both report faults. Only the first writer may
+        // touch the text; publish its complete snapshot to readers afterward.
+        if (!claiming_failure.test_and_set(std::memory_order_relaxed)) {
+            text(failure_message, reason);
+            failure.store(kind, std::memory_order_release);
+            failure.notify_all();
+        } else {
+            failure.wait(Error::none, std::memory_order_acquire);
+        }
         return false;
     }
     static bool SDLCALL watch_event(void* raw, SDL_Event* event) noexcept {
@@ -183,32 +196,43 @@ struct Host::Impl {
         const auto& e = output.error();
         return fail(Error::audio, e.kind == Output::ErrorKind::none ? reason : e.message.data());
     }
-    static NativeOutput::State output_state(Output::State state) noexcept {
-        switch (state) {
+    NativeOutput::State output_state(const char* reason) noexcept {
+        switch (output.state()) {
         case Output::State::ready: return NativeOutput::State::ready;
         case Output::State::draining: return NativeOutput::State::draining;
         case Output::State::stream_drained: return NativeOutput::State::drained;
-        default: return NativeOutput::State::failed;
+        case Output::State::closed:
+        case Output::State::failed: break;
         }
+        audio_failure(reason);
+        return NativeOutput::State::failed;
     }
     static NativeOutput::Info inspect_output(void* owner) noexcept {
-        auto& endpoint = *static_cast<Output*>(owner);
-        return {output_state(endpoint.state()), static_cast<std::uint32_t>(endpoint.info().source.freq)};
+        auto& self = *static_cast<Impl*>(owner);
+        return {self.output_state("SDL audio endpoint unavailable"),
+                static_cast<std::uint32_t>(self.output.info().source.freq)};
     }
     static NativeOutput::Acceptance submit_output(void* owner, std::span<const std::int16_t> samples) noexcept {
-        const auto result = static_cast<Output*>(owner)->try_submit(samples);
+        auto& self = *static_cast<Impl*>(owner);
+        const auto result = self.output.try_submit(samples);
         if (result == Output::Submit::accepted)
             return {NativeOutput::Submit::accepted, static_cast<std::uint32_t>(samples.size() / 2)};
         if (result == Output::Submit::would_block) return {NativeOutput::Submit::would_block, 0};
+        self.audio_failure("SDL audio submission failed");
         return {};
     }
     static bool finish_output(void* owner) noexcept {
-        return static_cast<Output*>(owner)->finish_input();
+        auto& self = *static_cast<Impl*>(owner);
+        return self.output.finish_input() || self.audio_failure("SDL audio input finish failed");
     }
     static NativeOutput::State poll_output(void* owner) noexcept {
-        auto& endpoint = *static_cast<Output*>(owner);
-        if (endpoint.poll_drain() == Output::Drain::error) return NativeOutput::State::failed;
-        return output_state(endpoint.state());
+        auto& self = *static_cast<Impl*>(owner);
+        constexpr auto reason = "SDL audio drain failed";
+        if (self.output.poll_drain() == Output::Drain::error) {
+            self.audio_failure(reason);
+            return NativeOutput::State::failed;
+        }
+        return self.output_state(reason);
     }
     void load_configuration() {
         config = std::make_shared<Ship::Config>(lus_path(configuration_path));
@@ -335,7 +359,7 @@ struct Host::Impl {
         if (!output.open({static_cast<int>(game_audio::source_rate), options.max_queued_audio_frames,
                           options.physical_audio_device, true})) {
             audio_failure("SDL audio endpoint opening failed");
-            throw std::runtime_error(message.data());
+            throw std::runtime_error(first_message());
         }
     }
     void invalidate_tiles() {
@@ -440,7 +464,7 @@ struct Host::Impl {
         closure.owners_released = window_witness.expired() && gui_witness.expired() && deck_witness.expired() &&
             resource_witness.expired() && pool_witness.expired();
         if (!closure.owners_released) fail(Error::platform, "Platform shutdown retained a LUS ownership cycle");
-        closure.failed = error != Error::none;
+        closure.failed = first_error() != Error::none;
         return closure;
     }
 };
@@ -457,25 +481,25 @@ CreateResult Host::create(Config config) noexcept {
         return result;
     } catch (const std::bad_alloc&) {
         if (impl) impl->fail(Error::allocation, "Platform allocation failed");
-        result.error = impl ? impl->error : Error::allocation;
-        text(result.message, impl ? impl->message.data() : "Platform allocation failed");
+        result.error = impl ? impl->first_error() : Error::allocation;
+        text(result.message, impl ? impl->first_message() : "Platform allocation failed");
     } catch (const std::exception& e) {
         if (impl) impl->fail(Error::platform, e.what());
-        result.error = impl ? impl->error : Error::platform;
-        text(result.message, impl ? impl->message.data() : e.what());
+        result.error = impl ? impl->first_error() : Error::platform;
+        text(result.message, impl ? impl->first_message() : e.what());
     } catch (...) {
         if (impl) impl->fail(Error::platform, "Platform acquisition failed");
-        result.error = impl ? impl->error : Error::platform;
-        text(result.message, impl ? impl->message.data() : "Platform acquisition failed");
+        result.error = impl ? impl->first_error() : Error::platform;
+        text(result.message, impl ? impl->first_message() : "Platform acquisition failed");
     }
     return result;
 }
-bool Host::running() const noexcept { return !impl_->stopped && impl_->error == Error::none && impl_->window && impl_->window->IsRunning(); }
-Error Host::error() const noexcept { return impl_->error; }
-const char* Host::message() const noexcept { return impl_->message.data(); }
+bool Host::running() const noexcept { return !impl_->stopped && error() == Error::none && impl_->window && impl_->window->IsRunning(); }
+Error Host::error() const noexcept { return impl_->first_error(); }
+const char* Host::message() const noexcept { return impl_->first_message(); }
 const std::filesystem::path& Host::data_directory() const noexcept { return impl_->options.data_directory; }
 game_audio::Output Host::audio_output() noexcept {
-    return {&impl_->output, Impl::inspect_output, Impl::submit_output, Impl::finish_output, Impl::poll_output};
+    return {impl_.get(), Impl::inspect_output, Impl::submit_output, Impl::finish_output, Impl::poll_output};
 }
 const Output::Info& Host::audio_info() const noexcept { return impl_->output.info(); }
 const gpu::GlReceipt* Host::observed_renderer() const noexcept {
@@ -484,7 +508,7 @@ const gpu::GlReceipt* Host::observed_renderer() const noexcept {
            SDL_GL_GetCurrentWindow() == impl_->native_window ? &*impl_->renderer : nullptr;
 }
 bool Host::pump_events() noexcept {
-    if (impl_->stopped || impl_->error != Error::none) return false;
+    if (impl_->stopped || error() != Error::none) return false;
     try { impl_->window->HandleEvents(); return impl_->window->IsRunning(); }
     catch (const std::exception& e) { return impl_->fail(Error::platform, e.what()); }
     catch (...) { return impl_->fail(Error::platform, "LUS event processing failed"); }
@@ -501,7 +525,7 @@ bool Host::take_station_action() noexcept {
     return false;
 }
 bool Host::station_feedback(const char* status) noexcept {
-    if (impl_->stopped || impl_->error != Error::none || !impl_->native_window || !status) return false;
+    if (impl_->stopped || error() != Error::none || !impl_->native_window || !status) return false;
     std::array<char,768> caption{};
     std::snprintf(caption.data(),caption.size(),"35mmIsle - Snap Station: %s",status);
     return SDL_SetWindowTitle(impl_->native_window,caption.data()) ||
@@ -512,7 +536,7 @@ void Host::diagnostic_label(const char* label, bool failure) noexcept {
 }
 Input Host::acquire_input() noexcept {
     Input result;
-    if (impl_->stopped || impl_->error != Error::none) return result;
+    if (impl_->stopped || error() != Error::none) return result;
     if (!impl_->deck) { result.completed = true; return result; }
     try {
         // Alternate actual acquisition destinations. If ControlDeck blocks and
@@ -545,7 +569,7 @@ Input Host::acquire_input() noexcept {
     return result;
 }
 bool Host::configure_present(std::uint32_t new_width, std::uint32_t new_height) noexcept {
-    if (impl_->stopped || impl_->error != Error::none || impl_->pending) return false;
+    if (impl_->stopped || error() != Error::none || impl_->pending) return false;
     if (!((new_width == 320 && new_height == 240) || (new_width == 640 && new_height == 480)))
         return impl_->fail(Error::invalid, "Unsupported presentation extent");
     if (new_width == impl_->present_width && new_height == impl_->present_height) return true;
@@ -574,7 +598,7 @@ bool Host::queue_present(std::span<const std::byte> rgba, save::ScreenOffsets of
 }
 bool Host::queue_present(std::span<const std::byte> rgba, std::uint32_t surface_width,
                          std::uint32_t surface_height, save::ScreenOffsets offsets) noexcept {
-    if (impl_->stopped || impl_->error != Error::none || impl_->pending) return false;
+    if (impl_->stopped || error() != Error::none || impl_->pending) return false;
     if (surface_width != impl_->present_width || surface_height != impl_->present_height ||
         rgba.size() != std::size_t(impl_->present_width) * impl_->present_height * 4 ||
         offsets.horizontal < -76 || offsets.horizontal > 24 ||
@@ -595,7 +619,7 @@ bool Host::queue_present(std::span<const std::byte> rgba, std::uint32_t surface_
 }
 bool Host::presentation_pending() const noexcept { return impl_->pending; }
 Present Host::try_present() noexcept {
-    if (impl_->stopped || impl_->error != Error::none) return Present::failed;
+    if (impl_->stopped || error() != Error::none) return Present::failed;
     if (!impl_->pending) return Present::idle;
     try {
         if (!impl_->window->IsRunning()) return cancel_present() ? Present::declined : Present::failed;

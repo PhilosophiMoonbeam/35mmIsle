@@ -525,6 +525,13 @@ bool NativeHost::retire_scene(bool cancelling, RetirementHooks hooks, SceneJoinR
         else if (self.root && self.root->source().status != ISLE_GAME_OK)
             fail(self.root->source().status,self.root->source().failure);
     }
+    const bool audio_failed = self.audio.state() == game_audio::Session::State::failed;
+    if (audio_failed && self.error == ISLE_GAME_OK) {
+        char reason[96];
+        std::snprintf(reason,sizeof(reason),"scene retirement observed terminal GAME audio failure (%u)",
+            static_cast<unsigned>(self.audio.error()));
+        fail(ISLE_GAME_EXECUTION_FAILURE,reason);
+    }
     self.cancelling |= cancelling || self.error != ISLE_GAME_OK;
     self.closing = true;
     if (self.services) {
@@ -542,7 +549,9 @@ bool NativeHost::retire_scene(bool cancelling, RetirementHooks hooks, SceneJoinR
         self.actor_producer.reset(); self.worlds.reset(); self.collisions.reset();
         if (self.environment) self.environment->cleanup();
         self.services->stop_sound_ramps();
-        if (self.cancelling && !self.audio_stopped) {
+        // A terminal Session cannot accept stops. Join its scene borrowers;
+        // its owner still has to retire any retained task/PCM and executor.
+        if (self.cancelling && !self.audio_stopped && !audio_failed) {
             const auto bgm = self.audio.stop_bgm();
             const auto sounds = self.audio.stop_sounds();
             if (bgm != audio::Error::none || sounds != audio::Error::none) {

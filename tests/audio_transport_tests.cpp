@@ -6,13 +6,17 @@
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <iostream>
+#include <semaphore>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,6 +24,30 @@ using Output = isle::audio::SdlAudioOutput;
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
+// The pinned SDL 3.4.2 stream queue allocates 8192-byte chunks for small puts.
+constexpr std::size_t sdl_queue_chunk_bytes = 8192;
+SDL_malloc_func original_malloc = nullptr;
+thread_local int queue_allocations_until_failure = 0;
+
+void* SDLCALL fail_queue_allocation(std::size_t bytes) {
+    if (bytes == sdl_queue_chunk_bytes && queue_allocations_until_failure > 0 &&
+        --queue_allocations_until_failure == 0) {
+        return nullptr;
+    }
+    return original_malloc(bytes);
+}
+
+void install_dummy_allocator() {
+    // This standalone executable installs the delegate before SDL initialization.
+    // It injects a one-shot failure only on the submitting thread, not the mixer.
+    SDL_calloc_func calloc_fn;
+    SDL_realloc_func realloc_fn;
+    SDL_free_func free_fn;
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &calloc_fn, &realloc_fn, &free_fn);
+    require(SDL_SetMemoryFunctions(fail_queue_allocation, calloc_fn, realloc_fn, free_fn),
+            "install the dummy test's SDL allocation delegate");
+}
+
 void opened(Output& output, Output::Config config = {32006, 256, 0}) {
     if (!output.open(config)) {
         throw std::runtime_error(std::string(output.error().operation.data()) + ": " + output.error().message.data());
@@ -199,6 +227,62 @@ void dummy_resampler_backpressure(int source_rate) {
     finish(output, 3);
 }
 
+struct FirstPostmixPeriod {
+    std::binary_semaphore ready{0};
+    bool observed = false;
+    bool valid = false;
+    bool silent = false;
+
+    static void SDLCALL observe(void* userdata, const SDL_AudioSpec* spec, float* data, int bytes) {
+        auto& self = *static_cast<FirstPostmixPeriod*>(userdata);
+        if (self.observed) return;  // Only the dummy device's playback thread accesses this.
+        self.observed = true;
+        self.valid = spec->format == SDL_AUDIO_F32 && bytes > 0 && bytes % sizeof(float) == 0;
+        if (self.valid) {
+            self.silent = std::ranges::all_of(
+                std::span(data, static_cast<std::size_t>(bytes) / sizeof(float)),
+                [](float sample) { return sample == 0.0f; });
+        }
+        self.ready.release();
+    }
+};
+
+void dummy_rejects_partial_put(int device_rate) {
+    FirstPostmixPeriod postmix;
+    Output output;
+    constexpr std::size_t frames = sdl_queue_chunk_bytes / (2 * sizeof(std::int16_t)) + 1;
+    const std::vector<std::int16_t> pcm(frames * 2, 8192);
+    opened(output, {device_rate, frames, 0, true});
+    const auto logical = output.info().logical_device;
+    require(output.info().stream_output.freq == device_rate && SDL_AudioDevicePaused(logical),
+            "partial-put test requires a paused matching-rate consumer");
+    require(SDL_SetAudioPostmixCallback(logical, FirstPostmixPeriod::observe, &postmix),
+            "observe the actual dummy consumer after a failed put");
+
+    // SDL copies one full chunk into the queue before asking for the next.
+    queue_allocations_until_failure = 2;
+    const auto result = output.try_submit(pcm);
+    require(std::exchange(queue_allocations_until_failure, 0) == 0,
+            "the second SDL queue-chunk allocation must fail");
+    require(result == Output::Submit::error && output.state() == Output::State::failed &&
+            output.error().kind == Output::ErrorKind::sdl_failure &&
+            std::string_view(output.error().operation.data()) == "SDL_PutAudioStreamData" &&
+            std::string_view(output.error().message.data()) == "Out of memory",
+            "partial SDL put must report the original allocation failure");
+
+    // Resume only SDL, bypassing the terminal transport state so the real
+    // consumer exposes any leftover prefix. This does not flush or clear it.
+    require(SDL_ResumeAudioDevice(logical), "resume the SDL dummy consumer after rejection");
+    require(postmix.ready.try_acquire_for(std::chrono::seconds(5)) && postmix.valid,
+            "dummy consumer must produce a real postmix period after rejection");
+    require(postmix.silent, "rejected PCM reached the SDL dummy postmix");
+
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted &&
+            std::string_view(output.error().message.data()) == "Out of memory",
+            "close aborts and retains the first SDL allocation failure");
+}
+
 void dummy() {
     Output output;
     opened(output);
@@ -235,6 +319,7 @@ void dummy() {
     finish(output, 256);
     dummy_priming(device_rate);
     dummy_resampler_backpressure(converted_source_rate);
+    dummy_rejects_partial_put(device_rate);
 }
 std::string command() {
     std::string line;
@@ -304,7 +389,10 @@ int main(int argc, char** argv) {
     try {
         const bool route = argc == 2 && std::string_view(argv[1]) == "--routing";
         require(argc == 1 || route, "usage: audio-transport-tests [--routing]");
-        if (!route) require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
+        if (!route) {
+            install_dummy_allocator();
+            require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
+        }
         SdlLifetime lifetime;
         require(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS), SDL_GetError());
         if (route) routing(); else dummy();

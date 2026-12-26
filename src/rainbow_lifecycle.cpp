@@ -510,6 +510,16 @@ std::optional<std::int32_t> Lifecycle::result() const noexcept {
 
 bool Lifecycle::Impl::close_scene() noexcept {
     if (scene_retired) return true;
+    const bool audio_failed=audio.state()==game_audio::Session::State::failed;
+    if (audio_failed) {
+        if (error==ISLE_GAME_OK) {
+            char reason[96];
+            std::snprintf(reason,sizeof(reason),"Rainbow retirement observed terminal GAME audio failure (%u)",
+                static_cast<unsigned>(audio.error()));
+            fail(ISLE_GAME_EXECUTION_FAILURE,reason);
+        }
+        cancelling=true;
+    }
     if (!services) {
         if (storage.game() && storage.destroy()!=ISLE_GAME_OK) return false;
         scene_retired=true;
@@ -526,7 +536,9 @@ bool Lifecycle::Impl::close_scene() noexcept {
     actor_producer.reset(); worlds.reset(); collisions.reset();
     if (environment) environment->cleanup();
     services->stop_sound_ramps();
-    if (cancelling && !audio_stopped) {
+    // An already failed Session cannot accept stops. Its owner, not the
+    // scene, retires any remaining task/PCM and executor after these joins.
+    if (cancelling && !audio_stopped && !audio_failed) {
         const auto bgm=audio.stop_bgm();
         const auto sounds=audio.stop_sounds();
         if (bgm!=audio::Error::none || sounds!=audio::Error::none) {

@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 namespace {
 using namespace isle;
@@ -94,7 +95,68 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
         <<" renderer_error="<<error<<" first_error="<<diagnostic<<'\n';
 }
 constexpr unsigned cave_cue = 13;
-enum class Mode { tunnel_failure, rainbow_failure, cave_player_reverb };
+enum class Mode { tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel };
+
+template<class Entry,class FailAudio>
+void audio_cancellation(Entry& entry,application::Photos& photos,game_audio::Session& audio,
+        bool terminal_audio,const FailAudio& fail_audio) {
+    using Status=decltype(entry.status());
+    constexpr bool is_tunnel=std::is_same_v<Entry,tunnel::Lifecycle>;
+    native(entry.resume(),entry.message());
+    require(entry.pending_setup(),"Cancellation fixture omitted actual course setup");
+    native(entry.initialize_scene(),entry.message());
+    require(entry.status()==Status::running && entry.error()==ISLE_GAME_OK &&
+        entry.source().player && photos.source().owner,"Cancellation fixture omitted live scene borrowers");
+
+    int sound_slot=-1;
+    if (terminal_audio) fail_audio();
+    else {
+        // Leave a viable SFX request for cancellation to stop before the next audio tick.
+        audio_ok(audio.play_sound(14,{},sound_slot),"Healthy cancellation SFX request failed");
+        require(sound_slot>=0 && audio.sound_request_serial(static_cast<unsigned>(sound_slot)),
+            "Healthy cancellation fixture omitted the pending SFX request");
+    }
+
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while (true) {
+        const auto cancelled=entry.cancel();
+        if (cancelled==ISLE_GAME_OK) break;
+        if (cancelled!=ISLE_GAME_INVALID_STATE || std::chrono::steady_clock::now()>=deadline) {
+            // Record the failed join before a live owner's destructor terminates.
+            std::cerr<<(is_tunnel?"Tunnel":"Rainbow")<<" audio cancellation did not join: cancel="<<cancelled
+                <<" scene_error="<<entry.error()<<" audio_error="<<static_cast<unsigned>(audio.error())
+                <<" first_error="<<entry.message()<<std::endl;
+            throw std::runtime_error("Course audio cancellation did not join");
+        }
+        (void)entry.poll();
+        std::this_thread::yield();
+    }
+    const auto error=terminal_audio?ISLE_GAME_EXECUTION_FAILURE:ISLE_GAME_OK;
+    const std::string diagnostic=entry.message();
+    require(entry.error()==error && entry.status()==(terminal_audio?Status::failed:Status::cancelled) &&
+        (!terminal_audio || !diagnostic.empty()),"Course cancellation lost or manufactured a scene failure");
+    require(entry.retire_scene() && !entry.source().player && !photos.source().owner &&
+        !entry.graphics_busy() && !entry.completed_frame() &&
+        !entry.source().scene_completion_ready && !entry.result(),
+        "Course cancellation retained scene borrowers or acknowledged normal completion");
+    if constexpr (is_tunnel) {
+        const auto* host=entry.native_host();
+        require(entry.entry_joined() && entry.scene_join_receipt().joined() && host && host->retired() &&
+            !host->game() && !host->root() && !host->renderer() && host->error()==error,
+            "Tunnel cancellation did not finish the real NativeHost join");
+    } else {
+        require(entry.actors_source().phase==ISLE_RAINBOW_ACTOR_DETACHED &&
+            !entry.actors_source().nativeGame,"Rainbow cancellation did not detach the real actor owner");
+    }
+    if (sound_slot>=0)
+        require(!audio.sound_request_serial(static_cast<unsigned>(sound_slot)),
+            "Ordinary cancellation did not stop the healthy pending SFX request");
+    native(entry.retire(),"Cancelled course could not retire its entry owner");
+    require(entry.status()==Status::retired && entry.error()==error &&
+        diagnostic==entry.message() && !entry.result(),"Course owner retirement replaced its first result");
+    std::cout<<(is_tunnel?"Tunnel":"Rainbow")<<"_course_audio_cancellation=passed terminal_Session="<<terminal_audio
+        <<" native_borrowers_joined=passed\n";
+}
 
 void install_authored_cave_music(game_audio::Resources& resources) {
     // Alias the S1 slots to a single authored CC91 + note, not the Original
@@ -163,7 +225,7 @@ void cave_player_reverb(const rom::Snapshot& snapshot,application::Manager& mana
     std::cout<<"Cave_actual_movement_cue=13 authored_CC91=1 RSP_AUX_mix="<<mix<<'\n';
 }
 
-void run(const std::filesystem::path& rom_path,const std::filesystem::path& profile,Mode mode) {
+void run(const std::filesystem::path& rom_path,const std::filesystem::path& profile,Mode mode,bool terminal_audio) {
     require(std::filesystem::is_directory(profile) && !std::filesystem::is_symlink(profile) &&
         std::filesystem::is_empty(profile),"Host failure profile must be a fresh empty directory");
     const auto snapshot=rom::read_snapshot(rom_path);
@@ -196,6 +258,27 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         if (task.token.serial) { private_audio::execute(audio_session,execution,task); ++tasks; }
         return task;
     };
+    const bool audio_cancel=mode==Mode::tunnel_cancel || mode==Mode::rainbow_cancel;
+    if (audio_cancel) {
+        // Warm up silent actual RSP/PCM before any course is allowed to issue
+        // audio commands. Keep the next completed block in its producer lease.
+        for (unsigned n=0;n<8 && !audio_session.accepted_frames();++n) audio_step();
+        require(tasks>=2 && pcm.used && audio_session.service().has_lease(),
+            "Audio cancellation fixture omitted actual RSP work and completed PCM");
+    }
+    const auto fail_audio=[&] {
+        const auto accepted=audio_session.accepted_frames();
+        // Exhaust the real capture's remaining space so its next submit
+        // fails on the retained PCM. Do not manufacture a Session terminal.
+        pcm.samples.resize(pcm.used);
+        ++tick;
+        audio_ok(audio_session.retrace(tick,tick*1000000000ull/60),"Audio failure fixture retrace failed");
+        require(audio_session.submit()==audio::Error::output_failed &&
+            audio_session.state()==game_audio::Session::State::failed &&
+            audio_session.error()==audio::Error::output_failed && audio_session.service().has_lease() &&
+            audio_session.accepted_frames()==accepted,
+            "Capture rejection did not terminally fail the real Audio Session with its lease intact");
+    };
     game::State state(profile); require(state.initialize(1),"Host failure fresh State initialization failed");
     game_input::Service input; game_input::HostFrame ports{};
     ports[0].connection=game_input::Connection::present; ports[0].identity=1;
@@ -206,7 +289,16 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     require(bool(made_manager),made_manager.message.data());
     auto& manager=*made_manager.manager;
     application::Photos photos(snapshot,*state.save()); world::ModuleState module;
-    if (mode==Mode::cave_player_reverb) {
+    if (mode==Mode::tunnel_cancel) {
+        auto made=tunnel::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        audio_cancellation(*made.lifecycle,photos,audio_session,terminal_audio,fail_audio);
+    } else if (mode==Mode::rainbow_cancel) {
+        auto made=rainbow::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
+        require(bool(made),made.message.data());
+        audio_cancellation(*made.lifecycle,photos,audio_session,terminal_audio,fail_audio);
+    } else if (mode==Mode::cave_player_reverb) {
         cave_player_reverb(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
@@ -276,6 +368,20 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     }
     native(manager.retire(),"Independent Manager did not retire after its typed borrower");
     require(input.stop().error==game_input::Error::none,"Host failure Input did not stop");
+    if (terminal_audio) {
+        made_manager.manager.reset();
+        require(execution.machine && execution.borrowed && audio_session.service().has_lease() &&
+            audio_session.stop()==audio::Error::output_failed && audio_session.poll_drain()==audio::Error::output_failed &&
+            pcm.finishes==0 && pcm.polls==0,"Scene cancellation forgave the Audio fault or retired its owner's PCM");
+        audio_ok(audio_session.abandon_pcm(),"Failed Audio owner could not abandon completed PCM");
+        require(!audio_session.service().has_lease() && audio_session.state()==game_audio::Session::State::failed &&
+            audio_session.error()==audio::Error::output_failed,"Audio abort healed the original capture failure");
+        made_audio.session.reset();
+        require(!execution.machine && !execution.borrowed && pcm.finishes==0 && pcm.polls==0,
+            "Audio abort retained the real executor or falsely drained the endpoint");
+        std::cout<<"terminal_Audio_owner_PCM_abandoned_RSP_retired=passed endpoint_drain=not_attempted\n";
+        return;
+    }
     audio_ok(audio_session.stop(),"Host failure Audio stop request failed");
     for (unsigned n=0;n<240 && audio_session.state()!=game_audio::Session::State::draining;++n) {
         audio_step();
@@ -293,11 +399,20 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
 }
 int main(int argc,char** argv) {
     const std::string_view selection=argc==4 ? argv[3] : "";
-    if (argc!=3 && !(argc==4 && (selection=="rainbow-photo-camera" || selection=="cave-player-reverb"))) {
-        std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE [rainbow-photo-camera|cave-player-reverb]\n"; return 1;
+    Mode mode=Mode::tunnel_failure;
+    bool terminal_audio=false;
+    if (argc==4 && selection=="cave-player-reverb") mode=Mode::cave_player_reverb;
+    else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
+    else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
+            selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
+        mode=selection.starts_with("tunnel-")?Mode::tunnel_cancel:Mode::rainbow_cancel;
+        terminal_audio=selection.ends_with("-terminal-audio");
+    } else if (argc!=3) {
+        std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
+            <<"[rainbow-photo-camera|cave-player-reverb|tunnel-cancel|rainbow-cancel|"
+            <<"tunnel-terminal-audio|rainbow-terminal-audio]\n";
+        return 1;
     }
-    const auto mode=selection=="cave-player-reverb" ? Mode::cave_player_reverb :
-        selection=="rainbow-photo-camera" ? Mode::rainbow_failure : Mode::tunnel_failure;
-    try { run(argv[1],argv[2],mode); return 0; }
+    try { run(argv[1],argv[2],mode,terminal_audio); return 0; }
     catch (const std::exception& error) { std::cerr<<"native-host-failure-rom-smoke: "<<error.what()<<'\n'; return 1; }
 }

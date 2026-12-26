@@ -2,6 +2,7 @@
 #define ISLE_RIVER_ACTOR_SOURCE_H
 #include "course_actor_source.h"
 #include "item_source.h"
+#include "sound_request.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -150,8 +151,8 @@ struct IsleRiverActorSource {
     uint8_t D_8033F680_727460;
     uint8_t D_8033F681_727461;
     uint8_t D_8033F690_7272E0[0x8];
-    uint8_t D_8033F698_727478;
-    uint8_t D_8033F699_727479;
+    IsleSoundRequest D_8033F698_727478;
+    IsleSoundRequest D_8033F699_727479;
     uint16_t D_8033F69A_72747A;
     uint32_t D_8033F69C_72747C;
     uint8_t D_8033F6A0_727480[0x10];

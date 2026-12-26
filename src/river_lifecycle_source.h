@@ -41,9 +41,9 @@ struct IslePlayerSource* isle_river_lifecycle_player(IsleRiverLifecycleSource*);
  * No service may wait, throw, fault or perform a nonlocal transfer through C++.
  * World/UI/animation producers enter only through the returning C invokers. */
 typedef struct IsleRiverLifecycleServices {
-    IsleGameResult (*sound_params)(IsleRiverLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, int32_t*);
-    IsleGameResult (*sound_active)(IsleRiverLifecycleSource*, int32_t, int32_t*);
-    IsleGameResult (*sound_stop)(IsleRiverLifecycleSource*, int32_t);
+    IsleGameResult (*sound_params)(IsleRiverLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, IsleSoundRequest*);
+    IsleGameResult (*sound_active)(IsleRiverLifecycleSource*, IsleSoundRequest, int32_t*);
+    IsleGameResult (*sound_stop)(IsleRiverLifecycleSource*, IsleSoundRequest);
     IsleGameResult (*sound_stop_all)(IsleRiverLifecycleSource*);
     IsleGameResult (*bgm_stop_all)(IsleRiverLifecycleSource*);
     IsleGameResult (*bgm_play)(IsleRiverLifecycleSource*, int32_t, int32_t);
@@ -149,9 +149,9 @@ IsleGameResult isle_river_lifecycle_invoke_animation(IsleRiverLifecycleSource*, 
 IsleGameResult isle_river_lifecycle_complete_scene(IsleRiverLifecycleSource*, IsleGameResult);
 void isle_river_lifecycle_setup_scene(IsleRiverLifecycleSource*, const IsleRiverLifecycleSceneSetup*);
 void isle_river_lifecycle_run(void*);
-int32_t isle_river_lifecycle_sound_params(IsleRiverLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority);
-int32_t isle_river_lifecycle_sound_active(IsleRiverLifecycleSource* s, int32_t handle);
-void isle_river_lifecycle_sound_stop(IsleRiverLifecycleSource* s, int32_t handle);
+IsleSoundRequest isle_river_lifecycle_sound_params(IsleRiverLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority);
+int32_t isle_river_lifecycle_sound_active(IsleRiverLifecycleSource* s, IsleSoundRequest request);
+void isle_river_lifecycle_sound_stop(IsleRiverLifecycleSource* s, IsleSoundRequest request);
 void isle_river_lifecycle_sound_stop_all(IsleRiverLifecycleSource* s);
 void isle_river_lifecycle_bgm_stop_all(IsleRiverLifecycleSource* s);
 void isle_river_lifecycle_bgm_play(IsleRiverLifecycleSource* s, int32_t player, int32_t song);

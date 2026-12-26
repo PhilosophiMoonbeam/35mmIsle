@@ -241,23 +241,23 @@ IsleGameResult isle_river_lifecycle_prepare(IsleRiverLifecycleSource* s, void* o
     s->input_scene=scene; s->status=ISLE_GAME_OK;
     return ISLE_GAME_OK;
 }
-int32_t isle_river_lifecycle_sound_params(IsleRiverLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
-    int32_t value = {0};
+IsleSoundRequest isle_river_lifecycle_sound_params(IsleRiverLifecycleSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t priority) {
+    IsleSoundRequest value = {UINT8_MAX, 0};
     isle_river_lifecycle_enter(s);
     isle_river_lifecycle_checked(s, s->services->sound_params(s, id, volume, pan, pitch, priority, &value));
     return value;
 }
 
-int32_t isle_river_lifecycle_sound_active(IsleRiverLifecycleSource* s, int32_t handle) {
+int32_t isle_river_lifecycle_sound_active(IsleRiverLifecycleSource* s, IsleSoundRequest request) {
     int32_t value = {0};
     isle_river_lifecycle_enter(s);
-    isle_river_lifecycle_checked(s, s->services->sound_active(s, handle, &value));
+    isle_river_lifecycle_checked(s, s->services->sound_active(s, request, &value));
     return value;
 }
 
-void isle_river_lifecycle_sound_stop(IsleRiverLifecycleSource* s, int32_t handle) {
+void isle_river_lifecycle_sound_stop(IsleRiverLifecycleSource* s, IsleSoundRequest request) {
     isle_river_lifecycle_enter(s);
-    isle_river_lifecycle_checked(s, s->services->sound_stop(s, handle));
+    isle_river_lifecycle_checked(s, s->services->sound_stop(s, request));
 }
 
 void isle_river_lifecycle_sound_stop_all(IsleRiverLifecycleSource* s) {

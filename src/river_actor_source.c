@@ -129,8 +129,8 @@ IsleGameResult isle_river_actor_prepare(IsleRiverActorSource* s, void* owner, co
     s->D_8033F680_727460=0;
     s->D_8033F681_727461=0;
     memset(s->D_8033F690_7272E0,0,sizeof(s->D_8033F690_7272E0));
-    s->D_8033F698_727478=0;
-    s->D_8033F699_727479=0;
+    s->D_8033F698_727478=(IsleSoundRequest){0};
+    s->D_8033F699_727479=(IsleSoundRequest){0};
     s->D_8033F69A_72747A=0;
     s->D_8033F69C_72747C=0;
     memset(s->D_8033F6A0_727480,0,sizeof(s->D_8033F6A0_727480));

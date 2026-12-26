@@ -1,6 +1,7 @@
 #include "river_scene.hpp"
 #include "menu_scene_bridge.h"
 #include "environment_sound.hpp"
+#include "sound_request.hpp"
 #include <limits>
 namespace isle::river {
 namespace {
@@ -129,14 +130,29 @@ IsleGameResult Adapter::block_remove(IsleCourseActorBase* base,std::uint32_t ide
 namespace {
 IsleRiverLifecycleServices make_lifecycle_services() noexcept {
     return {
-        .sound_params=+[](IsleRiverLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,int32_t* p6) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.native.sound(p1,p2,p3,p4,p5,p6); });
+        .sound_params=+[](IsleRiverLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,IsleSoundRequest* p6) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                if (!p6) return ISLE_GAME_INVALID_ARGUMENT;
+                int32_t slot=-1;
+                const auto result=a.native.sound(p1,p2,p3,p4,p5,&slot);
+                if (result==ISLE_GAME_OK) *p6=game_audio::capture_request(*a.native.audio,slot);
+                return result;
+            });
         },
-        .sound_active=+[](IsleRiverLifecycleSource* p0,int32_t p1,int32_t* p2) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { if (!p2) return ISLE_GAME_INVALID_ARGUMENT; *p2=a.native.audio->playing_sound(std::uint32_t(p1)); return ISLE_GAME_OK; });
+        .sound_active=+[](IsleRiverLifecycleSource* p0,IsleSoundRequest request,int32_t* output) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                if (!output) return ISLE_GAME_INVALID_ARGUMENT;
+                const auto& audio=*a.native.audio;
+                *output=game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
+                return ISLE_GAME_OK;
+            });
         },
-        .sound_stop=+[](IsleRiverLifecycleSource* p0,int32_t p1) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sound(std::uint32_t(p1))); });
+        .sound_stop=+[](IsleRiverLifecycleSource* p0,IsleSoundRequest request) noexcept -> IsleGameResult {
+            return Adapter::invoke(p0,[&](Adapter& a) {
+                auto& audio=*a.native.audio;
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return course::SceneMechanics::audio_result(audio.stop_sound(request.slot));
+            });
         },
         .sound_stop_all=+[](IsleRiverLifecycleSource* p0) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sounds()); });

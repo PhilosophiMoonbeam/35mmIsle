@@ -273,11 +273,7 @@ struct Host::Impl {
                 "Audio queue must hold the largest whole native source block");
         require(SDL_WasInit(0) == 0 && ImGui::GetCurrentContext() == nullptr,
                 "Game host requires exclusive SDL/ImGui acquisition ownership");
-        const bool input = options.input == InputMode::control_deck;
-        // SDL can partially acquire requested subsystems before returning false.
-        // We had exclusive ownership, so even that failure must balance them.
-        sdl_owned = true;
-        if (!SDL_Init(SDL_INIT_VIDEO | (input ? SDL_INIT_GAMEPAD : 0u))) throw std::runtime_error(SDL_GetError());
+        // This must be available even when video acquisition fails.
         if (options.data_directory.empty()) {
             char* pref = SDL_GetPrefPath("35mmIsle", "35mmIsle");
             require(pref != nullptr, SDL_GetError());
@@ -286,6 +282,11 @@ struct Host::Impl {
             SDL_free(pref);
         }
         std::filesystem::create_directories(options.data_directory);
+        const bool input = options.input == InputMode::control_deck;
+        // SDL can partially acquire requested subsystems before returning false.
+        // We had exclusive ownership, so even that failure must balance them.
+        sdl_owned = true;
+        if (!SDL_Init(SDL_INIT_VIDEO | (input ? SDL_INIT_GAMEPAD : 0u))) throw std::runtime_error(SDL_GetError());
         configuration_path = options.data_directory / "35mmIsle.json";
         if (options.renderer_resources.empty()) {
             const char* base=SDL_GetBasePath();

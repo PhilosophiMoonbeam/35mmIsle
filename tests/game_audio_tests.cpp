@@ -743,6 +743,84 @@ void stop_restart_and_drain() {
     check(s.poll_drain() == a::Error::none && s.state() == g::Session::State::drained, "only checked downstream drain changes terminal state");
     check(s.source_frame_epoch() == drained_epoch, "checked downstream drain polling is not another source audio build");
 }
+void repeated_sfx_cancellation_preserves_owned_pcm() {
+    Consumer sink;
+    auto made = make(sink, 0);
+    if (!made) { check(false, "SFX cancellation pressure fixture initializes"); return; }
+    auto& session = *made.session;
+    auto& service = session.service();
+    for (unsigned i = 0; i < g::sound_slots; ++i) {
+        int slot = -1;
+        check(session.play_sound(0, {}, slot) == a::Error::none && slot == static_cast<int>(i),
+              "fill every GAME SFX slot before starting audio");
+    }
+
+    a::TaskView candidate;
+    const bool built = session.retrace(1, 0) == a::Error::none &&
+        session.build(candidate) == a::Error::none && candidate.token.serial != 0;
+    check(built, "the bootstrap task parks all ten native Starts for its successor");
+    if (!built) return;
+    cpu_complete(session, candidate, true);
+    const bool held = session.retrace(2, 16666667) == a::Error::none &&
+        session.submit() == a::Error::none && service.has_lease() &&
+        sink.submissions == 1 && sink.offered_frames == candidate.frame_count && sink.accepted == 0;
+    check(held, "a blocked consumer retains the completed candidate ahead of the Starts");
+    if (!held) return;
+
+    // Leave slot 0 as the only steal candidate, even after its GAME request
+    // has been superseded. The parked Starts and Stop still own the descriptors.
+    for (unsigned i = 1; i < g::sound_slots; ++i)
+        check(session.sound_priority(i, 101) == a::Error::none, "protect the other parked slots from stealing");
+    constexpr auto capacity = a::sfx::SoundPlayer::event_capacity;
+    auto serial = session.sound_request_serial(0);
+    for (std::size_t i = 0; i < capacity - g::sound_slots; ++i) {
+        int slot = -1;
+        const auto error = session.play_sound(0, {.pitch = 0.5f}, slot);
+        const auto next = session.sound_request_serial(0);
+        const bool replaced = error == a::Error::none && slot == 0 && next > serial;
+        check(replaced, "each valid request supersedes the pending replacement on the same descriptor");
+        if (!replaced) return;
+        serial = next;
+    }
+    for (std::size_t i = 0; i <= capacity / g::sound_slots; ++i) {
+        const bool stopped = session.stop_sounds() == a::Error::none;
+        check(stopped, "repeated stop-all leaves room for genuine Stops behind the parked Starts");
+        if (!stopped) return;
+    }
+    check(session.playing_sound(0) == -1 && session.sound_request_serial(0) == 0,
+          "stop-all cancels the last pending replacement and clears the GAME marker");
+
+    const bool stopping = session.stop() == a::Error::none && session.state() == g::Session::State::stopping;
+    check(stopping, "genuine session Stop succeeds without releasing the blocked candidate");
+    if (!stopping) return;
+    a::TaskView blocked;
+    check(session.build(blocked) == a::Error::none && blocked.token.serial == 0 &&
+          session.source_frame_epoch() == candidate.service_id && service.has_lease() &&
+          sink.accepted == 0 && sink.finishes == 0,
+          "repeated cancellations cannot recycle the owned PCM or bypass the consumer");
+
+    sink.limit = 1024;
+    constexpr std::array<std::int16_t, 4> stereo{-1, -4, 2, 5};
+    check(session.submit() == a::Error::none && !service.has_lease() &&
+          sink.accepted == candidate.frame_count && session.accepted_frames() == sink.accepted &&
+          std::equal(stereo.begin(), stereo.end(), sink.storage.begin()),
+          "clearing pressure transfers the original completed candidate");
+    check(session.submit() == a::Error::none && sink.submissions == 2,
+          "the released candidate is not offered to the consumer again");
+
+    for (std::uint64_t tick = 3; tick < 19 && session.state() != g::Session::State::draining; ++tick)
+        if (!cpu_tick(session, tick, tick * 1000000000ull / 60)) return;
+    check(session.state() == g::Session::State::draining && service.voices_retired() &&
+          !service.has_lease() && sink.finishes == 1,
+          "parked Stops retire the native voices before exactly one consumer finish");
+    check(session.stop() == a::Error::none && session.poll_drain() == a::Error::none &&
+          session.state() == g::Session::State::draining && sink.finishes == 1,
+          "repeated Stop and pending drain polling do not finish the consumer again");
+    sink.state = g::Output::State::drained;
+    check(session.poll_drain() == a::Error::none && session.state() == g::Session::State::drained &&
+          sink.finishes == 1, "only the checked consumer completes the drain");
+}
+
 bool flute_step(g::Session& session, std::uint64_t& tick) {
     ++tick;
     return cpu_tick(session, tick, tick * 1000000000ull / 60);
@@ -1038,6 +1116,7 @@ void live_priority_steal_retirement() {
 }
 int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
+    repeated_sfx_cancellation_preserves_owned_pcm();
     tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
     stop_retargets_the_natural_release();
     local_bootstrap_and_first_update(false); local_bootstrap_and_first_update(true);

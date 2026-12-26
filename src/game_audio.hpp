@@ -185,9 +185,11 @@ private:
         std::uint64_t request_serial = 0;
         int playing = -1, starting = -1, bound_sound = -1;
         std::uint8_t priority = 0, idle = 255;
+        bool stop_posted = false; // Belongs to handle, not the pending GAME request.
         Parameters parameters{};
         a::sfx::SoundHandle handle{};
     };
+    a::Error stop_bound_sound(Sound&) noexcept;
     struct Song {
         int requested = -1;
         unsigned phase = 0;

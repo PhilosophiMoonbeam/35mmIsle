@@ -40,7 +40,7 @@
       "first": 72,
       "last": 100,
       "source_sha256": "e558f6e25dead2c833d9a713ba3e6a4930585bf23bbea7132a70869509c913b0",
-      "native_sha256": "ac2b81463c46ce4814aade6ba773aafd51369b3dcd4b9f511cf10fa0ccefd29e",
+      "native_sha256": "abd63b096074e288dd3aaa6e31247d4d7b2db4495ad82b40b89f29ead2bfe2f6",
       "changes": [
         {
           "find": "void func_800AB240(GObj* obj) {",
@@ -59,7 +59,7 @@
         },
         {
           "find": "auSetSoundPan(entry->unk_04, pan);",
-          "replace": "isle_sound_ramp_checked(s, s->native.sound_pan(s, entry->unk_04, pan));",
+          "replace": "isle_sound_ramp_checked(s, s->native.write_sound(s, binding, entry->unk_04, pan));",
           "occurrences": 1
         },
         {
@@ -148,7 +148,7 @@
       "first": 132,
       "last": 162,
       "source_sha256": "e35ac3f6a6b283dc3dfd486daba5e7eefd8618a186b3a52192901f5cb5ed2666",
-      "native_sha256": "c59552a2ca541d5bb79204b237d463c541cf872699bd4269215c587d92786830",
+      "native_sha256": "efb1344d8e2b65cd8829d8d20b0c871191d331b6faa1ae037ceeae11447818a7",
       "changes": [
         {
           "find": "void func_800AB518(GObj* obj) {",
@@ -167,7 +167,7 @@
         },
         {
           "find": "auSetSoundVolume(entry->unk_04, vol);",
-          "replace": "isle_sound_ramp_checked(s, s->native.sound_volume(s, entry->unk_04, vol));",
+          "replace": "isle_sound_ramp_checked(s, s->native.write_sound(s, binding, entry->unk_04, vol));",
           "occurrences": 1
         },
         {
@@ -408,7 +408,7 @@
       ]
     }
   ],
-  "generated_source_sha256": "75efed6670ba07c281a9e459d02fa8e69a9f252036580b810bf18fac5bb3cb4e",
+  "generated_source_sha256": "fad76037969aceb89d7a8814a38c3cd14ac711dbdbee413a8d3bf11db37990a7",
   "native_support_paths": [
     "src/sound_ramp_source.h",
     "src/sound_ramp_source.c",
@@ -421,14 +421,14 @@
     "include/35mmisle/engine.h"
   ],
   "native_support": {
-    "src/sound_ramp_source.h": "edc5be79911a3a3fd6d024bdf0eff7bcb6469fd430e97f165d2c29aab1cfe99e",
-    "src/sound_ramp_source.c": "8f4ce94bba408bcc921e8ff2118f18c0ea704f5944a9358cc4fb53e5bf327873",
+    "src/sound_ramp_source.h": "ae27d70ab5e577785e1ee2579f3d3338f19f2074ce5cee4939300afa58e0c3ad",
+    "src/sound_ramp_source.c": "7d6e501904459d6707cacbc8fe2e8b6313650230b6920ec4cbc60fb43dc2a5dd",
     "src/engine_internal.h": "c9700b1a9d2943733fbe9cda66ae486c16422335000e629be8fa2d74d68eb4fc",
     "src/engine.c": "79f6693014be4f741a4a7abae3edb425cdeecf4578762333a57a32dbc355141d",
     "src/scene_services.hpp": "d2fd5c8639b85e7bd4d0d06ebb7c77c29e5aa7611ee754b9b46296f6edf749ae",
-    "src/scene_services.cpp": "bcadd42d078e43272192867d2eaf151abb1f9a83c92f6e99e0c5132e6c5ff097",
-    "src/game_audio.hpp": "99effbf4c1060840a92ff10b566af9ace2f5e5492156ce11388dc4001c451c56",
-    "src/game_audio.cpp": "26bd348e23eb836b356568aedd2041399f2aa3e39dd833b2143678475d3e3927",
+    "src/scene_services.cpp": "98d5f73c2a2e11f68faa60efd540d8ee4f52a804320675cac375214616c4fcdc",
+    "src/game_audio.hpp": "a70db24e68d44c9f862c198f7601df2b1f9299159011c17b692ae14645ec9cf0",
+    "src/game_audio.cpp": "5a93b08e8b79b8df2ebda1c6541e37f242a19ced066febb8f91db89c0286971a",
     "include/35mmisle/engine.h": "b5722a948478c27089db170edd0993885dc07f9e77e96d90cdc8792821095f62"
   },
   "native_support_digest_owner": "Main refreshes all shared native-support digests only after final integration; this private provider does not modify them."

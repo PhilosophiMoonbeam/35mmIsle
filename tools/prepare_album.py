@@ -3,7 +3,7 @@
 import argparse,ast,hashlib,json,re,subprocess,tempfile,os
 from pathlib import Path
 REVISION = "df8815e75f3d79618466e01e0827c6165b93d11c"
-RECIPE_SHA256 = "ec123398fda1b68edb35f72ca86f134119d52890c5e703566973b5971b240f9d"
+RECIPE_SHA256 = "570c38d740959cf7b784217966e8eb2bdc4761db5b8ab04566efa96adbcfc15b"
 PRIMARY_SOURCES = ('src/pokemon_album/9A6B10.c','src/pokemon_album/9A6F70.c','src/pokemon_album/9ABB50.c','src/pokemon_album/9ADAD0.c')
 SOURCE_FILES = {
     'src/pokemon_album/9A6B10.c': {'blob': '001d38eaa9957fbb147277302be90ab5b8f27e59', 'sha256': '46f319b13b49fe7c1ad78202ed679002bd086021ee97fc47980e4a5b073f64f8', 'bytes': 3609},

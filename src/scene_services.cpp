@@ -113,7 +113,7 @@ struct Services::Impl {
         for (std::size_t i = 0; i < capacity; ++i) ::new (static_cast<void*>(bindings + i)) IsleSoundRampBinding{};
         sound_bindings = {bindings, capacity};
         const IsleSoundRampNative native{sound_publish, sound_reconcile, sound_erase,
-            sound_joined, sound_release, sound_pan, sound_volume};
+            sound_joined, sound_release, sound_write};
         s.check(isle_sound_ramp_source_initialize(&sound, s.game, this, 1, native,
             bindings, capacity), "Original sound calendar initialization");
     }
@@ -418,6 +418,8 @@ struct Services::Impl {
             return self->find(object) ? ISLE_GAME_EXECUTION_FAILURE : ISLE_GAME_INVALID_STATE;
         }
         binding->object = object;
+        const auto& row = (binding->kind == ISLE_SOUND_RAMP_PAN ? source->D_800BEFD8 : source->D_800BEF60)[binding->index];
+        binding->sound_request_serial = self->s.audio.sound_request_serial(static_cast<unsigned>(row.unk_04));
         const auto result = isle_game_object_set_source_update(source->game, object, nullptr);
         self->s.check(result, "Original sound updater removal");
         return result;
@@ -448,18 +450,18 @@ struct Services::Impl {
             !self->s.source_owner_collectable(binding->object)) return ISLE_GAME_INVALID_STATE;
         return self->s.source_owner_release(binding->object) ? ISLE_GAME_OK : ISLE_GAME_INVALID_STATE;
     }
-    static IsleGameResult sound_pan(IsleSoundRampSource* source, int32_t slot, uint32_t value) noexcept {
+    static IsleGameResult sound_write(IsleSoundRampSource* source, const IsleSoundRampBinding* binding,
+        int32_t slot, uint32_t value) noexcept {
         auto* self = sound_owner(source);
-        if (!self || self->s.failed()) return ISLE_GAME_INVALID_STATE;
-        const auto result = self->s.audio.sound_pan(static_cast<unsigned>(slot), value);
-        self->s.check(result, "Original sound pan");
-        return result == audio::Error::none ? ISLE_GAME_OK : ISLE_GAME_EXECUTION_FAILURE;
-    }
-    static IsleGameResult sound_volume(IsleSoundRampSource* source, int32_t slot, uint32_t value) noexcept {
-        auto* self = sound_owner(source);
-        if (!self || self->s.failed()) return ISLE_GAME_INVALID_STATE;
-        const auto result = self->s.audio.sound_volume(static_cast<unsigned>(slot), value);
-        self->s.check(result, "Original sound volume");
+        if (!self || self->s.failed() || !binding || binding->source != source) return ISLE_GAME_INVALID_STATE;
+        const auto handle = static_cast<unsigned>(slot);
+        auto& audio = self->s.audio;
+        if (handle < game_audio::sound_slots &&
+            (!binding->sound_request_serial || audio.sound_request_serial(handle) != binding->sound_request_serial))
+            return ISLE_GAME_OK;
+        const bool pan = binding->kind == ISLE_SOUND_RAMP_PAN;
+        const auto result = pan ? audio.sound_pan(handle, value) : audio.sound_volume(handle, value);
+        self->s.check(result, pan ? "Original sound pan" : "Original sound volume");
         return result == audio::Error::none ? ISLE_GAME_OK : ISLE_GAME_EXECUTION_FAILURE;
     }
 };

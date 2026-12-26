@@ -300,15 +300,21 @@ a::Error Session::play_sound(std::uint32_t id, Parameters parameters, int& slot)
     // GAME returns -1 when no slot can be stolen; not a failed service.
     if (selected < 0) return a::Error::none;
     auto& s = sounds_[static_cast<std::size_t>(selected)];
-    if (s.handle.generation != 0 && service_->player(sfx_).active(s.handle)) {
-        auto player = service_->player(sfx_);
-        auto error = player.stage_stop(s.handle);
-        if (error == a::Error::none) error = player.stage();
-        if (error != a::Error::none) return fail(error);
-    }
+    const auto error = stop_bound_sound(s);
+    if (error != a::Error::none) return error;
     s.playing = s.starting = static_cast<int>(id); s.priority = priority; s.idle = 0; s.parameters = parameters;
     s.request_serial = ++last_sound_request_;
     slot = selected;
+    return a::Error::none;
+}
+a::Error Session::stop_bound_sound(Sound& s) noexcept {
+    if (s.handle.generation == 0 || s.stop_posted) return a::Error::none;
+    auto player = service_->player(sfx_);
+    if (!player.active(s.handle)) return a::Error::none;
+    auto error = player.stage_stop(s.handle);
+    if (error == a::Error::none) error = player.stage();
+    if (error != a::Error::none) return fail(error);
+    s.stop_posted = true;
     return a::Error::none;
 }
 a::Error Session::sound_control(unsigned, a::Error error) noexcept {
@@ -319,10 +325,8 @@ a::Error Session::stop_sound(unsigned slot) noexcept {
     if (slot >= sounds_.size()) return a::Error::invalid_parameter;
     auto& s = sounds_[slot];
     if (state_ == State::failed || state_ == State::draining || state_ == State::drained) return a::Error::invalid_state;
-    if (s.handle.generation != 0 && service_->player(sfx_).active(s.handle)) {
-        const auto e = sound_control(slot, service_->player(sfx_).stage_stop(s.handle));
-        if (e != a::Error::none) return e;
-    }
+    const auto error = stop_bound_sound(s);
+    if (error != a::Error::none) return error;
     s.playing = s.starting = -1;
     s.request_serial = 0;
     return a::Error::none;
@@ -417,6 +421,7 @@ a::Error Session::update() noexcept {
         if (e != a::Error::none) return fail(e);
         if (!status.active) {
             s.handle = {};
+            s.stop_posted = false;
             s.playing = -1;
             if (s.starting < 0) s.request_serial = 0;
         }
@@ -436,6 +441,7 @@ a::Error Session::update() noexcept {
         if (e == a::Error::none) e = player.stage_start(id, parameters, s.handle);
         if (e == a::Error::none) e = player.set_priority(s.handle, s.priority);
         if (e != a::Error::none) return fail(e);
+        s.stop_posted = false;
         s.bound_sound = s.starting;
         s.starting = -1;
     }

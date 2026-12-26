@@ -70,6 +70,104 @@ void angles(const e::Resources& resources) {
                 "Actually consumed source float-to-s32 overflow partially published output");
     }
 }
+void ramp_slot_ownership(const isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
+    require(std::filesystem::is_directory(profile) && std::filesystem::is_empty(profile),
+            "explicit private ramp profile directory must be empty");
+    isle::game::State state(profile);
+    require(state.initialize(1),"ramp profile initialization failed");
+    for (bool restart : {false,true}) {
+        for (bool pan : {false,true}) {
+            auto hydrated=g::hydrate(snapshot);
+            require(bool(hydrated),"ramp fixture's actual SFX bank hydration failed");
+            std::array<a::effects::Section,8> sections;
+            a::effects::Config effects;
+            require(g::native_startup_effects(hydrated.resources,sections,effects),"ramp fixture's GAME network admission failed");
+            isle::private_audio::Capture capture;
+            isle::private_audio::Execution execution{snapshot,nullptr,{}};
+            auto made=g::Session::create(std::move(hydrated.resources),effects,capture.output(),execution.executor());
+            require(bool(made),"ramp fixture's native Audio session creation failed");
+            auto& session=*made.session;
+            isle::game_input::Service input;
+            sc::Storage storage(4*1024*1024);
+            native(storage.create());
+            unsigned tick=0;
+            const auto pump=[&] {
+                ++tick;
+                require(session.retrace(tick,tick*1000000000ull/60),"ramp fixture Audio retrace failed");
+                require(session.submit(),"ramp fixture PCM acceptance failed");
+                a::TaskView task{};
+                require(session.build(task),"ramp fixture actual Audio task failed");
+                if (task.token.serial) isle::private_audio::execute(session,execution,task);
+            };
+            {
+                sc::Services services(storage.game(),storage.arena(),{{4,6,0,1,2},{}},input,session,state);
+                require(!services.failed(),"ramp fixture native scene setup failed");
+                const auto window=[&](bool advance_source,unsigned frames=12) {
+                    const auto begin=capture.used;
+                    for (unsigned i=0;i<frames;++i) {
+                        if (advance_source) native(isle_game_tick(services.game));
+                        pump();
+                        require(!services.failed(),services.error());
+                    }
+                    Energy energy;
+                    energy.add(std::span(capture.samples).subspan(begin,capture.used-begin));
+                    return energy;
+                };
+                int slot=-1;
+                require(session.play_sound(14,{0x6000,127,0,1},slot),"ramp fixture first sound request failed");
+                require(slot==0,"ramp fixture did not acquire its first slot");
+                const auto old=session.sound_request_serial(slot);
+                if (!restart) {
+                    for (unsigned i=1;i<g::sound_slots;++i) {
+                        int filler=-1;
+                        require(session.play_sound(14,{0,0,0,1},filler),"ramp fixture low-gain filler failed");
+                        require(filler==static_cast<int>(i),"ramp fixture lacked a separate filler slot");
+                    }
+                }
+                (void)window(false);
+                const auto original=window(false);
+                require(original.right>16*original.left && original.right>0,
+                        "original looping voice did not reach the right channel");
+                int admitted=-1;
+                if (pan) native(services.ramp_sound_pan(slot,0,0,40,&admitted));
+                else native(services.ramp_sound_volume(slot,0,0,40,&admitted));
+                require(admitted==0,"original Source ramp was not admitted");
+                (void)window(true);
+                const auto attenuated=window(true);
+                require(pan ? attenuated.left>16*attenuated.right : attenuated.right<original.right/16,
+                        "live original Source ramp did not affect its own request");
+                if (restart) {
+                    require(session.restart(),"ramp fixture Audio reset failed");
+                    for (unsigned step=0;!session.initialization_ready() && step<40;++step) pump();
+                    require(session.initialization_ready(),"Audio could not reset with the Source ramp still live");
+                }
+                int replacement=-1;
+                require(session.play_sound(14,{0x6000,127,0,1},replacement),"ramp fixture replacement sound failed");
+                require(replacement==slot && session.sound_request_serial(slot)!=old,
+                        "ramp replacement did not reuse the exact old slot with a fresh request");
+                (void)window(false);
+                const auto before_resume=window(false);
+                (void)window(true,4); // Exclude PCM already produced at the resumption fence.
+                const auto actual=window(true);
+                require(before_resume.right>16*before_resume.left && before_resume.right>0 &&
+                        actual.right>16*actual.left && actual.right>before_resume.right/16,
+                        pan?"retired pan ramp changed the replacement request's real PCM":
+                            "retired volume ramp changed the replacement request's real PCM");
+                require(session.sound_request_serial(slot)!=0,"ramp replacement retired before observation");
+                (void)window(true); // Let the former Source process finish its own calendar.
+            }
+            native(storage.destroy());
+            require(session.stop(),"ramp fixture Audio shutdown failed");
+            for (unsigned step=0;session.state()!=g::Session::State::draining && step<60;++step) pump();
+            require(session.state()==g::Session::State::draining && session.service().voices_retired(),
+                    "ramp fixture native Audio did not drain");
+            require(session.poll_drain(),"ramp fixture owned output drain failed");
+            require(session.poll_drain(),"ramp fixture final owned output drain failed");
+            std::cout<<"sound_ramp_request_owner=passed reuse="<<(restart?"Audio_restart":"priority_replacement")
+                     <<" lane="<<(pan?"pan":"volume")<<" actual_accepted_frames="<<session.accepted_frames()<<'\n';
+        }
+    }
+}
 void run(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
     require(std::filesystem::is_directory(profile) && std::filesystem::is_empty(profile),"explicit private profile directory must exist and be empty");
     e::Resources resources(snapshot,0); angles(resources);
@@ -487,11 +585,12 @@ void run_rainbow(isle::rom::Snapshot& snapshot,const std::filesystem::path& prof
 } // namespace
 int main(int argc,char** argv) {
     try {
-        const bool rainbow=argc==4 && std::string_view(argv[3])=="--rainbow";
-        require(argc==3 || rainbow,
-                "usage: environment-sound-rsp-smoke PRIVATE_ROM EXISTING_EMPTY_PRIVATE_PROFILE_DIRECTORY [--rainbow]");
+        const auto mode=argc==4?std::string_view(argv[3]):std::string_view{};
+        require(argc==3 || mode=="--rainbow" || mode=="--ramp-slot-ownership",
+                "usage: environment-sound-rsp-smoke PRIVATE_ROM EXISTING_EMPTY_PRIVATE_PROFILE_DIRECTORY [--rainbow|--ramp-slot-ownership]");
         auto snapshot=isle::rom::read_snapshot(argv[1]);
-        if (rainbow) run_rainbow(snapshot,std::filesystem::path(argv[2]));
+        if (mode=="--ramp-slot-ownership") ramp_slot_ownership(snapshot,std::filesystem::path(argv[2]));
+        else if (mode=="--rainbow") run_rainbow(snapshot,std::filesystem::path(argv[2]));
         else run(snapshot,std::filesystem::path(argv[2]));
         isle::source_math::Angles held(snapshot);
         auto moved=std::move(snapshot); std::uint16_t value=0x1234;

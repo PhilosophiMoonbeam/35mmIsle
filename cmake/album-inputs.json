@@ -3432,7 +3432,7 @@
       "sha256": "7edbe8faa97cfee6b97d5d667b6792d0128a1a58b23664552274c0911f470555"
     },
     "src/scene_services.cpp": {
-      "sha256": "bcadd42d078e43272192867d2eaf151abb1f9a83c92f6e99e0c5132e6c5ff097"
+      "sha256": "98d5f73c2a2e11f68faa60efd540d8ee4f52a804320675cac375214616c4fcdc"
     },
     "src/scene_services.hpp": {
       "sha256": "d2fd5c8639b85e7bd4d0d06ebb7c77c29e5aa7611ee754b9b46296f6edf749ae"
@@ -3778,6 +3778,6 @@
     "native_support_hash_policy": "Exact authoring-time live common/extended WorkingPhotos bytes. Parent owns final integration support fixedpoint and must reseal guarded recipe/generator after mechanical shared integration."
   },
   "support_allowlist": [],
-  "recipe_sha256": "ec123398fda1b68edb35f72ca86f134119d52890c5e703566973b5971b240f9d",
-  "generator_sha256": "410d285f53353103da4e18b1ccef65322ca68308e96a61699ba4f37959ec3485"
+  "recipe_sha256": "570c38d740959cf7b784217966e8eb2bdc4761db5b8ab04566efa96adbcfc15b",
+  "generator_sha256": "6b1b7702a63e68c798c5bf2f6a072883819e4bd609d79264bd0bea5bb7077f0b"
 }

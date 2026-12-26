@@ -33,7 +33,7 @@ struct IsleSoundRampBinding {
     IsleGameObject* object;
     IsleGameProcess* process;
     IsleGameObject** field;
-    uint64_t source_incarnation, incarnation;
+    uint64_t source_incarnation, incarnation, sound_request_serial;
     uint32_t index;
     IsleSoundRampKind kind;
 };
@@ -69,12 +69,10 @@ typedef struct IsleSoundRampNative {
      * source_owner_collectable and source_owner_release. Success releases the
      * registered native identity; caller then clears the binding exactly once. */
     IsleGameResult (*release_object)(IsleSoundRampSource*, IsleSoundRampBinding*);
-    /* Call the existing Session::sound_pan / Session::sound_volume exactly
-     * once, with (unsigned)slot and the original u32 value. Translate the actual
-     * audio::Error to IsleGameResult, preserving failure in Services. No new
-     * audio API, voice proxy, retrace, drain, interpolation or cached audio FSM. */
-    IsleGameResult (*sound_pan)(IsleSoundRampSource*, int32_t slot, uint32_t value);
-    IsleGameResult (*sound_volume)(IsleSoundRampSource*, int32_t slot, uint32_t value);
+    /* Apply the original u32 value only to the matching GAME sound request
+     * captured during publication. A retired request leaves Source timing and
+     * teardown intact without sending controls to a replacement. */
+    IsleGameResult (*write_sound)(IsleSoundRampSource*, const IsleSoundRampBinding*, int32_t slot, uint32_t value);
 } IsleSoundRampNative;
 
 struct IsleSoundRampSource {

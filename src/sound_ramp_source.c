@@ -16,7 +16,7 @@ typedef enum SoundRampOperation {
 
 static int complete_native(const IsleSoundRampNative* n) {
     return n->publish_object && n->reconcile_field && n->erase_object &&
-        n->object_joined && n->release_object && n->sound_pan && n->sound_volume;
+        n->object_joined && n->release_object && n->write_sound;
 }
 static int valid_kind(IsleSoundRampKind kind) {
     return kind == ISLE_SOUND_RAMP_VOLUME || kind == ISLE_SOUND_RAMP_PAN;

@@ -231,26 +231,30 @@ Error apply_event(Context& context, CpuState& state, SfxCheckpoint& player,
         sound.parameters.pitch = event.parameters.pitch;
         return control_result(sound, detail::pitch_voice(context, state, sound.descriptor,
                                                          sound.parameters.pitch, time));
-    case PlayerEventKind::pan:
-        sound.desired.pan = event.parameters.pan;
-        sound.parameters.pan = event.parameters.pan;
-        return control_result(sound, detail::pan_voice(context, state, sound.descriptor,
-                                                       sound.parameters.pan, time));
     case PlayerEventKind::fx:
         sound.desired.fx_mix = event.parameters.fx_mix;
         sound.parameters.fx_mix = event.parameters.fx_mix;
         return control_result(sound, detail::fx_voice(context, state, sound.descriptor,
                                                       sound.parameters.fx_mix, time));
-    case PlayerEventKind::volume: {
+    case PlayerEventKind::volume:
+    case PlayerEventKind::spatial_volume:
+    case PlayerEventKind::spatial_volume_pan: {
         sound.desired.volume = event.parameters.volume;
         sound.parameters.volume = event.parameters.volume;
         const detail::CatalogSound* selected = nullptr;
-        const auto error = detail::catalog_sound(context, sound.sound, selected);
+        auto error = detail::catalog_sound(context, sound.sound, selected);
         if (error != Error::none) return error;
         const auto gain = player_gain(sound, *selected->resource);
-        return control_result(sound, detail::gain_voice(context, state, sound.descriptor, gain,
+        error = control_result(sound, detail::gain_voice(context, state, sound.descriptor, gain,
             {detail::duration_frames(1000, context.config.synthesis_rate)}, time));
+        if (error != Error::none || event.kind != PlayerEventKind::spatial_volume_pan) return error;
+        [[fallthrough]];
     }
+    case PlayerEventKind::pan:
+        sound.desired.pan = event.parameters.pan;
+        sound.parameters.pan = event.parameters.pan;
+        return control_result(sound, detail::pan_voice(context, state, sound.descriptor,
+                                                       sound.parameters.pan, time));
     case PlayerEventKind::stop:
         return release_sound(context, state, player, sound, time);
     case PlayerEventKind::start:
@@ -321,6 +325,36 @@ Error SoundPlayer::stage_volume(SoundHandle handle, std::uint16_t volume) noexce
 
 Error SoundPlayer::stage_stop(SoundHandle handle) noexcept {
     return post(context_, id_, {PlayerEventKind::stop, handle});
+}
+
+Error SoundPlayer::publish_spatial(SoundHandle handle, std::uint16_t volume,
+                                   std::optional<std::uint8_t> pan) noexcept {
+    if (volume > 0x7fff || (pan && *pan > 127)) return Error::invalid_parameter;
+    SfxCheckpoint* player = nullptr;
+    auto error = mutable_player(context_, id_, player);
+    if (error != Error::none) return error;
+    PlayerSound* sound = nullptr;
+    error = playback(*context_, id_, *player, handle, sound);
+    if (error != Error::none) return error;
+    if (!playing(*sound)) return Error::stale_handle;
+
+    const auto kind = pan ? PlayerEventKind::spatial_volume_pan : PlayerEventKind::spatial_volume;
+    PlayerEvent event{kind, handle};
+    event.parameters.volume = volume;
+    event.parameters.pan = pan.value_or(64);
+    auto& events = player->published_events;
+    for (std::size_t i = player->published_count; i != 0; --i) {
+        const auto& previous = events[i - 1];
+        if (previous.handle.slot != handle.slot || previous.handle.generation != handle.generation) continue;
+        if (previous.kind != kind) break; // Preserve explicit controls and lifecycle order.
+        // Keep the newest event at its actual position relative to other voices.
+        std::move(events.begin() + i, events.begin() + player->published_count, events.begin() + i - 1);
+        events[player->published_count - 1] = event;
+        return Error::none;
+    }
+    if (player->published_count == events.size()) return Error::event_capacity;
+    events[player->published_count++] = event;
+    return Error::none;
 }
 
 Error SoundPlayer::set_priority(SoundHandle handle, std::int16_t priority) noexcept {

@@ -239,12 +239,11 @@ bool Environment::update() noexcept {
             record->identity=0; record->source={}; record->occupied=false;
         } else if (!record->fixed) {
             std::int32_t volume=0,pan=0;
-            if (!volume_pan(record->source,record->hearing_range,volume,pan) ||
-                !services_.check(services_.audio.sound_volume(record->slot,static_cast<std::uint32_t>(volume)),
-                                 "environmental sound volume")) return false;
-            if (!(record->hearing_range&0x80) &&
-                !services_.check(services_.audio.sound_pan(record->slot,static_cast<std::uint32_t>(pan)),
-                                 "environmental sound pan")) return false;
+            if (!volume_pan(record->source,record->hearing_range,volume,pan)) return false;
+            const auto spatial_pan=(record->hearing_range&0x80) ? std::nullopt :
+                std::optional{static_cast<std::uint8_t>(pan)};
+            if (!services_.check(services_.audio.sound_spatial(record->slot,static_cast<std::uint32_t>(volume),spatial_pan),
+                                 "environmental sound spatial update")) return false;
         }
     }
     return true;

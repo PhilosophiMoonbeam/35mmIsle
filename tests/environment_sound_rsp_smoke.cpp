@@ -281,7 +281,45 @@ void run(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
             a::TaskView bootstrap; require(session.build(bootstrap),"actual source bootstrap build failed");
             require(bootstrap.token.serial!=0,"source bootstrap omitted its real task"); execute(bootstrap);
             for (unsigned frame=1;frame<=56;++frame) {
-                if (frame==16) { view.at[0]=-1; native(isle_game_camera_set_look_at(services.game,camera,&view)); }
+                if (frame==16) {
+                    for (const auto category : std::array<std::uint8_t,3>{0,2,3})
+                        require(environment.play({source_object,source,&distance},category,0x34),
+                                "spatial backpressure category failed");
+                    for (unsigned settle=0;settle<4;++settle) pump();
+                    a::TaskView held;
+                    for (unsigned next=0;!held.token.serial && next<4;++next) {
+                        ++tick;
+                        require(session.retrace(tick,tick*1000000000ull/60),"spatial backpressure retrace failed");
+                        require(session.submit(),"preceding PCM lease did not retire");
+                        require(session.build(held),"spatial backpressure task build failed");
+                    }
+                    require(held.token.serial!=0,"spatial backpressure had no real PCM lease to retain");
+                    isle::private_audio::execute(session,execution,held); ++tasks;
+                    const auto accepted=session.accepted_frames();
+                    for (unsigned delayed=0;delayed<38;++delayed) {
+                        view.at[0]=delayed==37 ? -1.0f : 1.0f;
+                        view.at[2]=(delayed&1u) && delayed!=37 ? 0.25f : 0.0f;
+                        native(isle_game_camera_set_look_at(services.game,camera,&view));
+                        const auto result=isle_game_tick(services.game);
+                        require(session.error()!=a::Error::event_capacity,"environmental sound exhausted event_capacity while PCM was retained");
+                        require(!services.failed(),services.error());
+                        native(result);
+                        ++tick;
+                        require(session.retrace(tick,tick*1000000000ull/60),"spatial updates poisoned the retained PCM session");
+                        a::TaskView blocked;
+                        require(session.build(blocked),"spatial updates poisoned blocked task admission");
+                        require(blocked.token.serial==0 && session.service().has_lease() && session.accepted_frames()==accepted,
+                                "spatial loop advanced audio past the held PCM lease");
+                    }
+                    require(environment.stop_category(source_object,0) && environment.stop_category(source_object,2) &&
+                            environment.stop_category(source_object,3),"a full spatial backlog blocked category Stops");
+                    require(session.submit(),"spatial backpressure did not resume PCM");
+                    require(!session.service().has_lease() && session.accepted_frames()>accepted,
+                            "retained PCM was not accepted on resumption");
+                    const auto resumed=session.accepted_frames();
+                    require(session.submit(),"post-resume PCM poll failed");
+                    require(session.accepted_frames()==resumed,"resumption submitted the same PCM twice");
+                }
                 if (frame==32) {
                     require(lifetime.entered==2,"source continuations never parked");
                     services.erase(source_object);
@@ -291,7 +329,8 @@ void run(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
                     require(counts.models==1 && counts.processes==1,"source model/continuations not actually removed before fixed-voice updates");
                 }
                 if (frame==40) { view.at[0]=1; native(isle_game_camera_set_look_at(services.game,camera,&view)); }
-                if (!(frame&1u)) native(isle_game_tick(services.game));
+                // Observe the queued camera reversal before an ordinary update can repost it.
+                if (!(frame&1u) && (frame<16 || frame>=28)) native(isle_game_tick(services.game));
                 const auto begin=capture.used;
                 pump();
                 const auto pcm=std::span(capture.samples).subspan(begin,capture.used-begin);
@@ -334,7 +373,7 @@ void run(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
         <<" reversed_energy="<<energy[1].left<<" reversed_opposite="<<energy[1].right
         <<" fixed_energy="<<energy[2].left<<" fixed_opposite="<<energy[2].right
         <<" native_pre_join="<<lifetime.pre<<'/'<<lifetime.joined
-        <<" hearing_hardware_Original_Windows11_actor_factory=not_claimed\n";
+        <<" retained_PCM_spatial_updates=38 hearing_hardware_Original_Windows11_actor_factory=not_claimed\n";
 }
 void run_rainbow(isle::rom::Snapshot& snapshot,const std::filesystem::path& profile) {
     require(std::filesystem::is_directory(profile) && std::filesystem::is_empty(profile),

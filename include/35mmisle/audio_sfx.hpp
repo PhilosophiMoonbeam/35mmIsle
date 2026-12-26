@@ -49,6 +49,10 @@ public:
     // One-ms gain retarget at the current attack/decay level, or zero in release.
     Error stage_volume(SoundHandle, std::uint16_t) noexcept;
     Error stage_stop(SoundHandle) noexcept;
+    // Spatial targets are continuous controls, not discrete gameplay commands.
+    // Supersede the preceding unconsumed spatial target for this playback,
+    // without crossing another event for that playback or the client callback.
+    Error publish_spatial(SoundHandle, std::uint16_t volume, std::optional<std::uint8_t> pan) noexcept;
     // Serialized CPU allocation priority; affects subsequent allocation/steals.
     // Does not alter the published DSP task or retime the sound calendar.
     Error set_priority(SoundHandle, std::int16_t) noexcept;

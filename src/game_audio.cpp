@@ -342,14 +342,26 @@ a::Error Session::sound_volume(unsigned slot, std::uint32_t value) noexcept {
     if (s.handle.generation == 0) return a::Error::none;
     s.parameters.volume = static_cast<std::uint16_t>(std::min(value, 32767u));
     if (!service_->player(sfx_).active(s.handle)) return a::Error::none;
+    return sound_control(slot, service_->player(sfx_).stage_volume(s.handle, bound_sound_volume(s)));
+}
+std::uint16_t Session::bound_sound_volume(const Sound& s) const noexcept {
     const auto* resource = resources_.sounds.banks()[0]->instruments[0]->sounds[static_cast<std::size_t>(s.bound_sound)];
-    const auto volume = static_cast<std::uint16_t>((static_cast<std::uint32_t>(s.parameters.volume) * resource->volume * global_volume_) >> 14);
-    return sound_control(slot, service_->player(sfx_).stage_volume(s.handle, volume));
+    return static_cast<std::uint16_t>((static_cast<std::uint32_t>(s.parameters.volume) * resource->volume * global_volume_) >> 14);
 }
 a::Error Session::sound_pan(unsigned slot, std::uint32_t value) noexcept {
     if (slot >= sounds_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
     auto& s = sounds_[slot];
     return s.handle.generation == 0 || !service_->player(sfx_).active(s.handle) ? a::Error::none : sound_control(slot, service_->player(sfx_).stage_pan(s.handle, static_cast<std::uint8_t>(std::min(value, 127u))));
+}
+a::Error Session::sound_spatial(unsigned slot, std::uint32_t volume, std::optional<std::uint8_t> pan) noexcept {
+    if (slot >= sounds_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
+    auto& s = sounds_[slot];
+    if (s.handle.generation == 0) return a::Error::none;
+    s.parameters.volume = static_cast<std::uint16_t>(std::min(volume, 32767u));
+    auto player = service_->player(sfx_);
+    if (!player.active(s.handle)) return a::Error::none;
+    const auto error = player.publish_spatial(s.handle, bound_sound_volume(s), pan);
+    return error == a::Error::none ? error : fail(error);
 }
 a::Error Session::sound_pitch(unsigned slot, float value) noexcept {
     if (slot >= sounds_.size() || control() != a::Error::none || !std::isfinite(value) ||

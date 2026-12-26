@@ -6,6 +6,7 @@
 #include "rom_snapshot.hpp"
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace isle::game_audio {
@@ -119,6 +120,7 @@ public:
     a::Error stop_sounds() noexcept;
     a::Error sound_volume(unsigned slot, std::uint32_t) noexcept;
     a::Error sound_pan(unsigned slot, std::uint32_t) noexcept;
+    a::Error sound_spatial(unsigned slot, std::uint32_t volume, std::optional<std::uint8_t> pan) noexcept;
     a::Error sound_pitch(unsigned slot, float) noexcept;
     a::Error sound_reverb(unsigned slot, std::uint32_t) noexcept;
     a::Error sound_priority(unsigned slot, std::uint8_t) noexcept;
@@ -189,6 +191,7 @@ private:
         Parameters parameters{};
         a::sfx::SoundHandle handle{};
     };
+    std::uint16_t bound_sound_volume(const Sound&) const noexcept;
     a::Error stop_bound_sound(Sound&) noexcept;
     struct Song {
         int requested = -1;

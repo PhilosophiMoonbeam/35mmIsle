@@ -84,7 +84,7 @@ struct PlayerSound {
     std::int16_t priority = 0;
     Error error = Error::none;
 };
-enum class PlayerEventKind { start, pitch, pan, fx, volume, stop };
+enum class PlayerEventKind { start, pitch, pan, fx, volume, spatial_volume, spatial_volume_pan, stop };
 struct PlayerEvent {
     PlayerEventKind kind = PlayerEventKind::stop;
     sfx::SoundHandle handle{};

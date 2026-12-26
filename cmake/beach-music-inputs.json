@@ -128,7 +128,7 @@
       "sha256": "d2fd5c8639b85e7bd4d0d06ebb7c77c29e5aa7611ee754b9b46296f6edf749ae"
     },
     "src/game_audio.hpp": {
-      "sha256": "a70db24e68d44c9f862c198f7601df2b1f9299159011c17b692ae14645ec9cf0"
+      "sha256": "7a21feb50bde733b2ac87a5bb46e4269f9cf877ab50050e0a4042ef81cdd0a81"
     },
     "src/player_source.h": {
       "sha256": "2209b53d6c4204a3ec8a1b4f85ce1cb947a2e7e65ef22ab610e047cccd1e29c1"
@@ -140,7 +140,7 @@
       "sha256": "c0ef5091d1ba73ab821af50e4f19f61589a8a64138202cda6d7abb26ac5aba7f"
     },
     "cmake/player-root-inputs.json": {
-      "sha256": "70370db73f10f70fade57614b88b30b68b71b12b126f6f8d925d596762120759"
+      "sha256": "249be458ce39fc555431448c9f828b19a976d1f8abb951effe841c04373f2b36"
     }
   }
 }

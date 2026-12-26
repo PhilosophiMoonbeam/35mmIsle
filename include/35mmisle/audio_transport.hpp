@@ -38,9 +38,8 @@ public:
     struct Config {
         int source_rate = 0;
         std::size_t max_queued_source_frames = 0;
-        // Zero opens SDL's system-default playback policy, including migration
-        // when the default changes. Nonzero must be a currently enumerated
-        // physical playback ID; opening/removal never falls back to another ID.
+        // Zero follows SDL's system default, but loss of all playback endpoints
+        // fails the run. Nonzero pins an enumerated physical ID without fallback.
         SDL_AudioDeviceID physical_device = 0;
         // Leave playback paused while accumulating one current device period.
         bool prime_on_start = false;
@@ -136,7 +135,7 @@ private:
     CloseResult close_result_{};
     // The watch touches only these atomics, never owner state/stream/producer.
     std::atomic<SDL_AudioDeviceID> watched_physical_{0}, watched_logical_{0};
-    std::atomic<bool> removed_{false};
+    std::atomic<bool> removed_{false}, default_removal_pending_{false};
 };
 } // namespace isle::audio
 #endif

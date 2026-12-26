@@ -19,6 +19,12 @@
 #include <utility>
 #include <vector>
 
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 namespace {
 using Output = isle::audio::SdlAudioOutput;
 void require(bool condition, const char* message) {
@@ -431,6 +437,51 @@ void routing() {
     pinned.close();
     std::cout << "ROUTING_PASS" << std::endl;
 }
+#ifdef __linux__
+void last_default_loss() {
+    // A private anonymous file cannot block the disk mixer waiting for a reader.
+    // Sealing it against writes makes that real SDL backend disconnect.
+    struct Destination {
+        int fd = memfd_create("isle-playback", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        ~Destination() { if (fd >= 0) ::close(fd); }
+    } sink;
+    require(sink.fd >= 0, "create the private playback destination");
+    const auto path = std::string("/proc/self/fd/") + std::to_string(sink.fd);
+    require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "disk", SDL_HINT_OVERRIDE) &&
+            SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, path.c_str(), SDL_HINT_OVERRIDE) &&
+            SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_TIMESCALE, "1", SDL_HINT_OVERRIDE),
+            "select the isolated SDL disk playback endpoint");
+    require(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS), SDL_GetError());
+    const auto physical = first_playback(false);
+    Output output;
+    opened(output, {32006, 256, 0, true});
+    constexpr std::array<std::int16_t, 4> pcm{4200, -2100, 5900, -3100};
+    require(output.pause() && output.try_submit(pcm) == Output::Submit::accepted && output.resume(),
+            "default playback accepts stereo while the endpoint is present");
+    require(fcntl(sink.fd, F_ADD_SEALS, F_SEAL_WRITE) == 0, "fail writes at the only backend destination");
+    bool removed = false;
+    until([&] {
+        SDL_Event event{};
+        while (SDL_PollEvent(&event)) {
+            removed |= event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
+                !event.adevice.recording && event.adevice.which == physical;
+        }
+        return removed;
+    }, "actual last playback endpoint did not disconnect");
+    auto* devices = SDL_GetAudioPlaybackDevices(nullptr);
+    const bool empty = devices && devices[0] == 0;
+    SDL_free(devices);
+    require(empty, "there must be no surviving playback endpoint");
+    require(output.try_submit(pcm) == Output::Submit::error &&
+            output.error().kind == Output::ErrorKind::disconnected && !output.query() &&
+            !output.finish_input() && output.poll_drain() == Output::Drain::error,
+            "no new PCM or drain credit may pass after the last default endpoint is lost");
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted,
+            "a lost default endpoint must close as failed and aborted");
+}
+#endif
+
 struct SdlLifetime {
     ~SdlLifetime() { SDL_Quit(); }
 };
@@ -439,9 +490,17 @@ struct SdlLifetime {
 int main(int argc, char** argv) {
     try {
         const std::string_view option = argc == 2 ? argv[1] : "";
+#ifdef __linux__
+        if (option == "--default-loss") {
+            SdlLifetime lifetime;
+            last_default_loss();
+            return 0;
+        }
+#endif
         const bool route = option == "--routing";
         const bool migrate = option == "--startup-migration";
-        require(argc == 1 || route || migrate, "usage: audio-transport-tests [--routing|--startup-migration]");
+        require(argc == 1 || route || migrate,
+                "usage: audio-transport-tests [--routing|--startup-migration|--default-loss (Linux)]");
         if (!route && !migrate) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");

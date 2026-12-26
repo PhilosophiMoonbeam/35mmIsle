@@ -45,22 +45,37 @@ bool SDLCALL SdlAudioOutput::watch(void* userdata, SDL_Event* event) noexcept {
         const auto physical = self.watched_physical_.load(std::memory_order_acquire);
         const auto logical = self.watched_logical_.load(std::memory_order_acquire);
         // Before the logical identity is published, any playback removal fails
-        // closed. Thereafter default playback follows only its logical handle:
-        // removing the old physical default must not defeat SDL's migration.
+        // closed. Afterwards the default can migrate away from a removed device.
         if (!logical || event->adevice.which == logical ||
             (physical && event->adevice.which == physical)) {
             self.removed_.store(true, std::memory_order_release);
+        } else if (!physical && SDL_IsAudioDevicePhysical(event->adevice.which)) {
+            self.default_removal_pending_.store(true, std::memory_order_release);
         }
     }
     return true;
 }
 
 bool SdlAudioOutput::consume_removal() noexcept {
+    if (state_ == State::failed) return false;
     if (removed_.load(std::memory_order_acquire)) {
         return fail(ErrorKind::disconnected, "SDL_EVENT_AUDIO_DEVICE_REMOVED",
                     "Selected playback endpoint/logical device was removed (or removal raced opening)");
     }
-    return state_ != State::failed;
+    if (default_removal_pending_.load(std::memory_order_acquire) &&
+        default_removal_pending_.exchange(false, std::memory_order_acquire)) {
+        // SDL can keep the default logical stream alive and discard audio until
+        // migration. Check on the owner, not inside the SDL event watch.
+        auto* devices = SDL_GetAudioPlaybackDevices(nullptr);
+        if (!devices) return fail_sdl("SDL_GetAudioPlaybackDevices");
+        const bool has_playback = devices[0] != 0;
+        SDL_free(devices);
+        if (!has_playback) {
+            return fail(ErrorKind::disconnected, "SDL_EVENT_AUDIO_DEVICE_REMOVED",
+                        "No playback endpoints remain for the default audio stream");
+        }
+    }
+    return true;
 }
 
 void SdlAudioOutput::cleanup() noexcept {
@@ -97,6 +112,7 @@ bool SdlAudioOutput::open(Config config) noexcept {
     watched_physical_.store(0, std::memory_order_release);
     watched_logical_.store(0, std::memory_order_release);
     removed_.store(false, std::memory_order_release);
+    default_removal_pending_.store(false, std::memory_order_release);
     if (config.source_rate <= 0 || !config.max_queued_source_frames ||
         config.max_queued_source_frames > static_cast<std::size_t>(std::numeric_limits<int>::max()) / source_frame_bytes) {
         return fail(ErrorKind::invalid_argument, "open", "Positive source rate and input bound <= INT_MAX / 4 frames required");

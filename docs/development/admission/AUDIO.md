@@ -143,8 +143,10 @@ default. The zero-device policy had explicitly selected the first enumerated
 physical endpoint. Corrected builds open `SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK`;
 nonzero explicit physical requests remain enumeration-validated, pinned and
 fail-closed without fallback. Default playback retains the logical SDL handle
-while SDL migrates its physical backing. Its diagnostic physical ID is zero,
-meaning unspecified, and its name/format fields are opening snapshots.
+while SDL migrates its physical backing. If no playback endpoints remain after
+removal, the run fails instead of reporting successful submission or drain to
+SDL's discarded output. Its diagnostic physical ID is zero, meaning unspecified,
+and its name/format fields are opening snapshots.
 
 The native transport regression passes actual SDL dummy PCM queue, backpressure,
 flush/drain, retained-reference and invalid-explicit-device checks. A separate

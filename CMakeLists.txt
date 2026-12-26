@@ -1304,6 +1304,11 @@ if(ISLE_BUILD_AUDIO_PROBE)
         add_test(NAME audio-transport-tests COMMAND audio-transport-tests)
         set_tests_properties(audio-transport-tests PROPERTIES TIMEOUT 15
             LABELS "synthetic;audio")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME audio-transport-default-loss COMMAND audio-transport-tests --default-loss)
+            set_tests_properties(audio-transport-default-loss PROPERTIES TIMEOUT 10
+                LABELS "synthetic;audio")
+        endif()
     endif()
 
     add_library(isle-audio-probe-support STATIC src/audio_probe_fixture.cpp src/audio_probe_fixture.hpp)

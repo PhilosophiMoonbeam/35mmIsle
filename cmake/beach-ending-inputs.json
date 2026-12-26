@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
-  "transformation_version": "beach-ending-complete10-v2-shared-keep-list",
-  "generator_sha256": "df2ced5ec984b97e352627982e6d0cc4a3ed9f171cbcc690da5cc322d54c5b6a",
+  "transformation_version": "beach-ending-complete10-v3-sound-request-custody",
+  "generator_sha256": "a069d79124f98652f276233af3f772096caa12958a3fbe12661be25b4980a9e9",
   "source_files": {
     "src/beach/562370.c": {
       "git_blob": "1326b4fd120353bbe005b8bfa8eeddd3da9228b4",
@@ -186,7 +186,7 @@
       "first": 126,
       "last": 138,
       "source_sha256": "ae958ce12db3b56525980aa937131b28f8380be108495b1c23aca23d4708eed9",
-      "native_sha256": "2a132080bffb82dbcc73a3064eea04f4f1d3d5f8f2057695c8350508914c8f95",
+      "native_sha256": "a88cdb5f32e9f66073914dde4c3c09b673a09d3974bc29eefe2230914b218454",
       "native_declaration": "void func_beach_802CA8C4(GObj* obj)",
       "changes": [
         {
@@ -211,7 +211,7 @@
         },
         {
           "find": "if (D_beach_802CD9D0 != -1",
-          "replace": "if (ending->D_beach_802CD9D0 != -1",
+          "replace": "if (ending->D_beach_802CD9D0.slot != UINT8_MAX",
           "occurrences": 1
         }
       ]
@@ -522,10 +522,10 @@
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
     },
     "src/beach_ending_source.h": {
-      "sha256": "af1a10478fac38426fb570c263aa853c92af96a13253c8bd35450339892f623c"
+      "sha256": "3d01d6bf577aad1a8face36e2d735bbee1a2b16cb6152df2c4feca170992e7ed"
     },
     "src/beach_ending_source.c": {
-      "sha256": "77c4333b536af4c3e6e84cb2e960e0d12e1415d3ab41d9e52f3ca720715f6cad"
+      "sha256": "7997e6a11bd586164cd1cd4917a40b1024e24455b922e81c264924616324d24d"
     },
     "src/beach_ending.hpp": {
       "sha256": "ec3449fdbc82a9130baf873736a9a8fddcdf40bdfe0ba8c226dd35d81fe217e9"
@@ -537,7 +537,7 @@
       "sha256": "ef2c93b677c8402dfb3c401d8e82b4c76cce8498813137a2497aaf587e0b9bca"
     },
     "src/actor_owner.cpp": {
-      "sha256": "419a1dbb45bbaf17e40967b9ce02bd15cd669384438252c7f77d7cc24c331c08"
+      "sha256": "ce255fe72ba99d7d7d29f4f6da6968c7d2d91c47fab797b094f1302b5948eb31"
     },
     "src/actor_owner_source.h": {
       "sha256": "c1e17b98102bd858492f1f4ee61da31d244369ac79fc74cd12e44fa873954d36"
@@ -570,5 +570,5 @@
       "sha256": "bf0ecd0c670c55c2fc38ea5d147669f36267058eb52b6150b270d6bf31932ca0"
     }
   },
-  "output_sha256": "fe5117ccbef91ec91d36f3149c572b8d7d0ce3f316873a463a2a310a7499eb99"
+  "output_sha256": "d47765cd5f1f9731c7ac53eb1eb9fff9d24ebea54e56d31f2623e53f86826d3e"
 }

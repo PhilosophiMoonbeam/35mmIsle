@@ -28451,7 +28451,7 @@
       "sha256": "a46bf69443bc26e56c5881734796766bdd79e1b39f62b54fd13958dc526c15da"
     },
     "tests/player_root_rsp_smoke.cpp": {
-      "sha256": "6ce5516d0e4295899051c26b3a4a90ac8b87624f1045dda327a12239478a08b3"
+      "sha256": "b3192feddaea712414cca26829d7c3eee55a80242b009ed7decd83c52c3a268a"
     },
     "tests/player_root_rsp_fixture.c": {
       "sha256": "edce685cf3c774cfb31a8b51a59c6534749b77c399d52e6ac67e2f355f7f5a80"

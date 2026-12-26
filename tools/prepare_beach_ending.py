@@ -7,11 +7,11 @@ from pathlib import Path
 from prepare_engine import git, publish
 
 REVISION = 'df8815e75f3d79618466e01e0827c6165b93d11c'
-VERSION = 'beach-ending-complete10-v2-shared-keep-list'
+VERSION = 'beach-ending-complete10-v3-sound-request-custody'
 # Filled by the authoring receipt; changes require reviewing source ownership.
 SOURCE_INVENTORY_SHA256 = '2620887b1a138b92618f82856479d088bda93c9f7a8dc7c3068783ea88645e58'
-RECIPE_SHA256 = 'e44a4a08ef69723e54c3191ac3ae39b57a7feb453c40e49d0dc1ee2ab596b2a5'
-OUTPUT_SHA256 = 'fe5117ccbef91ec91d36f3149c572b8d7d0ce3f316873a463a2a310a7499eb99'
+RECIPE_SHA256 = '2e6de4062f33c68a8c41ca1f61a8f1fb34740fbe3f501ef78b2755f6709737c8'
+OUTPUT_SHA256 = 'd47765cd5f1f9731c7ac53eb1eb9fff9d24ebea54e56d31f2623e53f86826d3e'
 SUPPORT = (
     'src/beach_ending_source.h', 'src/beach_ending_source.c',
     'src/beach_ending.hpp', 'src/beach_ending.cpp',

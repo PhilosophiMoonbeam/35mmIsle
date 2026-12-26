@@ -405,8 +405,8 @@ struct Case {
             s.movement.move_time,s.LevelBGMSongID);
         if (music) log.add("source-Beach-music",om,movement_hook.calls,music->source().D_beach_802CC0D0,
             music->source().D_beach_802CC0D4,music->source().D_beach_802CC0D8,
-            int(music->source().D_beach_80347578),int(music->source().D_beach_80347579),
-            int(music->source().D_beach_8034757A),int(music->source().D_beach_8034757B),
+            int(music->source().D_beach_80347578.slot),int(music->source().D_beach_80347579.slot),
+            int(music->source().D_beach_8034757A.slot),int(music->source().D_beach_8034757B.slot),
             music->source().D_beach_8034757C);
     }
     game_input::HostFrame sample(std::uint16_t buttons=0, std::int8_t x=0, std::int8_t y=0,

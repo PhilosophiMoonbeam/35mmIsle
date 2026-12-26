@@ -1161,9 +1161,12 @@ IsleGameResult isle_beach_lifecycle_native_camera_speed(IsleBeachLifecycleSource
             ISLE_GAME_OK:ISLE_GAME_INVALID_STATE;
     });
 }
-IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource* s,uint32_t handle,int32_t* out) {
+IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource* s,IsleBeachSoundRequest request,int32_t* out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;
-    return Access::invoke(s,[&](Impl& self) { *out=self.audio.playing_sound(handle); return ISLE_GAME_OK; });
+    return Access::invoke(s,[&](Impl& self) {
+        *out=isle::beach::owns_sound_request(self.audio,request)?self.audio.playing_sound(request.slot):-1;
+        return ISLE_GAME_OK;
+    });
 }
 IsleGameResult isle_beach_lifecycle_native_create_effect(IsleBeachLifecycleSource* s,int32_t bank,int32_t script,IsleBeachLifecycleEffect** out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;

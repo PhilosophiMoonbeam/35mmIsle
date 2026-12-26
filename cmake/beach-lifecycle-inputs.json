@@ -110,16 +110,16 @@
       "sha256": "b89283f94e22816c4b08a6196ee694fc0d455765997567760e826f9a0ce66c52"
     },
     "src/beach_lifecycle_source.h": {
-      "sha256": "4063f0c9b7e4843ca3fb19c7137b007eea82015eb80b9ce5f5b6ff08601075f3"
+      "sha256": "71639b6187ed3230aa3b3f9398d61d2cf368ce012f54b402fa7fd06d76fed512"
     },
     "src/beach_lifecycle_source.c": {
-      "sha256": "b490ccd33995d5b625deefd671824a83b62bd0543defe422c7009d159695058f"
+      "sha256": "bba2c5a9dbfc95eddad35c02a577629a8f0eb3859961146fca147bc8e3ee6959"
     },
     "src/beach_lifecycle.hpp": {
       "sha256": "a1e3c1c12fbfe7ff936d6f44b877570e06f7bdf85b384700c95e66fc09c2fd51"
     },
     "src/beach_lifecycle.cpp": {
-      "sha256": "1ae39041cdb550704a6d5f8ed5c65ea623f9edb468d0a7fde39309795881d11c"
+      "sha256": "041caf9bcd1fe97d1fc66a16956cfc004a268ae51943e8895f501a2a0f712072"
     },
     "src/application_photos.hpp": {
       "sha256": "b5bb43ef94f39d252d986f3eaeaf6e29e913fbd9f7f8b80195ad6ce08bbb2333"
@@ -143,10 +143,10 @@
       "sha256": "d3ec7a8810fa66ed021ad7edaf70423f37dbf358d5fc3863046322d020e0849e"
     },
     "src/beach_music.hpp": {
-      "sha256": "56f6b2999fb6078477ff69d02854ccddb5b6657fb63b72780cc2263952d6cc7e"
+      "sha256": "8182e3cdbc80b5e5c57cc4b57f11926f977ad41f13a9ba6c28b20cd9aa1e2b21"
     },
     "src/beach_music.cpp": {
-      "sha256": "066229806a77a51e55452fc1cb4b012117cf8263a602a3f7dcc8503041c5046f"
+      "sha256": "d245ecc6074ddc4baca760f5a25549148aadd9462953629834a8dd31911b8dcc"
     },
     "src/menu_scene_bridge.h": {
       "sha256": "0a7f7e6e8b17c37e3f6bbb270603ce70107b9f092ace7fd5c260423a7656efc9"
@@ -167,7 +167,7 @@
       "sha256": "a1e935a8623e3244e836be03bcf2f1a35a6d9a47d55bb5cd6bc19da4369827d4"
     },
     "src/beach_music_source.h": {
-      "sha256": "e5027d208c913a34d3a3ef6f4f5e24ea2d776ef4f57b1ffa30c34dab3ad29037"
+      "sha256": "030e440c278f7d83f0f7cd13e2abdf0731d2ba41b92501b7f0622c4687c8f1da"
     },
     "src/engine_internal.h": {
       "sha256": "c9700b1a9d2943733fbe9cda66ae486c16422335000e629be8fa2d74d68eb4fc"

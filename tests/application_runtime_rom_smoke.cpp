@@ -2502,11 +2502,12 @@ private:
         c.intro_seen|=source.D_beach_802CC0E4!=nullptr && source.D_beach_802CC0E0==0;
         int ending_sound=-1,outro_cart_present=0,outro_terminal=0;
         if (const auto* ending=view.beach->ending_source()) {
-            ending_sound=ending->D_beach_802CD9D0;
+            const auto request=ending->D_beach_802CD9D0;
+            ending_sound=request.serial?request.slot:-1;
             outro_cart_present=ending->D_beach_80347658!=nullptr;outro_terminal=ending->D_beach_802CD9D4;
             if (ending->D_beach_80347658) {
                 c.outro_seen=true;
-                c.ending_sound_seen|=ending->D_beach_802CD9D0>=0;
+                c.ending_sound_seen|=ending_sound>=0;
                 c.ending_cart_wait_seen|=ending->D_beach_802CD9D4==0;
                 c.ending_cart_terminal_seen|=c.ending_cart_wait_seen && ending->D_beach_802CD9D4==1;
             }

@@ -64,23 +64,25 @@ struct MusicAccess {
 }
 extern "C" {
 IsleGameResult isle_beach_music_native_play_sound(IsleBeachMusicSource* source, uint32_t sound,
-    int32_t volume, int32_t pan, float pitch, int32_t reverb, int32_t* output) {
+    int32_t volume, int32_t pan, float pitch, int32_t reverb, IsleBeachSoundRequest* output) {
     if (!output) return ISLE_GAME_INVALID_ARGUMENT;
-    *output = -1;
+    *output = {UINT8_MAX, 0};
     return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
-        int handle = -1;
+        int slot = -1;
         const auto result = audio.play_sound(sound,
-            {static_cast<uint16_t>(volume), static_cast<uint8_t>(pan), static_cast<uint8_t>(reverb), pitch}, handle);
-        *output = handle;
+            {static_cast<uint16_t>(volume), static_cast<uint8_t>(pan), static_cast<uint8_t>(reverb), pitch}, slot);
+        *output = isle::beach::sound_request(audio, slot);
         return result;
     });
 }
-IsleGameResult isle_beach_music_native_volume(IsleBeachMusicSource* source, int32_t handle, uint32_t volume) {
+IsleGameResult isle_beach_music_native_volume(IsleBeachMusicSource* source, IsleBeachSoundRequest request, uint32_t volume) {
     return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
-        return audio.sound_volume(static_cast<unsigned>(handle), volume);
+        return isle::beach::owns_sound_request(audio, request) ? audio.sound_volume(request.slot, volume) : isle::audio::Error::none;
     });
 }
-IsleGameResult isle_beach_music_native_stop(IsleBeachMusicSource* source, uint32_t handle) {
-    return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) { return audio.stop_sound(handle); });
+IsleGameResult isle_beach_music_native_stop(IsleBeachMusicSource* source, IsleBeachSoundRequest request) {
+    return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
+        return isle::beach::owns_sound_request(audio, request) ? audio.stop_sound(request.slot) : isle::audio::Error::none;
+    });
 }
 }

@@ -4,7 +4,11 @@
 #include "tunnel_scene.hpp"
 #include "application_manager.hpp"
 #include "application_photos.hpp"
+#include "beach_music.hpp"
 #include "menu_resources.hpp"
+#include "player_root.hpp"
+#include "player_ui.hpp"
+#include "scene_services.hpp"
 #include "player_source_fixture.h"
 #include "actual_audio_driver.hpp"
 #include "audio_fixture.hpp"
@@ -102,7 +106,7 @@ constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
     valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip,
-    valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot
+    valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot, beach_movement_no_slot, beach_movement_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -153,6 +157,92 @@ bool intro_slots_intact(const game_audio::Session& audio) {
     for (unsigned i=0;i<game_audio::sound_slots;++i)
         if (audio.playing_sound(i)!=occupying_sound) return false;
     return true;
+}
+
+template<class AudioStep>
+void beach_movement(const rom::Snapshot& snapshot,game::State& state,game_input::Service& input,
+        game_audio::Session& audio,private_audio::Capture& capture,AudioStep& audio_step,bool pressure) {
+    player::UiResources ui(snapshot);
+    scene::Storage storage(4*1024*1024);
+    native(storage.create(),"Beach movement storage creation failed");
+    {
+        scene::Services services(storage.game(),storage.arena(),{{8,16,32,3,4},ui.resources()},input,audio,state);
+        beach::Music music(services,snapshot);
+        const auto unexpected=[](void*,int32_t) { return ISLE_GAME_INVALID_STATE; };
+        player::Root root(services,ui,{0,unexpected,nullptr,unexpected,nullptr});
+        // Release the actual borrowed source even if the old callback faults.
+        struct Join {
+            player::Root& root;
+            beach::Music& music;
+            ~Join() { root.deactivate(); music.detach(); }
+        } join{root,music};
+        native(music.bind(root.source()),"Beach movement canonical binding failed");
+        const auto update=[&](unsigned block,float part) {
+            native(music.update(block,part),"Beach movement cue faulted the original callback");
+        };
+        const auto settle=[&] {
+            for (unsigned i=0;i<12;++i) audio_step();
+        };
+        const auto peak=[&] {
+            settle();
+            const auto begin=capture.used;
+            settle();
+            require(capture.used>begin,"Beach movement PCM witness did not receive audio");
+            int maximum=0;
+            for (std::size_t i=begin;i<capture.used;++i)
+                maximum=std::max(maximum,std::abs(int(capture.samples[i])));
+            return maximum;
+        };
+        if (pressure) {
+            fill_intro_slots(audio,0x2b);
+            std::array<std::uint64_t,game_audio::sound_slots> prior{};
+            for (unsigned i=0;i<prior.size();++i) prior[i]=audio.sound_request_serial(i);
+            update(0,0); update(0,.1f); update(1,.875f); update(2,0);
+            update(3,.25f); update(3,.4f); update(3,.9f); update(4,0);
+            update(4,.125f); update(4,.2f); update(4,.5f); update(4,.7f);
+            update(6,.75f); update(7,0);
+            require(music.source().D_beach_802CC0D0==4,"Beach ambient fade crossed its strict boundary early");
+            update(7,.1f);
+            const auto& source=music.source();
+            require(source.D_beach_802CC0D0==5 && source.D_beach_802CC0D4==3 && source.D_beach_802CC0D8==4 &&
+                root.source().LevelBGMSongID==0,"Beach movement did not finish its authored transitions under pressure");
+            for (unsigned i=0;i<prior.size();++i)
+                require(prior[i] && audio.sound_request_serial(i)==prior[i],
+                    "Declined Beach ambience disturbed a different live sound");
+        } else {
+            update(0,0); update(0,.1f);
+            audio_ok(audio.stop_song(0),"Could not isolate Beach ambience from the sequence");
+            require(audio.playing_sound(0)==0x2b && audio.playing_sound(1)==0x2b && audio.playing_sound(2)==0x2d,
+                "Beach movement did not start the actual independent ambience cues");
+            audio_ok(audio.stop_sound(0),"Could not retire one authored ambience before exact reuse");
+            audio_ok(audio.stop_sound(1),"Could not silence the second original ambience");
+            audio_ok(audio.stop_sound(2),"Could not silence the third original ambience");
+            int slot=-1;
+            audio_ok(audio.play_sound(occupying_sound,{0,127,0,1},slot),"Could not start the silent looping replacement");
+            require(slot==0,"Beach fade replacement did not occupy the original slot");
+            require(peak()==0,"Initially silent Beach replacement was not isolated");
+            update(2,0);
+            require(peak()==0,"Retired Beach ambience fade changed the replacement's actual PCM");
+            audio_ok(audio.sound_volume(slot,0x6000),"Could not raise the replacement's own volume");
+            require(peak()>0,"Beach replacement was not an audible looping voice under its own volume control");
+            audio_ok(audio.stop_sounds(),"Could not retire the volume witness before testing the authored Stop");
+            settle(); // The bound descriptor keeps slot zero reserved until retirement.
+
+            update(3,.9f); update(4,.2f);
+            require(audio.playing_sound(0)==0x22,"Beach movement did not start the actual transient cue");
+            const auto original=audio.sound_request_serial(0);
+            audio_ok(audio.stop_sound(0),"Could not retire the transient before exact reuse");
+            audio_ok(audio.play_sound(0x22,{},slot),"Could not start the same-sample replacement");
+            const auto replacement=audio.sound_request_serial(0);
+            require(slot==0 && replacement && replacement!=original,"Beach Stop fixture did not replace the exact request");
+            update(4,.7f);
+            require(audio.playing_sound(0)==0x22 && audio.sound_request_serial(0)==replacement,
+                "Retired Beach transient stopped the same-sample replacement");
+        }
+        require(!services.failed(),"Beach movement latched a native service fault");
+    }
+    native(storage.destroy(),"Beach movement storage retirement failed");
+    std::cout<<"Beach_movement_request_ownership=passed case="<<(pressure?"full_slot_pressure":"actual_PCM_and_same_sample_reuse")<<'\n';
 }
 
 template<class AudioStep>
@@ -488,6 +578,10 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         hydrated.resources.priorities[occupying_sound]=255;
         for (const unsigned cue : {15u,21u,39u,114u}) hydrated.resources.priorities[cue]=1;
     }
+    if (mode==Mode::beach_movement_no_slot) {
+        hydrated.resources.priorities[occupying_sound]=255;
+        for (const unsigned cue : {0x2bu,0x2du,0x22u}) hydrated.resources.priorities[cue]=1;
+    }
     private_audio::Capture pcm; private_audio::Execution execution{snapshot,nullptr,{}};
     auto made_audio=game_audio::Session::create(std::move(hydrated.resources),effects,pcm.output(),execution.executor());
     require(bool(made_audio),"Host failure actual Audio Session creation failed");
@@ -586,6 +680,8 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         intro_skip<valley::Lifecycle,true>("Valley",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::rainbow_intro_no_slot) {
         rainbow_intro_slot_pressure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
+    } else if (mode==Mode::beach_movement_no_slot || mode==Mode::beach_movement_reuse) {
+        beach_movement(snapshot,state,input,audio_session,pcm,audio_step,mode==Mode::beach_movement_no_slot);
     } else if (mode==Mode::rainbow_failure) {
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
@@ -679,6 +775,8 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="cave-intro-no-slot") mode=Mode::cave_intro_no_slot;
     else if (argc==4 && selection=="valley-intro-no-slot") mode=Mode::valley_intro_no_slot;
     else if (argc==4 && selection=="rainbow-intro-no-slot") mode=Mode::rainbow_intro_no_slot;
+    else if (argc==4 && selection=="beach-movement-no-slot") mode=Mode::beach_movement_no_slot;
+    else if (argc==4 && selection=="beach-movement-reuse") mode=Mode::beach_movement_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -688,6 +786,7 @@ int main(int argc,char** argv) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
             <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
             <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|rainbow-intro-no-slot|"
+            <<"beach-movement-no-slot|beach-movement-reuse|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

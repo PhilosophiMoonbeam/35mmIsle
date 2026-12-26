@@ -101,16 +101,16 @@
   "output_sha256": "c9cfbf003f5d36c10edc7d4398092eb5e1f400f0c1900b2788644c74f26b57b9",
   "native_support": {
     "src/beach_music.hpp": {
-      "sha256": "56f6b2999fb6078477ff69d02854ccddb5b6657fb63b72780cc2263952d6cc7e"
+      "sha256": "8182e3cdbc80b5e5c57cc4b57f11926f977ad41f13a9ba6c28b20cd9aa1e2b21"
     },
     "src/beach_music.cpp": {
-      "sha256": "066229806a77a51e55452fc1cb4b012117cf8263a602a3f7dcc8503041c5046f"
+      "sha256": "d245ecc6074ddc4baca760f5a25549148aadd9462953629834a8dd31911b8dcc"
     },
     "src/beach_music_source.h": {
-      "sha256": "e5027d208c913a34d3a3ef6f4f5e24ea2d776ef4f57b1ffa30c34dab3ad29037"
+      "sha256": "030e440c278f7d83f0f7cd13e2abdf0731d2ba41b92501b7f0622c4687c8f1da"
     },
     "src/beach_music_source.c": {
-      "sha256": "868060d97d4f9ad0426c55a25fc33a25d8e8f83af89c539a654a755aab035c96"
+      "sha256": "a28bd93620f823b8abcdbfdc3721c1209e3550b364e452efe913eec58bf9d1df"
     },
     "src/rom_snapshot.hpp": {
       "sha256": "429d4844b3cd6c4218a0a76c7edcf8c2aa0aa5644e508833ffef8a10746b15e7"
@@ -134,7 +134,7 @@
       "sha256": "7442da25196a994e330c38921c7bda3e7dcd9a0450ff4a1e8ca0b30e9e26b7f1"
     },
     "cmake/player-root-inputs.json": {
-      "sha256": "4d0318e8adec6ba5c194320ca5c224c6d1324dd5bb473e6988dcf8fa9ad40813"
+      "sha256": "1b93fae260ef51687549e54ab6919536e4bbf90129cd8ac337cc90907b4c3286"
     }
   }
 }

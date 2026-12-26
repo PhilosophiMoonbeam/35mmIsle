@@ -1,10 +1,17 @@
 #ifndef ISLE_BEACH_MUSIC_HPP
 #define ISLE_BEACH_MUSIC_HPP
 #include "beach_music_source.h"
+#include "game_audio.hpp"
 #include <cstddef>
 namespace isle::scene { class Services; }
 namespace isle::rom { class Snapshot; }
 namespace isle::beach {
+inline IsleBeachSoundRequest sound_request(const game_audio::Session& audio, int slot) noexcept {
+    return {static_cast<uint8_t>(slot), audio.sound_request_serial(static_cast<unsigned>(slot))};
+}
+inline bool owns_sound_request(const game_audio::Session& audio, IsleBeachSoundRequest request) noexcept {
+    return request.serial != 0 && audio.sound_request_serial(request.slot) == request.serial;
+}
 struct MusicAccess;
 // Native Audio/Root borrower only. The complete original C callback owns all
 // music-stage branches, handles and volume state in the one Source record.

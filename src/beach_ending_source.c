@@ -11,11 +11,11 @@ IsleBeachEndingSource* isle_beach_ending_source(IsleGameObject* object) {
     checked(actor, isle_beach_ending_native_source(actor, &source));
     return source;
 }
-int32_t isle_beach_ending_play_sound(IsleGameObject* object, int32_t sound) {
+IsleBeachSoundRequest isle_beach_ending_play_sound(IsleGameObject* object, int32_t sound) {
     IsleActorSource* actor = isle_actor_source_require(object);
-    int32_t handle = -1;
-    checked(actor, isle_beach_ending_native_play_sound(actor, sound, &handle));
-    return handle;
+    IsleBeachSoundRequest request;
+    checked(actor, isle_beach_ending_native_play_sound(actor, sound, &request));
+    return request;
 }
 void isle_beach_ending_command(IsleGameObject* object, int32_t command) {
     IsleActorSource* actor = isle_actor_source_require(object);
@@ -25,19 +25,19 @@ void isle_beach_ending_bgm_volume(IsleGameObject* object, int32_t player, int32_
     IsleActorSource* actor = isle_actor_source_require(object);
     checked(actor, isle_beach_ending_native_bgm_volume(actor, player, volume));
 }
-void isle_beach_ending_sound_volume(IsleGameObject* object, int32_t handle, uint32_t volume) {
+void isle_beach_ending_sound_volume(IsleGameObject* object, IsleBeachSoundRequest request, uint32_t volume) {
     IsleActorSource* actor = isle_actor_source_require(object);
-    checked(actor, isle_beach_ending_native_sound_volume(actor, handle, volume));
+    checked(actor, isle_beach_ending_native_sound_volume(actor, request, volume));
 }
-int32_t isle_beach_ending_playing_sound(IsleGameObject* object, int32_t handle) {
+int32_t isle_beach_ending_playing_sound(IsleGameObject* object, IsleBeachSoundRequest request) {
     IsleActorSource* actor = isle_actor_source_require(object);
     int32_t sound = -1;
-    checked(actor, isle_beach_ending_native_playing_sound(actor, handle, &sound));
+    checked(actor, isle_beach_ending_native_playing_sound(actor, request, &sound));
     return sound;
 }
-void isle_beach_ending_stop_sound(IsleGameObject* object, int32_t handle) {
+void isle_beach_ending_stop_sound(IsleGameObject* object, IsleBeachSoundRequest request) {
     IsleActorSource* actor = isle_actor_source_require(object);
-    checked(actor, isle_beach_ending_native_stop_sound(actor, handle));
+    checked(actor, isle_beach_ending_native_stop_sound(actor, request));
 }
 void isle_beach_ending_stop_sounds(IsleGameObject* object) {
     IsleActorSource* actor = isle_actor_source_require(object);

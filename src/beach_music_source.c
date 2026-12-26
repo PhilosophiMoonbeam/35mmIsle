@@ -1,17 +1,17 @@
 #include "beach_music_source.h"
 
-int32_t isle_beach_music_play_sound(IsleBeachMusicSource* source, uint32_t sound,
+IsleBeachSoundRequest isle_beach_music_play_sound(IsleBeachMusicSource* source, uint32_t sound,
     int32_t volume, int32_t pan, float pitch, int32_t reverb) {
-    int32_t handle = -1;
+    IsleBeachSoundRequest request;
     isle_player_source_checked(source->player, isle_beach_music_native_play_sound(
-        source, sound, volume, pan, pitch, reverb, &handle));
-    return handle;
+        source, sound, volume, pan, pitch, reverb, &request));
+    return request;
 }
-void isle_beach_music_volume(IsleBeachMusicSource* source, int32_t handle, uint32_t volume) {
-    isle_player_source_checked(source->player, isle_beach_music_native_volume(source, handle, volume));
+void isle_beach_music_volume(IsleBeachMusicSource* source, IsleBeachSoundRequest request, uint32_t volume) {
+    isle_player_source_checked(source->player, isle_beach_music_native_volume(source, request, volume));
 }
-void isle_beach_music_stop(IsleBeachMusicSource* source, uint32_t handle) {
-    isle_player_source_checked(source->player, isle_beach_music_native_stop(source, handle));
+void isle_beach_music_stop(IsleBeachMusicSource* source, IsleBeachSoundRequest request) {
+    isle_player_source_checked(source->player, isle_beach_music_native_stop(source, request));
 }
 typedef struct MusicCall {
     IsleBeachMusicSource* source;

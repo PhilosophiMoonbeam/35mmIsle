@@ -153,11 +153,22 @@ IsleCaveLifecycleServices make_lifecycle_services() noexcept {
         .sound_params=+[](IsleCaveLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,int32_t* p6) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.native.sound(p1,p2,p3,p4,p5,p6); });
         },
-        .sound_active=+[](IsleCaveLifecycleSource* p0,int32_t p1,int32_t* p2) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { if (!p2) return ISLE_GAME_INVALID_ARGUMENT; *p2=a.native.audio->playing_sound(std::uint32_t(p1)); return ISLE_GAME_OK; });
+        .sound_active=+[](IsleCaveLifecycleSource* s,int32_t handle,int32_t* out) noexcept -> IsleGameResult {
+            return Adapter::invoke(s,[&](Adapter& a) {
+                if (!out) return ISLE_GAME_INVALID_ARGUMENT;
+                // The intro stores a successful no-slot result (-1) in a u8.
+                if (handle==UINT8_MAX) { *out=-1; return ISLE_GAME_OK; }
+                if (handle<0 || std::size_t(handle)>=game_audio::sound_slots) return ISLE_GAME_INVALID_ARGUMENT;
+                *out=a.native.audio->playing_sound(static_cast<unsigned>(handle));
+                return ISLE_GAME_OK;
+            });
         },
-        .sound_stop=+[](IsleCaveLifecycleSource* p0,int32_t p1) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sound(std::uint32_t(p1))); });
+        .sound_stop=+[](IsleCaveLifecycleSource* s,int32_t handle) noexcept -> IsleGameResult {
+            return Adapter::invoke(s,[&](Adapter& a) {
+                // The delayed intro cue unconditionally stops the earlier u8 slot.
+                if (handle==UINT8_MAX) return ISLE_GAME_OK;
+                return course::SceneMechanics::audio_result(a.native.audio->stop_sound(static_cast<unsigned>(handle)));
+            });
         },
         .sound_stop_all=+[](IsleCaveLifecycleSource* p0) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sounds()); });

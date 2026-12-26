@@ -273,13 +273,13 @@ IsleVolcanoLifecycleServices make_lifecycle_services() noexcept {
             return Adapter::invoke(p0,[&](Adapter& a) { if (!p1) return ISLE_GAME_INVALID_ARGUMENT; auto query=a.native.input->menu(a.native.state->controller); if (query.error!=game_input::Error::none || !query.input) return ISLE_GAME_INVALID_STATE; *p1=std::remove_reference_t<decltype(*p1)>(query.input->pressed); return ISLE_GAME_OK; });
         },
         .cutscene_prepare=+[](IsleVolcanoLifecycleSource* p0) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_803570B0_4F74C0) : ISLE_GAME_INVALID_STATE; });
+            return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_803571C4_4F75D4) : ISLE_GAME_INVALID_STATE; });
         },
         .cutscene_model=+[](IsleVolcanoLifecycleSource* p0,IsleGameObject* p1) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.active() && a.native.receiver(p1) ? isle_course_scene_object_control(a.native.player(),isle_player_func_80357120_4F7530,p1) : ISLE_GAME_INVALID_STATE; });
         },
         .cutscene_run=+[](IsleVolcanoLifecycleSource* p0) noexcept -> IsleGameResult {
-            return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_803571C4_4F75D4) : ISLE_GAME_INVALID_STATE; });
+            return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_803570B0_4F74C0) : ISLE_GAME_INVALID_STATE; });
         },
         .cutscene_stop=+[](IsleVolcanoLifecycleSource* p0) noexcept -> IsleGameResult {
             return Adapter::invoke(p0,[&](Adapter& a) { return a.active() ? isle_course_scene_control(a.native.player(),isle_player_func_803572B0_4F76C0) : ISLE_GAME_INVALID_STATE; });

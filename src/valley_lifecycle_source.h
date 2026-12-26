@@ -182,5 +182,13 @@ void isle_valley_lifecycle_effect_camera_publish(IsleValleyLifecycleSource* s, I
 void isle_valley_lifecycle_effects_publish(IsleValleyLifecycleSource* s, void* effects);
 #ifdef __cplusplus
 }
+#else
+/* Only the intro's u8 slots narrow a successful no-slot result (-1) to 255.
+ * Select before integer promotion; the signed actor query stays strict. */
+static inline int32_t isle_valley_intro_sound_active(IsleValleyActorSource* s, uint8_t slot) {
+    return slot == UINT8_MAX ? -1 : isle_valley_actor_sound_active(s, slot);
+}
+#define isle_valley_actor_sound_active(s, slot) \
+    _Generic((slot), uint8_t: isle_valley_intro_sound_active, default: isle_valley_actor_sound_active)((s), (slot))
 #endif
 #endif

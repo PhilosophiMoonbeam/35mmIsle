@@ -14,6 +14,7 @@
 #include "volcano_scene.hpp"
 #include "player_photo.hpp"
 #include "player_render_source.h"
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -100,7 +101,8 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
 constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
-    valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip
+    valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip,
+    valley_intro_no_slot, cave_intro_no_slot
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -132,7 +134,9 @@ void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& m
     std::cout<<"Valley_prehost_pending_and_failed=passed entry_joined_without_scene=passed\n";
 }
 
-template<class Entry,class AudioStep>
+constexpr unsigned occupying_sound=14; // An indefinitely looped SFX, not a BGM cue.
+
+template<class Entry,bool slot_pressure=false,class AudioStep>
 void intro_skip(const char* course_name,const rom::Snapshot& snapshot,application::Manager& manager,
         game::State& state,game_input::Service& input,game_audio::Session& audio,
         host::GtlClock& clock,application::Photos& photos,world::ModuleState& module,
@@ -150,8 +154,9 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     require(bool(handle),"Course intro did not install the real cart");
     std::uint32_t tick=0;
     constexpr bool river_audio = std::is_same_v<Entry,river::Lifecycle>;
-    constexpr bool authored_effect = std::is_same_v<Entry,cave::Lifecycle> || std::is_same_v<Entry,volcano::Lifecycle>;
-    constexpr unsigned intro_budget = river_audio?3u:authored_effect?8u:290u;
+    constexpr bool cave_scene=std::is_same_v<Entry,cave::Lifecycle>;
+    constexpr bool authored_effect=!slot_pressure && (cave_scene || std::is_same_v<Entry,volcano::Lifecycle>);
+    constexpr unsigned intro_budget=slot_pressure?(cave_scene?175u:85u):river_audio?3u:authored_effect?8u:290u;
     struct EffectFixture {
         player::cart::Owner& owner;
         menu::RetainedEffectAttachment attachment{};
@@ -160,8 +165,26 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
         // Cave and Volcano do not emit a node FX event in the early skip
         // window of this fixture. Issue a real attachment through their
         // Cart's own fenced callback, rather than fabricate a loan or delete.
-        native(entry.update(++tick),entry.message());
-        audio_step();
+        if constexpr (std::is_same_v<Entry,volcano::Lifecycle>) {
+            auto& effects=host.actors()->effects();
+            const auto spawned=effects.create_particle(3,0,{17,29,41},{2,3,4});
+            require(bool(spawned.status) && spawned.spawned,"Volcano could not admit the authored test particle");
+            const auto particle=[&] {
+                menu::EffectParticleView view{};
+                for (std::size_t i=0;effects.particle(i,view);++i)
+                    if (view.effect_id==spawned.effect_id) return view;
+                throw std::runtime_error("Volcano lost a live intro particle");
+            };
+            const auto before=particle();
+            native(entry.update(++tick),entry.message());
+            audio_step();
+            const auto after=particle();
+            require(after.lifetime+1==before.lifetime && after.size>before.size,
+                "Volcano froze the actual FX particle during its intro");
+        } else {
+            native(entry.update(++tick),entry.message());
+            audio_step();
+        }
         require(bool(cart.set_callback(object,+[](void* user,const IslePlayerCartNode* node,int32_t,float) {
             auto& effect=*static_cast<EffectFixture*>(user);
             if (!effect.attachment) effect.attachment=effect.owner.retain_effect_node(node);
@@ -169,12 +192,40 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
             bool(cart.set_animation(cart.outro_model(),cart.outro_material(),150.0f,1.0f)),
             "Could not stage the actual Cart callback to author the skip-window effect loan");
     }
-    while (tick<intro_budget && !cart.membership(handle).effect_node_holds) {
-        native(entry.update(++tick),entry.message());
+    while (tick<intro_budget && (slot_pressure || !cart.membership(handle).effect_node_holds)) {
+        if constexpr (slot_pressure) {
+            if (tick==35) audio_ok(audio.stop_sounds(),"Course could not prepare the ten occupied slots");
+            if (tick==45) {
+                std::array<bool,game_audio::sound_slots> occupied{};
+                for (std::size_t i=0;i<occupied.size();++i) {
+                    int slot=-1;
+                    audio_ok(audio.play_sound(occupying_sound,{},slot),"Could not start the looping SFX");
+                    const auto index=static_cast<std::size_t>(slot);
+                    require(index<occupied.size() && !occupied[index],"SFX did not occupy a distinct public GAME slot");
+                    occupied[index]=true;
+                }
+                int declined=0;
+                audio_ok(audio.play_sound(cave_scene?39:21,{},declined),"Saturated public request was not ordinary");
+                require(declined==-1,"Higher priority SFX did not saturate the requested intro cue");
+            }
+        }
+        const auto updated=entry.update(++tick);
+        if constexpr (slot_pressure) {
+            if (updated!=ISLE_GAME_OK)
+                throw std::runtime_error(std::string(course_name)+" intro failed after a normal occupied-slot rejection: "+entry.message());
+        }
+        native(updated,entry.message());
         audio_step();
     }
+    if constexpr (slot_pressure) {
+        for (unsigned i=0;i<game_audio::sound_slots;++i)
+            require(audio.playing_sound(i)==occupying_sound,"Intro cleanup displaced an unrelated occupied sound");
+        require(audio.stop_sound(game_audio::sound_slots)==audio::Error::invalid_parameter,
+                "Out-of-range GAME slot validation was lost");
+    }
     const auto before=cart.membership(handle);
-    require(before.live && (river_audio || before.effect_node_holds>0),
+    const auto& player=host.root()->source();
+    require(before.live && !player.D_80382D04_523114 && (slot_pressure || river_audio || before.effect_node_holds>0),
         "Course did not reach the requested live intro state before Start");
     if constexpr (authored_effect) {
         menu::EffectWorld world{};
@@ -194,18 +245,27 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     const bool resumed=updated==ISLE_GAME_OK && entry.status()==course::LifecycleStatus::running &&
         !host.root()->source().IsInputDisabled && !host.root()->source().IsPaused;
     const auto after=cart.membership(handle);
-    const bool retired_logically=after.retiring && !after.joined && (river_audio || after.effect_node_holds>0);
+    const bool retired_logically=after.retiring && !after.joined && (slot_pressure || river_audio || after.effect_node_holds>0);
     fixture.attachment={};
     unsigned escaped_intro_cues=0;
+    bool travelled_after_controls=false;
     if (resumed) {
+        if constexpr (slot_pressure)
+            for (unsigned i=0;i<game_audio::sound_slots;++i)
+                require(audio.playing_sound(i)==occupying_sound,"Start stopped an unrelated occupied sound");
         publish(0);
         // The River cues are scheduled at intro frames 60 and 178.
         // A missing presentation must not keep their source process alive.
-        constexpr unsigned gameplay_ticks = river_audio?190u:1u;
+        constexpr unsigned gameplay_ticks=river_audio?190u:8u;
         const auto accepted_before=audio.accepted_frames();
         for (unsigned i=0;i<gameplay_ticks;++i) {
+            const auto position=player.movement.position;
             native(entry.update(++tick),entry.message());
             audio_step();
+            const auto next=player.movement.position;
+            travelled_after_controls|=player.D_80382D04_523114 &&
+                !player.IsInputDisabled && !player.IsPaused &&
+                (position.x!=next.x || position.y!=next.y || position.z!=next.z);
             if constexpr (river_audio) {
                 for (unsigned slot=0;slot<game_audio::sound_slots;++slot) {
                     const auto sound=audio.playing_sound(slot);
@@ -230,8 +290,10 @@ void intro_skip(const char* course_name,const rom::Snapshot& snapshot,applicatio
     if (escaped_intro_cues)
         throw std::runtime_error("River skipped intro emitted delayed cue mask="+std::to_string(escaped_intro_cues));
     require(retired_logically,"Early Start bypassed logical Cart retirement");
-    std::cout<<course_name<<"_early_Start=passed controls_restored=passed scene_joined=passed";
+    require(travelled_after_controls,"Early Start did not restore the actual Player control gate and course movement");
+    std::cout<<course_name<<"_early_Start=passed controls_and_movement_restored=passed scene_joined=passed";
     if constexpr (river_audio) std::cout<<" delayed_intro_audio=cancelled\n";
+    else if constexpr (slot_pressure) std::cout<<" intro_sound_slots=full_controller_survived\n";
     else std::cout<<" actual_cart_FX=retained fixture="<<(authored_effect?"authored":"natural")<<'\n';
 }
 
@@ -372,6 +434,10 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     std::array<audio::effects::Section,8> sections; audio::effects::Config effects;
     audio_ok(game_audio::native_startup_effects(hydrated.resources,sections,effects),"Host failure audio effects admission failed");
     if (mode==Mode::cave_player_reverb) install_authored_cave_music(hydrated.resources);
+    if (mode==Mode::cave_intro_no_slot || mode==Mode::valley_intro_no_slot) {
+        hydrated.resources.priorities[occupying_sound]=255;
+        for (const unsigned cue : {15u,21u,39u,114u}) hydrated.resources.priorities[cue]=1;
+    }
     private_audio::Capture pcm; private_audio::Execution execution{snapshot,nullptr,{}};
     auto made_audio=game_audio::Session::create(std::move(hydrated.resources),effects,pcm.output(),execution.executor());
     require(bool(made_audio),"Host failure actual Audio Session creation failed");
@@ -448,6 +514,10 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         intro_skip<volcano::Lifecycle>("Volcano",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::river_intro_skip) {
         intro_skip<river::Lifecycle>("River",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::cave_intro_no_slot) {
+        intro_skip<cave::Lifecycle,true>("Cave",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
+    } else if (mode==Mode::valley_intro_no_slot) {
+        intro_skip<valley::Lifecycle,true>("Valley",snapshot,manager,state,input,audio_session,clock,photos,module,ports,audio_step);
     } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
         // application route: menu_ui_scene.cpp::menu_music requests song17.
@@ -555,6 +625,8 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="cave-intro-skip") mode=Mode::cave_intro_skip;
     else if (argc==4 && selection=="volcano-intro-skip") mode=Mode::volcano_intro_skip;
     else if (argc==4 && selection=="river-intro-skip") mode=Mode::river_intro_skip;
+    else if (argc==4 && selection=="cave-intro-no-slot") mode=Mode::cave_intro_no_slot;
+    else if (argc==4 && selection=="valley-intro-no-slot") mode=Mode::valley_intro_no_slot;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -563,7 +635,8 @@ int main(int argc,char** argv) {
     } else if (argc!=3) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
             <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
-            <<"volcano-intro-skip|river-intro-skip|tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
+            <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|"
+            <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }
     try { run(argv[1],argv[2],mode,terminal_audio); return 0; }

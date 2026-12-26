@@ -576,7 +576,7 @@ struct Scene::Impl {
         return false;
     }
     int courses() {
-        music(1);course_mode(true);if(auto* v=s.view(art[1].sprite))v->red=v->green=v->blue=0xb2;
+        course_mode(true);if(auto* v=s.view(art[1].sprite))v->red=v->green=v->blue=0xb2;
         stage_icons(true);map_mode(true);
         if(unlocked()>known_course()) {
             focus.show(false);layout.show_button(false,static_cast<int>(unlocked()+6));
@@ -730,6 +730,8 @@ struct Scene::Impl {
                 frame.set_style(0);
                 dialog->set_color(false,frame.background_color());
                 dialog->clear();
+                // Source starts the music fade with the asynchronous screen reveal.
+                music(1);
                 if(!fade_screen(true,.2f))return;
                 const int result=courses();if(result<0)return;
                 // Source result zero is a confirmed Beach choice, while selector

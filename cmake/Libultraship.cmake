@@ -139,7 +139,7 @@ set(_isle_lifetime_patch "${CMAKE_CURRENT_LIST_DIR}/patches/lus-host-lifetime.pa
 set(_isle_controller_deadzone_patch "${CMAKE_CURRENT_LIST_DIR}/patches/lus-controller-deadzone.patch")
 # Exact-pin, three-context-line hunks are applied after each fresh committed-byte
 # export. Ship::ControlDeck owns the caches used by its LUS::ControlDeck subclass.
-# ControllerStick includes exact deadzone boundaries and full keyboard reset dispatch.
+# Controller adaptations cover exact stick deadzones and complete keyboard release.
 # Run outside any containing worktree: patch paths are rooted at this snapshot,
 # never interpreted relative to the parent project or read-only reference checkout.
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE

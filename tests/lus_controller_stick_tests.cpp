@@ -1,6 +1,8 @@
 #include "ship/config/Config.h"
 #include "ship/config/ConsoleVariable.h"
 #include "ship/controller/controldevice/controller/ControllerStick.h"
+#include "ship/controller/controldevice/controller/ControllerButton.h"
+#include "ship/controller/controldevice/controller/mapping/keyboard/KeyboardKeyToButtonMapping.h"
 #include "libultraship/controller/controldeck/ControlDeck.h"
 #include "ship/controller/controldevice/controller/mapping/keyboard/KeyboardKeyToAxisDirectionMapping.h"
 #include <imgui.h>
@@ -38,7 +40,7 @@ public:
     void EraseFromConfig() override { throw std::logic_error("axis fixture persistence is not exercised"); }
     float value = 0;
 };
-bool focus_loss_clears_keyboard_stick(const std::shared_ptr<Ship::ConsoleVariable>& variables) {
+bool focus_loss_clears_keyboard_mappings(const std::shared_ptr<Ship::ConsoleVariable>& variables) {
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> gui(
         ImGui::CreateContext(), ImGui::DestroyContext);
     const auto deck = std::make_shared<LUS::ControlDeck>(nullptr, variables);
@@ -73,6 +75,23 @@ bool focus_loss_clears_keyboard_stick(const std::shared_ptr<Ship::ConsoleVariabl
         stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_UP, bindings[first].second);
         stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_UP, bindings[first + 1].second);
     }
+    Ship::ControllerButton button(0, BTN_R, variables, deck);
+    for (const auto key : {K::LUS_KB_R, K::LUS_KB_V}) {
+        auto mapping = std::make_shared<Ship::KeyboardKeyToButtonMapping>(
+            0, BTN_R, key, deck, nullptr, variables);
+        button.AddButtonMapping(mapping);
+        button.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_DOWN, key);
+    }
+    CONTROLLERBUTTONS_T buttons = 0;
+    button.UpdatePad(buttons);
+    const bool down = (buttons & BTN_R) != 0;
+    button.ProcessKeyboardEvent(E::LUS_KB_EVENT_ALL_KEYS_UP, K::LUS_KB_UNKNOWN);
+    buttons = 0;
+    button.UpdatePad(buttons);
+    const bool released = (buttons & BTN_R) == 0;
+    std::cout << "focus_release remapped_button_down=" << down
+              << " remapped_button_released=" << released << '\n';
+    passed &= down && released;
     return passed;
 }
 }
@@ -123,7 +142,7 @@ int main(int argc, char** argv) {
             check("interior_rescaling", 20, 0, 34, 0, 0, 21, 0);
             check("interior_left_rescaling", 20, 34, 0, 0, 0, -21, 0);
             check("octagonal_diagonal", 20, 0, 85, 85, 0, 69, 69, 1);
-            const bool keyboard_released = focus_loss_clears_keyboard_stick(variables);
+            const bool keyboard_released = focus_loss_clears_keyboard_mappings(variables);
             result = passed && keyboard_released ? 0 : 1;
         }
         std::filesystem::remove_all(scratch.path);

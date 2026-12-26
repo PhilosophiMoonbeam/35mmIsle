@@ -23,6 +23,7 @@
       "src/libultraship/controller/controldeck/ControlDeck.cpp:10-79",
       "src/libultraship/controller/controldevice/controller/Controller.cpp:24-75",
       "src/ship/controller/controldeck/ControlDeck.cpp:29-56,84-113",
+      "src/ship/controller/controldevice/controller/ControllerButton.cpp:200-221",
       "src/ship/controller/controldevice/controller/ControllerStick.cpp:233-278,343-365,416-424",
       "src/libultraship/window/gui/InputEditorWindow.cpp:644-672",
       "src/ship/config/Config.cpp:15-18,202-224",

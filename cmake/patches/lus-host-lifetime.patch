@@ -280,6 +280,18 @@ diff --git a/src/ship/controller/controldeck/ControlDeck.cpp b/src/ship/controll
  }
  
  void ControlDeck::Init(uint8_t* controllerBits) {
+diff --git a/src/ship/controller/controldevice/controller/ControllerButton.cpp b/src/ship/controller/controldevice/controller/ControllerButton.cpp
+--- a/src/ship/controller/controldevice/controller/ControllerButton.cpp
++++ b/src/ship/controller/controldevice/controller/ControllerButton.cpp
+@@ -213,7 +213,7 @@ bool ControllerButton::ProcessKeyboardEvent(KbEventType eventType, KbScancode scancode) {
+             std::shared_ptr<KeyboardKeyToButtonMapping> ktobMapping =
+                 std::dynamic_pointer_cast<KeyboardKeyToButtonMapping>(mapping);
+             if (ktobMapping != nullptr) {
+-                result = result || ktobMapping->ProcessKeyboardEvent(eventType, scancode);
++                result = ktobMapping->ProcessKeyboardEvent(eventType, scancode) || result;
+             }
+         }
+     }
 diff --git a/src/ship/controller/controldevice/controller/ControllerStick.cpp b/src/ship/controller/controldevice/controller/ControllerStick.cpp
 --- a/src/ship/controller/controldevice/controller/ControllerStick.cpp
 +++ b/src/ship/controller/controldevice/controller/ControllerStick.cpp

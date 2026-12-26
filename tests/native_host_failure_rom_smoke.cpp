@@ -9,6 +9,7 @@
 #include "actual_audio_driver.hpp"
 #include "audio_fixture.hpp"
 #include "rainbow_lifecycle.hpp"
+#include "valley_scene.hpp"
 #include "player_photo.hpp"
 #include "player_render_source.h"
 #include <chrono>
@@ -95,7 +96,36 @@ void rainbow_photo_failure(const rom::Snapshot& snapshot,application::Manager& m
         <<" renderer_error="<<error<<" first_error="<<diagnostic<<'\n';
 }
 constexpr unsigned cave_cue = 13;
-enum class Mode { tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel };
+enum class Mode { tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel, valley_prehost_cancel };
+
+void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
+        game::State& state,game_input::Service& input,game_audio::Session& audio,
+        host::GtlClock& clock,application::Photos& photos,world::ModuleState& module) {
+    for (bool entry_failure : {false,true}) {
+        auto made=valley::Lifecycle::create(snapshot,manager,state,input,audio,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        auto& entry=*made.lifecycle;
+        if (entry_failure) clock.request_stop();
+        const auto resumed=entry.resume();
+        require(entry_failure ? resumed != ISLE_GAME_OK && entry.status()==course::LifecycleStatus::failed
+                              : resumed == ISLE_GAME_OK && entry.pending_setup(),
+            "Valley did not reach the requested failure or pending scene boundary");
+        const auto error=entry.error();
+        const std::string first_error=entry.message();
+        require(!entry.native_host() && !entry.retire_scene(),
+            "Valley acknowledged scene retirement before cancellation");
+        native(entry.cancel(),"Valley pre-host entry cancellation failed");
+        require(entry.entry_joined() && entry.retire_scene() &&
+            !entry.scene_join_receipt().joined() && !entry.result() && !photos.source().owner,
+            "Valley could not advance shutdown after joining the entry without a NativeHost");
+        native(entry.retire(),"Valley pre-host lifecycle did not retire after the scene gate");
+        require(entry.status()==course::LifecycleStatus::retired && entry.error()==error &&
+            first_error==entry.message() && !entry.result(),
+            "Valley cancellation replaced its first error or acknowledged a course result");
+    }
+    std::cout<<"Valley_prehost_pending_and_failed=passed entry_joined_without_scene=passed\n";
+}
 
 template<class Entry,class FailAudio>
 void audio_cancellation(Entry& entry,application::Photos& photos,game_audio::Session& audio,
@@ -300,6 +330,8 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         audio_cancellation(*made.lifecycle,photos,audio_session,terminal_audio,fail_audio);
     } else if (mode==Mode::cave_player_reverb) {
         cave_player_reverb(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
+    } else if (mode==Mode::valley_prehost_cancel) {
+        valley_prehost_cancel(snapshot,manager,state,input,audio_session,clock,photos,module);
     } else if (mode==Mode::rainbow_failure) {
         // Component API-authored preceding-menu baseline, not an earned
         // application route: menu_ui_scene.cpp::menu_music requests song17.
@@ -402,6 +434,7 @@ int main(int argc,char** argv) {
     Mode mode=Mode::tunnel_failure;
     bool terminal_audio=false;
     if (argc==4 && selection=="cave-player-reverb") mode=Mode::cave_player_reverb;
+    else if (argc==4 && selection=="valley-prehost-cancel") mode=Mode::valley_prehost_cancel;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -409,7 +442,7 @@ int main(int argc,char** argv) {
         terminal_audio=selection.ends_with("-terminal-audio");
     } else if (argc!=3) {
         std::cerr<<"usage: native-host-failure-rom-smoke PRIVATE_ROM EMPTY_PRIVATE_PROFILE "
-            <<"[rainbow-photo-camera|cave-player-reverb|tunnel-cancel|rainbow-cancel|"
+            <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|tunnel-cancel|rainbow-cancel|"
             <<"tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

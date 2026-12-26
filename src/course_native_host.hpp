@@ -358,7 +358,9 @@ public:
     }
     bool retire_scene() noexcept {
         if (receipt_.joined()) return true;
-        if (!host_) return false;
+        // Cancellation can join the entry before it ever acquires a scene.
+        // There is then no NativeHost to retire or scene receipt to publish.
+        if (!host_) return cancelling_ && entry_joined();
         if (adapter_.source_status() != ISLE_GAME_OK)
             fail(adapter_.source_status(),"typed Source failed while draining scene");
         if (host_->error() != ISLE_GAME_OK) fail(host_->error(),host_->message());

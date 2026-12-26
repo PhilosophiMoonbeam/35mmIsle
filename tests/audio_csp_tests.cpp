@@ -901,6 +901,57 @@ void staged_game_controls_and_wire_fx_override() {
           "authored CC91 overrides API channel FX while retaining signed player-extra composition");
     release(audio, task);
 }
+void latest_published_mix_targets_reach_the_next_callback() {
+    f::Fixture fixture;
+    const auto bank = fixture.decode();
+    const auto song = sequence({0, 0xff, 0x51, 0, 0xbb, 0x80,
+                                0, 0x90, 60, 100, 127, 127, 0xff, 0x2f});
+    auto made = service(bank.asset); if (!made) return;
+    auto& audio = *made.service;
+    a::PlayerId id{};
+    check(audio.add_sequence_player({bank.asset, 0, song}, id) == a::Error::none, "mix client registers");
+    auto player = audio.sequence_player(id);
+    check(player.stage_sequence(0) == a::Error::none && player.stage_play() == a::Error::none &&
+          player.stage() == a::Error::none, "mix client publishes a normal playing cue");
+    a::TaskView task{};
+    a::PcmView held{};
+    if (audio.build({1, 0, 16}, task) != a::Error::none || audio.complete(task.token, true, held) != a::Error::none) {
+        check(false, "mix consumer retains a completed PCM lease");
+        return;
+    }
+    constexpr unsigned updates = 32;
+    const auto volume = [](unsigned step, std::uint8_t channel) {
+        return static_cast<std::int8_t>(channel & 1u ? -1 - static_cast<int>(channel) :
+                                    static_cast<int>(step) * 3 + channel);
+    };
+    bool accepted = true;
+    for (unsigned step = 0; step < updates; ++step) {
+        if (step == updates / 2) {
+            accepted &= player.stage_tempo(96000) == a::Error::none;
+            accepted &= player.stage() == a::Error::none;
+        }
+        accepted &= player.publish_volume(static_cast<std::uint16_t>(8192 + step * 512)) == a::Error::none;
+        for (std::uint8_t channel = 0; channel < 16; ++channel)
+            accepted &= player.publish_channel_extra_volume(channel, volume(step, channel)) == a::Error::none;
+    }
+    check(accepted, "pending fades remain bounded on both sides of a discrete tempo command");
+    csp::ChannelStatus channel{};
+    check(player.channel_status(0, channel) == a::Error::none && channel.extra_volume == -1,
+          "continuous targets do not mutate the in-flight PCM checkpoint");
+    check(audio.release(held.token) == a::Error::none, "mix consumer returns its original lease");
+    if (audio.build({2, 0, 1024}, task) != a::Error::none) {
+        check(false, "latest targets and ordered tempo command dispatch after release");
+        return;
+    }
+    for (std::uint8_t ch = 0; ch < 16; ++ch)
+        check(player.channel_status(ch, channel) == a::Error::none && channel.extra_volume == volume(updates - 1, ch),
+              "resumed music applies the latest signed target to each distinct channel");
+    std::uint32_t tempo = 0;
+    check(player.tempo(tempo) == a::Error::none && tempo == 96000,
+          "continuous mix traffic does not swallow the intervening discrete command");
+    release(audio, task);
+}
+
 void natural_end_preserves_only_existing_release_tails() {
     f::Fixture fixture;
     (*fixture.bank)[36] = std::byte{1}; (*fixture.bank)[37] = std::byte{255};
@@ -1060,6 +1111,7 @@ int main() {
     effective_constructor_master_reaches_real_synthesis();
     held_note_picks_up_master_mute_after_attack();
     staged_game_controls_and_wire_fx_override();
+    latest_published_mix_targets_reach_the_next_callback();
     natural_end_preserves_only_existing_release_tails();
     sequence_replacement_preserves_custom_gain_fields();
     public_perceptual_gain_reaches_measured_DSP_amplitude();

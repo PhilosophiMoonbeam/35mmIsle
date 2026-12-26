@@ -29,8 +29,8 @@ struct Status {
     std::uint16_t active_notes = 0, bound_notes = 0;
     std::size_t scheduled_events = 0; // Note events only; excludes staged/published controls.
 };
-// Nonowning, serialized control view. Setters fill an inbox; stage() publishes
-// it atomically. Getters describe processed CPU state, never pending controls.
+// Nonowning, serialized control view. stage_* setters fill an inbox; stage()
+// publishes it atomically. Getters describe processed CPU state only.
 class SequencePlayer final {
 public:
     static constexpr std::uint16_t max_notes = 16;
@@ -52,6 +52,11 @@ public:
     Error stage_channel_priority(std::uint8_t channel, std::uint8_t) noexcept;
     Error stage_channel_fx(std::uint8_t channel, std::uint8_t) noexcept;
     Error stage_channel_extra_volume(std::uint8_t channel, std::int8_t) noexcept;
+    // Publish a continuous mix target immediately for the next callback,
+    // superseding earlier unconsumed writes to the same target without
+    // crossing a non-mix control. The staged inbox is not published by this.
+    Error publish_volume(std::uint16_t) noexcept;
+    Error publish_channel_extra_volume(std::uint8_t channel, std::int8_t) noexcept;
     // Applies at future starts/channel-FX edits; does not retarget existing notes.
     Error stage_player_extra_fx(std::int8_t) noexcept;
     Error stage() noexcept;

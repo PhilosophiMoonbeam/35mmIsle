@@ -685,6 +685,57 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
     }
     check(false, "reset completes within sixteen independent retirement retraces");
 }
+void rainbow_mix_survives_output_backpressure(bool flute) {
+    Consumer sink;
+    sink.limit = 1024;
+    auto made = make(sink);
+    if (!made) { check(false, "Rainbow mix fixture initializes"); return; }
+    auto& session = *made.session;
+    check(session.play_song(0, 0) == a::Error::none, "main music enters normal playback");
+    std::uint64_t tick = 0;
+    const auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 16666667); };
+    for (unsigned i = 0; i < 6; ++i) if (!step()) return;
+    sink.limit = 0;
+    if (!step()) return;
+    const auto before = session.accepted_frames();
+    const auto epoch = session.source_frame_epoch();
+    check(before != 0 && session.service().has_lease(), "a completed playable PCM block is retained after sink backpressure");
+    constexpr std::array<std::uint8_t, 13> melody{0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15};
+    constexpr std::array<std::uint8_t, 3> muted{9, 10, 11};
+    for (std::int8_t update = 0; update < 24; ++update) {
+        auto error = flute ? session.bgm_volume(0, 0x7f00) : a::Error::none;
+        for (const auto channel : melody)
+            if (error == a::Error::none) error = session.bgm_channel_volume(0, channel, static_cast<std::int8_t>(update * 4));
+        if (!flute) for (const auto channel : muted)
+            if (error == a::Error::none) error = session.bgm_channel_volume(0, channel, 0);
+        if (error != a::Error::none) {
+            std::cerr << "Rainbow mix mode flute=" << flute << " failed on update " << int(update + 1)
+                      << " event_capacity=" << (error == a::Error::event_capacity) << '\n';
+            check(false, "Rainbow mix must not permanently fail a retained PCM session");
+            session.abandon_pcm();
+            return;
+        }
+        if (!step()) return;
+        check(session.source_frame_epoch() == epoch && session.accepted_frames() == before,
+              "continuous BGM controls do not advance the retained PCM owner");
+    }
+    sink.limit = 1024;
+    check(session.submit() == a::Error::none && !session.service().has_lease() && session.accepted_frames() > before,
+          "the retained block transfers when output resumes");
+    const auto resumed = session.accepted_frames();
+    check(session.submit() == a::Error::none && session.accepted_frames() == resumed,
+          "the resumed BGM request never accepts the retained block twice");
+    if (!step()) return;
+    check(session.source_frame_epoch() > epoch && session.state() == g::Session::State::ready,
+          "main music continues producing audio with all pending channel targets after the stall");
+    check(session.stop() == a::Error::none, "resumed mix accepts a normal stop");
+    for (unsigned i = 0; i < 16 && session.state() != g::Session::State::draining; ++i)
+        if (!step()) return;
+    sink.state = g::Output::State::drained;
+    check(session.poll_drain() == a::Error::none && session.state() == g::Session::State::drained && sink.finishes == 1,
+          "resumed BGM closes the normal checked output without abandoning PCM");
+}
+
 void stop_restart_and_drain() {
     Consumer sink; sink.limit = 1024;
     auto made = make(sink); if (!made) { check(false, "stop owner initializes"); return; }
@@ -1116,6 +1167,7 @@ void live_priority_steal_retirement() {
 }
 int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
+    rainbow_mix_survives_output_backpressure(false); rainbow_mix_survives_output_backpressure(true);
     repeated_sfx_cancellation_preserves_owned_pcm();
     tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
     stop_retargets_the_natural_release();

@@ -216,9 +216,10 @@ a::Error Session::bgm_volume(unsigned p, std::uint32_t value, std::uint32_t retr
     if (control() != a::Error::none) return a::Error::invalid_state;
     auto& s = songs_[p]; value = std::min(value, 0x7f00u);
     if (retraces != 0) { s.volume_ticks = retraces; s.volume_step = (static_cast<float>(value) - s.volume) / static_cast<float>(retraces); return a::Error::none; }
-    const auto error = publish(p, service_->sequence_player(csp_[p]).stage_volume(static_cast<std::uint16_t>(value)));
-    if (error == a::Error::none) { s.volume = static_cast<float>(value); s.volume_ticks = 0; }
-    return error;
+    const auto error = service_->sequence_player(csp_[p]).publish_volume(static_cast<std::uint16_t>(value));
+    if (error != a::Error::none) return fail(error);
+    s.volume = static_cast<float>(value); s.volume_ticks = 0;
+    return a::Error::none;
 }
 a::Error Session::bgm_tempo(unsigned p, std::uint32_t value) noexcept {
     if (p >= songs_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
@@ -262,7 +263,8 @@ a::Error Session::bgm_extra_reverb(unsigned p, std::int8_t value) noexcept {
 }
 a::Error Session::bgm_channel_volume(unsigned p, std::uint8_t channel, std::int8_t value) noexcept {
     if (p >= songs_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
-    return publish(p, service_->sequence_player(csp_[p]).stage_channel_extra_volume(channel, value));
+    const auto error = service_->sequence_player(csp_[p]).publish_channel_extra_volume(channel, value);
+    return error == a::Error::none ? error : fail(error);
 }
 bool Session::has_sound(std::uint32_t id) const noexcept {
     const auto& catalog = resources_.sounds.banks()[0]->instruments[0]->sounds;

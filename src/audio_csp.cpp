@@ -26,13 +26,36 @@ Error access(Context* c, PlayerId id, CspCheckpoint*& p, const CspResources*& r,
     r = &c->csp[client.typed_index]->resources;
     return Error::none;
 }
+bool control_space(const CspCheckpoint& p) noexcept {
+    return p.inbox_count + p.published_count + p.event_count < csp::SequencePlayer::event_capacity;
+}
+
 Error post(Context* c, PlayerId id, CspControl control) noexcept {
     CspCheckpoint* p; const CspResources* r;
     auto error = access(c, id, p, r, true);
     if (error != Error::none) return error;
-    if (p->inbox_count + p->published_count + p->event_count >= csp::SequencePlayer::event_capacity)
-        return Error::event_capacity;
+    if (!control_space(*p)) return Error::event_capacity;
     p->inbox[p->inbox_count++] = control;
+    return Error::none;
+}
+
+Error publish_mix(Context* c, PlayerId id, CspControl control) noexcept {
+    CspCheckpoint* p; const CspResources* r;
+    const auto error = access(c, id, p, r, true);
+    if (error != Error::none) return error;
+    auto& commands = p->published;
+    for (auto i = p->published_count; i != 0; --i) {
+        const auto& previous = commands[i - 1];
+        if (previous.kind != CspControlKind::volume && previous.kind != CspControlKind::extra_volume) break;
+        if (previous.kind != control.kind || previous.channel != control.channel) continue;
+        // Both targets retarget at the same client time. Remove the old
+        // value, but keep the latest write's order relative to master gain.
+        std::move(commands.begin() + i, commands.begin() + p->published_count, commands.begin() + i - 1);
+        commands[p->published_count - 1] = control;
+        return Error::none;
+    }
+    if (!control_space(*p)) return Error::event_capacity;
+    commands[p->published_count++] = control;
     return Error::none;
 }
 Error add_us(std::uint64_t now, std::uint64_t delta, std::uint64_t& out) noexcept {
@@ -668,6 +691,14 @@ Error SequencePlayer::stage_channel_fx(std::uint8_t ch, std::uint8_t value) noex
 }
 Error SequencePlayer::stage_channel_extra_volume(std::uint8_t ch, std::int8_t value) noexcept {
     return channel_post(context_, id_, CspControlKind::extra_volume, ch, std::bit_cast<std::uint8_t>(value), false);
+}
+Error SequencePlayer::publish_volume(std::uint16_t value) noexcept {
+    if (value > 0x7fff) return Error::invalid_parameter;
+    return publish_mix(context_, id_, {CspControlKind::volume, 0, value});
+}
+Error SequencePlayer::publish_channel_extra_volume(std::uint8_t ch, std::int8_t value) noexcept {
+    if (ch >= 16) return Error::invalid_parameter;
+    return publish_mix(context_, id_, {CspControlKind::extra_volume, ch, std::bit_cast<std::uint8_t>(value)});
 }
 Error SequencePlayer::stage_player_extra_fx(std::int8_t value) noexcept {
     return post(context_, id_, {CspControlKind::extra_fx, 0, std::bit_cast<std::uint8_t>(value)});

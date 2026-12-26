@@ -42,6 +42,8 @@ struct Owner::Impl {
         menu::animation::InstanceHandle instance;
         IsleGameObject* object=nullptr;
         IsleGameModel* model=nullptr;
+        // Native join clears model, but outstanding FX still owe this exact credit.
+        IsleGameModelRef effect_node_binding{};
         IslePlayerCartCallback callback=nullptr;
         void* callback_user=nullptr;
         bool runtime_prepared=false,object_prepared=false,prepared=false;
@@ -141,6 +143,7 @@ struct Owner::Impl {
         menu::EffectWorld& output) noexcept {
         auto& slot=*static_cast<Slot*>(context); auto& self=*slot.owner;
         if (!slot.active || !slot.effect_node_holds || slot.runtime_retiring || slot.native_retiring ||
+            !same_binding(slot.effect_node_binding,binding) ||
             slot.object!=binding.object || slot.model!=binding.model) return false;
         IsleGameModel* model=nullptr;
         if (isle_game_model_resolve(self.services.game,&binding,&model)!=ISLE_GAME_OK || model!=slot.model) return false;
@@ -150,9 +153,9 @@ struct Owner::Impl {
     }
     static void release_effect_node(void* context,const IsleGameModelRef& binding,std::size_t) noexcept {
         auto& slot=*static_cast<Slot*>(context); auto& self=*slot.owner;
-        if (!slot.active || !slot.effect_node_holds || slot.object!=binding.object || slot.model!=binding.model)
+        if (!slot.active || !slot.effect_node_holds || !same_binding(slot.effect_node_binding,binding))
             std::terminate();
-        --slot.effect_node_holds;
+        if (!--slot.effect_node_holds) slot.effect_node_binding={};
         self.flush_retirements();
     }
     const CartClip* descriptor(const IslePlayerCartModelAnimation* value) const noexcept {
@@ -477,10 +480,11 @@ menu::RetainedEffectAttachment Owner::retain_effect_node(const IslePlayerCartNod
     const auto state=self.runtime->model(slot->instance);
     if (!state || node->node>=state.nodes.size() ||
         isle_game_model_reference(self.services.game,slot->object,slot->model,&current)!=ISLE_GAME_OK ||
-        !Impl::same_binding(current,node->binding)) return {};
+        !Impl::same_binding(current,node->binding) ||
+        (slot->effect_node_holds && !Impl::same_binding(slot->effect_node_binding,current))) return {};
     menu::EffectWorld world{};
     if (!menu::model::source_effect_world(self.services.game,slot->model,node->node,world)) return {};
-    ++slot->effect_node_holds;
+    if (!slot->effect_node_holds++) slot->effect_node_binding=current;
     return {slot,current,node->node,Impl::resolve_effect_node,Impl::release_effect_node};
 }
 bool Owner::issued_effect_node(const IsleGameModelRef& binding,std::size_t node) const noexcept {

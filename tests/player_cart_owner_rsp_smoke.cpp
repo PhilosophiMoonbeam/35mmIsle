@@ -645,6 +645,55 @@ void callback_failure(scene::Services& services,c::Owner& owner,unsigned scenari
     // If C finish_events leaked its lease, teardown/collection cannot finish.
     owner.retire(); accepted(owner.collect_joined());
 }
+void bypassed_fx_retirement(scene::Services& services,c::Owner& owner,float terminal) {
+    const auto cart=owner.init(); require(bool(cart),cart.status.detail);
+    struct EffectCredits {
+        c::Owner& owner;
+        PlayerCartRspEvents events{};
+        menu::RetainedEffectAttachment first{},second{};
+        bool accepted_stale=false;
+    } credits{owner};
+    credits.events.player=owner.source()->player;
+    credits.events.expected=cart.object;
+    accepted(owner.set_callback(cart.object,+[](void* user,const IslePlayerCartNode* node,int32_t event,float argument) {
+        auto& self=*static_cast<EffectCredits*>(user);
+        player_cart_rsp_callback(&self.events,node,event,argument);
+        if (event!=-1 || !node) return;
+        auto stale=node->binding;
+        ++stale.incarnation;
+        self.accepted_stale=bool(self.owner.retain_effect_node(stale,node->node));
+        self.first=self.owner.retain_effect_node(node);
+        self.second=self.owner.retain_effect_node(node->binding,node->node);
+    },&credits));
+    accepted(owner.set_animation(owner.outro_model(),owner.outro_material(),terminal,1));
+    native(isle_game_tick(services.game));
+    menu::EffectWorld world{};
+    require(credits.events.count==1 && credits.events.returned==1 && !credits.events.invalid &&
+        !credits.accepted_stale && credits.first.resolve(world) && credits.second.resolve(world) &&
+        owner.membership(cart.instance).effect_node_holds==2,
+        "Actual Cart outro callback did not retain two exact, live FX node credits");
+    // Move the Source current reference to a different real cart, so only the
+    // FX credits can block collection of the cart joined by the raw deletion.
+    const auto survivor=owner.init(); require(bool(survivor),survivor.status.detail);
+    native(services.erase(cart.object));
+    constexpr std::string_view fault="Cart native deletion bypassed retained FX retirement";
+    const auto joined=owner.membership(cart.instance);
+    require(services.failed() && services.error()==fault && joined.retiring && joined.joined &&
+        services.source_owner_joined(cart.object) && !credits.first.resolve(world) && !credits.second.resolve(world),
+        "Bypassed Cart retirement did not retain the first Services fault or revoke native FX resolution");
+    require(owner.collect_joined().error==c::OwnerError::lifetime && bool(owner.animation().model(cart.instance)),
+        "Collection did not defer Runtime/Source retirement while native-joined FX credits remained");
+    credits.first={};
+    require(owner.membership(cart.instance).effect_node_holds==1 &&
+        owner.collect_joined().error==c::OwnerError::lifetime && services.source_owner_joined(cart.object),
+        "Releasing one native-joined FX credit collected the still-retained Cart");
+    credits.second={};
+    accepted(owner.collect_joined());
+    require(!owner.membership(cart.instance).joined && !owner.animation().model(cart.instance) &&
+        !services.source_owner_joined(cart.object) && services.error()==fault &&
+        owner.source()->cartGObj==survivor.object && owner.membership(survivor.instance).live,
+        "Last FX release did not drain the joined Cart, or changed the first fault or unrelated cart");
+}
 void nonfinite_failure(c::Owner& owner) {
     const auto cart=owner.init(); require(bool(cart),cart.status.detail);
     const auto before=owner.animation().model(cart.instance);
@@ -671,7 +720,7 @@ void run(const std::filesystem::path& filename,const std::filesystem::path& prof
     game::State state(profile); require(state.initialize(1),"Cart private profile initialization failed");
     const auto capacity=a::slot_capacity(resources.animation_resources().models[0]); const std::array capacities{capacity,capacity,capacity};
     const float callback_terminal=rainbow?static_cast<float>(rainbow_schedule(resources,false).models[0])*0.5f:150.0f;
-    for (unsigned scenario=0;scenario<5;++scenario) {
+    for (unsigned scenario=0;scenario<6;++scenario) {
         game_input::Service input; scene::Storage storage(16*1024*1024); native(storage.create());
         scene::Services services(storage.game(),storage.arena(),{{4,6,0,1,2},{}},input,*audio.session,state);
         private_player::Source context(services); auto* camera=source_camera(services); context.value.camera=camera;
@@ -682,7 +731,8 @@ void run(const std::filesystem::path& filename,const std::filesystem::path& prof
             gpu(snapshot,services,owner,resources,camera,lighting,world,output,rainbow);
         }
         else if (scenario<4) callback_failure(services,owner,scenario,callback_terminal);
-        else nonfinite_failure(owner);
+        else if (scenario==4) nonfinite_failure(owner);
+        else bypassed_fx_retirement(services,owner,callback_terminal);
     }
     if (rainbow) std::cout<<"Rainbow Cart focused source intro+fresh-outro advancement, real J-fogged RSP/RDP/readback, held graphics retirement and C callback-failure fences passed; no Beach-only boundary/full course/game/device claim\n";
     else std::cout<<"Cart actual four-function C Owner, independent native animations/callbacks/default FIFO/prepared capacity/retained joins and real J-fogged compiled RSP/RDP intro+fresh-outro consumer passed; no full Beach/game/device claim\n";

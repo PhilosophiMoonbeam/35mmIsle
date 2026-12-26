@@ -1,6 +1,9 @@
 #include "ship/config/Config.h"
 #include "ship/config/ConsoleVariable.h"
 #include "ship/controller/controldevice/controller/ControllerStick.h"
+#include "libultraship/controller/controldeck/ControlDeck.h"
+#include "ship/controller/controldevice/controller/mapping/keyboard/KeyboardKeyToAxisDirectionMapping.h"
+#include <imgui.h>
 #include <array>
 #include <cfenv>
 #include <chrono>
@@ -9,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 struct Scratch {
@@ -34,6 +38,43 @@ public:
     void EraseFromConfig() override { throw std::logic_error("axis fixture persistence is not exercised"); }
     float value = 0;
 };
+bool focus_loss_clears_keyboard_stick(const std::shared_ptr<Ship::ConsoleVariable>& variables) {
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> gui(
+        ImGui::CreateContext(), ImGui::DestroyContext);
+    const auto deck = std::make_shared<LUS::ControlDeck>(nullptr, variables);
+    Ship::ControllerStick stick(0, Ship::LEFT_STICK, variables);
+    stick.SetDeadzone(0);
+    stick.SetSensitivity(100);
+    stick.SetNotchSnapAngle(0);
+    using E = Ship::KbEventType;
+    using K = Ship::KbScancode;
+    constexpr std::array bindings{
+        std::pair{Ship::UP, K::LUS_KB_W}, std::pair{Ship::RIGHT, K::LUS_KB_D},
+        std::pair{Ship::DOWN, K::LUS_KB_S}, std::pair{Ship::LEFT, K::LUS_KB_A}};
+    for (const auto& [direction, key] : bindings) {
+        auto mapping = std::make_shared<Ship::KeyboardKeyToAxisDirectionMapping>(
+            0, Ship::LEFT_STICK, direction, key, deck, nullptr, variables);
+        stick.AddAxisDirectionMapping(direction, mapping);
+    }
+    bool passed = true;
+    for (const unsigned first : {0u, 2u}) {
+        stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_DOWN, bindings[first].second);
+        stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_DOWN, bindings[first + 1].second);
+        std::int8_t x = 0, y = 0;
+        stick.UpdatePad(x, y);
+        const int sign = first == 0 ? 1 : -1;
+        const bool diagonal = int(x) * sign > 0 && int(y) * sign > 0;
+        stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_ALL_KEYS_UP, K::LUS_KB_UNKNOWN);
+        stick.UpdatePad(x, y);
+        const bool neutral = x == 0 && y == 0;
+        std::cout << "focus_release diagonal=" << diagonal << " released_x=" << int(x)
+                  << " released_y=" << int(y) << " passed=" << (diagonal && neutral) << '\n';
+        passed &= diagonal && neutral;
+        stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_UP, bindings[first].second);
+        stick.ProcessKeyboardEvent(E::LUS_KB_EVENT_KEY_UP, bindings[first + 1].second);
+    }
+    return passed;
+}
 }
 int main(int argc, char** argv) {
     try {
@@ -82,7 +123,8 @@ int main(int argc, char** argv) {
             check("interior_rescaling", 20, 0, 34, 0, 0, 21, 0);
             check("interior_left_rescaling", 20, 34, 0, 0, 0, -21, 0);
             check("octagonal_diagonal", 20, 0, 85, 85, 0, 69, 69, 1);
-            result = passed ? 0 : 1;
+            const bool keyboard_released = focus_loss_clears_keyboard_stick(variables);
+            result = passed && keyboard_released ? 0 : 1;
         }
         std::filesystem::remove_all(scratch.path);
         scratch.owned = false;

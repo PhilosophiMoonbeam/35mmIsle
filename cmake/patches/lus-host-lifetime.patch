@@ -280,6 +280,18 @@ diff --git a/src/ship/controller/controldeck/ControlDeck.cpp b/src/ship/controll
  }
  
  void ControlDeck::Init(uint8_t* controllerBits) {
+diff --git a/src/ship/controller/controldevice/controller/ControllerStick.cpp b/src/ship/controller/controldevice/controller/ControllerStick.cpp
+--- a/src/ship/controller/controldevice/controller/ControllerStick.cpp
++++ b/src/ship/controller/controldevice/controller/ControllerStick.cpp
+@@ -357,7 +357,7 @@ bool ControllerStick::ProcessKeyboardEvent(KbEventType eventType, KbScancode scancode) {
+                 std::shared_ptr<KeyboardKeyToAxisDirectionMapping> ktoadMapping =
+                     std::dynamic_pointer_cast<KeyboardKeyToAxisDirectionMapping>(mapping);
+                 if (ktoadMapping != nullptr) {
+-                    result = result || ktoadMapping->ProcessKeyboardEvent(eventType, scancode);
++                    result = ktoadMapping->ProcessKeyboardEvent(eventType, scancode) || result;
+                 }
+             }
+         }
 diff --git a/include/ship/resource/ResourceManager.h b/include/ship/resource/ResourceManager.h
 --- a/include/ship/resource/ResourceManager.h
 +++ b/include/ship/resource/ResourceManager.h

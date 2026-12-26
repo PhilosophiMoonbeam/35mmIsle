@@ -586,6 +586,53 @@ void raw_note_pitch_and_dsp_saturation() {
         else check_pitch(0x3fe413d1u, 0xe413);
     }
 }
+void held_bend_survives_program_change_and_vibrato() {
+    f::Fixture fixture;
+    auto& b = *fixture.bank;
+    // Channel 9 starts on percussion (range 200); program 0 shares the
+    // sound but has no bend range or vibrato.
+    b.resize(228);
+    std::copy_n(b.begin() + 32, 20, b.begin() + 208);
+    f::put32(b, 24, 208);
+    f::put16(b, 44, 0);
+    b[216] = std::byte{130}; b[217] = std::byte{255};
+    b[218] = std::byte{63}; b[219] = std::byte{1};
+    const auto bank = fixture.decode();
+    const auto song = sequence({0, 0xe9, 0, 0, 0, 0x99, 60, 100, 0,
+                                1, 0xc9, 0, 1, 0xe9, 127, 127, 100, 0xff, 0x2f}, 50);
+    auto made = service(bank.asset);
+    if (!made) { check(false, "held-bend service created"); return; }
+    auto& audio = *made.service;
+    a::PlayerId id{};
+    check(audio.add_sequence_player({bank.asset, 0, song}, id) == a::Error::none,
+          "held-bend sequence registers");
+    auto player = audio.sequence_player(id);
+    check(player.stage_sequence(0) == a::Error::none && player.stage_play() == a::Error::none &&
+          player.stage() == a::Error::none, "held-bend sequence publishes");
+    std::uint64_t serial = 0;
+    const auto expect_pitch = [&](std::uint32_t frames, std::uint16_t pitch, std::string_view message) {
+        a::TaskView task{};
+        if (audio.build({++serial, 0, frames}, task) != a::Error::none) { check(false, message); return; }
+        const auto words = audio.rdram_words();
+        bool found = false, matches = true;
+        for (auto at = task.command_address; at < task.command_address + task.command_bytes; at += 8) {
+            const auto first = words[at / 4];
+            if ((first >> 24) != 5) continue;
+            found = true;
+            matches &= (first & 65535u) == pitch;
+        }
+        check(found && matches, message);
+        release(audio, task);
+    };
+    // Ten-ms ticks place program and bend at frames 320 and 640. The saw
+    // starts at +6 cents and repeats it at frame 512 before reaching -6.
+    // Q15 truncation of the separately rounded -200 and +6 factors is 0x726e.
+    expect_pitch(320, 0x726e, "RESAMPLE starts with percussion bend and vibrato");
+    expect_pitch(192, 0x726e, "program change alone leaves the held pitch intact");
+    expect_pitch(128, 0x726e, "first vibrato callback preserves the held bend");
+    expect_pitch(384, 0x8071, "fresh bend uses the new program's zero range and keeps vibrato");
+    expect_pitch(16, 0x7f8e, "second vibrato callback modulates the retargeted pitch");
+}
 void fading_gain_control_targets_its_one_ms_endpoint() {
     f::Fixture fixture;
     (*fixture.bank)[32] = std::byte{127};
@@ -960,6 +1007,7 @@ int main() {
     independent_note_and_channel_gain_factors();
     explicit_off_releases_one_oldest_duplicate();
     raw_note_pitch_and_dsp_saturation();
+    held_bend_survives_program_change_and_vibrato();
     fading_gain_control_targets_its_one_ms_endpoint();
     fractional_tremolo_is_quantized_before_gain_product();
     gain_controls_preserve_attack_and_release_ramps();

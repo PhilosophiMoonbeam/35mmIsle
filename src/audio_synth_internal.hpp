@@ -121,13 +121,13 @@ struct CspNote {
     CspPhase phase = CspPhase::free;
     std::uint8_t channel = 0, key = 0, velocity = 0;
     bool sustained = false;
-    float base_pitch = 1.0f, vibrato = 1.0f, tremolo = 127.0f;
+    float base_pitch = 1.0f, bent_pitch = 1.0f, vibrato = 1.0f, tremolo = 127.0f;
     std::uint16_t tremolo_slot = no_slot, vibrato_slot = no_slot;
     float envelope_factor = 1.0f;
     std::uint64_t envelope_start = 0, envelope_end = 0;
     std::uint8_t envelope_from = 0, envelope_to = 0;
 };
-enum class CspControlKind : std::uint8_t { bind, play, stop, volume, tempo, program, pan,
+enum class CspControlKind : std::uint8_t { bind, play, stop, volume, tempo, program, bend, pan,
                                          channel_volume, priority, fx, extra_volume, extra_fx };
 struct CspControl {
     CspControlKind kind = CspControlKind::stop;

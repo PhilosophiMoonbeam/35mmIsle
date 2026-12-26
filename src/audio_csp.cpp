@@ -194,10 +194,15 @@ std::uint8_t note_fx(const CspCheckpoint& p, const CspChannel& channel) noexcept
     const auto wrapped = static_cast<std::uint8_t>(channel.controls.fx_mix + p.extra_fx);
     return std::min<std::uint8_t>(wrapped, 127);
 }
-float note_pitch(const CspNote& n, const CspChannel& channel) noexcept {
+float bend_ratio(const CspChannel& channel) noexcept {
     const auto range = channel.instrument ? channel.instrument->bend_range : 0;
     const auto cents = (static_cast<std::int32_t>(channel.controls.bend) - 8192) * range / 8192;
-    return (n.base_pitch * cents_ratio(cents)) * n.vibrato;
+    return cents_ratio(cents);
+}
+float note_pitch(const CspNote& n) noexcept {
+    // Only note-on and pitch bend resolve the program's range. Vibrato
+    // modulates that result even if the channel has since changed program.
+    return n.bent_pitch * n.vibrato;
 }
 Error note_gain(const CspCheckpoint& p, const CspNote& n, std::uint8_t level, Gain15& result) noexcept {
     result = {};
@@ -343,7 +348,8 @@ Error start_note(Context& c, CpuState& state, CspCheckpoint& p, const CspResourc
     error = note_gain(p, n, env.attack_volume, gain);
     if (error != Error::none) return error;
     if (bound) {
-        DirectParameters parameters{note_pitch(n, ch), gain, note_pan(ch, *s->resource), note_fx(p, ch)};
+        n.bent_pitch = n.base_pitch * bend_ratio(ch);
+        DirectParameters parameters{note_pitch(n), gain, note_pan(ch, *s->resource), note_fx(p, ch)};
         error = start_voice(c, state, n.descriptor, s->wave, parameters,
                             {duration_frames(env.attack_us, c.config.synthesis_rate)}, time);
         if (error != Error::none) return error;
@@ -360,6 +366,7 @@ Error start_note(Context& c, CpuState& state, CspCheckpoint& p, const CspResourc
 }
 Error refresh(Context& c, CpuState& state, CspCheckpoint& p, const CspResources& r,
               std::uint8_t channel, CspControlKind kind, ParamTime time) noexcept {
+    const auto bend = kind == CspControlKind::bend ? bend_ratio(p.channels[channel]) : 1.0f;
     for (std::uint16_t slot = 0; slot < r.config.max_notes; ++slot) {
         auto& n = p.notes[slot];
         if (n.phase == CspPhase::free || (channel < p.channels.size() && n.channel != channel)) continue;
@@ -378,8 +385,9 @@ Error refresh(Context& c, CpuState& state, CspCheckpoint& p, const CspResources&
             if (n.phase != CspPhase::release)
                 error = priority_voice(c, state, n.descriptor, p.channels[n.channel].controls.priority);
             break;
-        case CspControlKind::tempo:
-            error = pitch_voice(c, state, n.descriptor, note_pitch(n, p.channels[n.channel]), time); break;
+        case CspControlKind::bend:
+            n.bent_pitch = n.base_pitch * bend;
+            error = pitch_voice(c, state, n.descriptor, note_pitch(n), time); break;
         default: {
             // Controls still update channel state during attack/release, but
             // do not replace those already-running DSP envelope ramps.
@@ -453,6 +461,7 @@ Error apply_control(Context& c, CpuState& state, CspCheckpoint& p, const CspReso
         return p.bound ? set_tempo(p, control.value) : Error::invalid_state;
     case CspControlKind::program:
         program(ch, *r.bank, value); return Error::none;
+    case CspControlKind::bend: ch.controls.bend = static_cast<std::uint16_t>(control.value); break;
     case CspControlKind::pan: ch.controls.pan = value; break;
     case CspControlKind::channel_volume: ch.controls.volume = value; break;
     case CspControlKind::priority: ch.controls.priority = value; break;
@@ -484,8 +493,8 @@ Error midi(Context& c, CpuState& state, CspCheckpoint& p, const CspResources& r,
     }
     if (type == 0xc0) return apply_control(c, state, p, r, {CspControlKind::program, channel, event.data1}, time);
     if (type == 0xe0) {
-        ch.controls.bend = static_cast<std::uint16_t>(event.data1 | (event.data2 << 7));
-        return refresh(c, state, p, r, channel, CspControlKind::tempo, time);
+        const auto bend = static_cast<std::uint16_t>(event.data1 | (event.data2 << 7));
+        return apply_control(c, state, p, r, {CspControlKind::bend, channel, bend}, time);
     }
     if (type != 0xb0) return Error::none; // Pressure has no game-bank consumer.
     CspControlKind kind;
@@ -565,7 +574,7 @@ Error event(Context& c, CpuState& state, CspCheckpoint& p, const CspResources& r
     auto error = add_us(p.client_us, delay, due);
     if (error != Error::none) return error;
     if (vibrato) {
-        error = pitch_voice(c, state, n.descriptor, note_pitch(n, p.channels[n.channel]), time);
+        error = pitch_voice(c, state, n.descriptor, note_pitch(n), time);
     } else {
         // Unlike channel gain's one-ms current-level adjustment, tremolo
         // retargets this phase's END gain over the unchanged remaining phase.

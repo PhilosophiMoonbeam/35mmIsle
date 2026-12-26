@@ -6,6 +6,10 @@
 extern "C" {
 #endif
 IsleGameResult isle_valley_native_child(IsleValleyActorSource*,IsleGameObject*,int,IsleGameObject**);
+IsleGameResult isle_valley_native_sound_request(IsleValleyActorSource*,uint32_t,int32_t,int32_t,float,int32_t,IsleSoundRequest*);
+IsleGameResult isle_valley_native_sound_request_active(IsleValleyActorSource*,IsleSoundRequest,int32_t*);
+IsleGameResult isle_valley_native_sound_request_stop(IsleValleyActorSource*,IsleSoundRequest);
+IsleGameResult isle_valley_native_sound_request_volume_smooth(IsleValleyActorSource*,IsleSoundRequest,uint32_t,uint32_t,int32_t,int32_t*);
 IsleGameResult isle_valley_native_cart_event_admit(IsleValleyActorSource*,const IslePlayerCartNode*,IsleValleyAnimationCallback,int32_t,float);
 void isle_valley_native_ceremony_cart_event(void*,const IslePlayerCartNode*,int32_t,float);
 void isle_valley_native_gate_cart_event(void*,const IslePlayerCartNode*,int32_t,float);

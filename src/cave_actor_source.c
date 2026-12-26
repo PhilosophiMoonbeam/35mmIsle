@@ -170,7 +170,7 @@ IsleGameResult isle_cave_actor_prepare(IsleCaveActorSource* s, void* owner, cons
     s->D_802C7C28_64A0D8.end=signed32(be32(rom+0x64a0e4));
     s->D_802C7C28_64A0D8.timer=bef32(rom+0x64a0e8);
     s->D_8012A0F8_1F5EA8=bef32(rom+0x1f5ea8);
-    s->D_802C7FC0_64A470=signed32(be32(rom+0x64a470));
+    s->D_802C7FC0_64A470=(IsleSoundRequest){(uint8_t)be32(rom+0x64a470),0};
     s->D_802C7FC4_64A474=signed32(be32(rom+0x64a474));
     s->D_802C7FE8_64A498.values[0]=be16(rom+0x64a498);
     s->D_802C7FE8_64A498.values[1]=be16(rom+0x64a49a);
@@ -343,21 +343,21 @@ int32_t isle_cave_actor_sound(IsleCaveActorSource* s, int32_t id) {
     isle_cave_actor_checked(s, s->services->sound(s, id, &output));
     return output;
 }
-int32_t isle_cave_actor_sound_params(IsleCaveActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
-    int32_t output = {0};
+IsleSoundRequest isle_cave_actor_sound_params(IsleCaveActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
+    IsleSoundRequest output = {0};
     isle_cave_actor_checked(s, s->services->sound_params(s, id, volume, pan, pitch, reverb, &output));
     return output;
 }
-int32_t isle_cave_actor_sound_active(IsleCaveActorSource* s, int32_t handle) {
+int32_t isle_cave_actor_sound_active(IsleCaveActorSource* s, IsleSoundRequest request) {
     int32_t output = {0};
-    isle_cave_actor_checked(s, s->services->sound_active(s, handle, &output));
+    isle_cave_actor_checked(s, s->services->sound_active(s, request, &output));
     return output;
 }
-void isle_cave_actor_sound_stop(IsleCaveActorSource* s, int32_t handle) {
-    isle_cave_actor_checked(s, s->services->sound_stop(s, handle));
+void isle_cave_actor_sound_stop(IsleCaveActorSource* s, IsleSoundRequest request) {
+    isle_cave_actor_checked(s, s->services->sound_stop(s, request));
 }
-void isle_cave_actor_sound_volume(IsleCaveActorSource* s, int32_t handle, int32_t volume) {
-    isle_cave_actor_checked(s, s->services->sound_volume(s, handle, volume));
+void isle_cave_actor_sound_volume(IsleCaveActorSource* s, IsleSoundRequest request, int32_t volume) {
+    isle_cave_actor_checked(s, s->services->sound_volume(s, request, volume));
 }
 void isle_cave_actor_sound_stop_all(IsleCaveActorSource* s) {
     isle_cave_actor_checked(s, s->services->sound_stop_all(s));

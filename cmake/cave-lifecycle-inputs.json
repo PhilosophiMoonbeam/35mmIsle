@@ -4,7 +4,7 @@
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "cave-source235-common-egg6-v3",
   "generator_sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82",
-  "transformer_sha256": "4d3886070470199557f7f24a305c390425de32caa83719a128a7d4c02600e1dc",
+  "transformer_sha256": "4d41c1d5156f55d9e61a4497fa1ef05ad45fa615f4dbfed9d41f41dd0b3a404b",
   "source_files": {
     "src/cave/1F5E70.c": {
       "git_blob": "c27aac57e2c36a93c69a4a6d6a02d7ce13e4a6be",
@@ -763,10 +763,10 @@
       "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
     },
     "src/cave_actor_source.h": {
-      "sha256": "419353df84fccb9249eab507f468c40c1d7a45d527674cfcf98117618a26c0a1"
+      "sha256": "f0a1566f087f91ce25003a4ff5174eaa21478dcd54351abc9b7188180999889f"
     },
     "src/cave_actor_source.c": {
-      "sha256": "42a9ffba45498f0bd67ae21cdb65d90b68975a1fb9f5187c7554fe9f915dc02f"
+      "sha256": "5745a1f5c027bd67b7fca24b51fa5bfdcac33a6a2c8a91a6bae1076cf7649be0"
     },
     "src/cave_actor.hpp": {
       "sha256": "5b7e28a675e36f55be9ab86c82fb60c17441ef494118bd206a5d32f576f53ad2"
@@ -784,7 +784,7 @@
       "sha256": "e642f3b7333ac8f0d42b50467b309d87073bbdd5dca842101e73045ffddd3522"
     },
     "tools/prepare_cave_actor.py": {
-      "sha256": "4d3886070470199557f7f24a305c390425de32caa83719a128a7d4c02600e1dc"
+      "sha256": "4d41c1d5156f55d9e61a4497fa1ef05ad45fa615f4dbfed9d41f41dd0b3a404b"
     },
     "tools/prepare_cave_lifecycle.py": {
       "sha256": "e77f7a7608909ae7d466afef7ac295c9b76bda602cc6987b6c7ced2236309c82"

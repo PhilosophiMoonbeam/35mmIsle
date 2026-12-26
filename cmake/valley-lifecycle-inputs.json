@@ -2320,7 +2320,7 @@
       "source_byte_start": 890,
       "source_byte_end_exclusive": 1245,
       "source_sha256": "720c7e4076ad572464407bb48d4c29f4b5ef46c434c3a7a28c36cee410603ab6",
-      "native_sha256": "24e6aaa51f2c9806e93efc0a6ae70039999407cf7b09f0a8cda3ff15f540b957",
+      "native_sha256": "32a67e1410aca43cfa18060cb7782939a816b32f8306646c04244694f9635400",
       "native_declaration": "void valley_stopIntro(IsleValleyLifecycleSource* s)",
       "source_abi": "void valley_stopIntro(void)",
       "rewrites": [
@@ -2362,7 +2362,7 @@
         {
           "first_codepoint": 52,
           "last_codepoint_exclusive": 53,
-          "replace": "_active(a, a->"
+          "replace": "_request_active(a, a->"
         },
         {
           "first_codepoint": 70,
@@ -2387,7 +2387,7 @@
         {
           "first_codepoint": 109,
           "last_codepoint_exclusive": 109,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 110,
@@ -2417,7 +2417,7 @@
         {
           "first_codepoint": 158,
           "last_codepoint_exclusive": 159,
-          "replace": "_active(a, a->"
+          "replace": "_request_active(a, a->"
         },
         {
           "first_codepoint": 176,
@@ -2442,7 +2442,7 @@
         {
           "first_codepoint": 216,
           "last_codepoint_exclusive": 216,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 217,
@@ -2515,7 +2515,7 @@
       "source_byte_start": 1247,
       "source_byte_end_exclusive": 1602,
       "source_sha256": "b2ab91f551274a4aabaae33ae6ceca891f60dd675bf39c3df812fa035b2ae1eb",
-      "native_sha256": "2ce977a9933abe55a9c4f8ddbeca344fae0d8ce8e7381f8bc38f8327daf8c4f2",
+      "native_sha256": "c239895d51b94f686a7e942cb094f53ce2a6efe6dbdfb4355db092dde3f5cf25",
       "native_declaration": "void func_802C673C_79FCCC(IsleGameObject* arg0)",
       "source_abi": "void func_802C673C_79FCCC(GObj* arg0)",
       "rewrites": [
@@ -2576,8 +2576,8 @@
         },
         {
           "first_codepoint": 143,
-          "last_codepoint_exclusive": 148,
-          "replace": "_p"
+          "last_codepoint_exclusive": 153,
+          "replace": "_request"
         },
         {
           "first_codepoint": 154,
@@ -2611,8 +2611,8 @@
         },
         {
           "first_codepoint": 280,
-          "last_codepoint_exclusive": 285,
-          "replace": "_p"
+          "last_codepoint_exclusive": 290,
+          "replace": "_request"
         },
         {
           "first_codepoint": 291,
@@ -3590,7 +3590,7 @@
       "source_byte_start": 143,
       "source_byte_end_exclusive": 7892,
       "source_sha256": "8e5b21af6572c7807a9848fc10e2077f0a840f5b3b8f3869f2b14b0a469df9df",
-      "native_sha256": "a45fb8de8874b916f3028bab2ab774884236d589a4fe0e0bb2250f961ec10a9d",
+      "native_sha256": "433c03a4a4b5844af66fab6490eb30e3d170e999fffb8340f407f373be744fb5",
       "native_declaration": "void func_802C6B30_7A00C0(IsleValleyLifecycleSource* s, int32_t arg0, float arg1)",
       "source_abi": "void func_802C6B30_7A00C0(s32 arg0, f32 arg1)",
       "rewrites": [
@@ -3651,8 +3651,8 @@
         },
         {
           "first_codepoint": 143,
-          "last_codepoint_exclusive": 148,
-          "replace": "_p"
+          "last_codepoint_exclusive": 153,
+          "replace": "_request"
         },
         {
           "first_codepoint": 154,
@@ -4121,8 +4121,8 @@
         },
         {
           "first_codepoint": 2836,
-          "last_codepoint_exclusive": 2841,
-          "replace": "_p"
+          "last_codepoint_exclusive": 2846,
+          "replace": "_request"
         },
         {
           "first_codepoint": 2847,
@@ -4182,7 +4182,7 @@
         {
           "first_codepoint": 3240,
           "last_codepoint_exclusive": 3240,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 3241,
@@ -4221,8 +4221,8 @@
         },
         {
           "first_codepoint": 3440,
-          "last_codepoint_exclusive": 3445,
-          "replace": "_p"
+          "last_codepoint_exclusive": 3450,
+          "replace": "_request"
         },
         {
           "first_codepoint": 3451,
@@ -4347,7 +4347,7 @@
         {
           "first_codepoint": 4115,
           "last_codepoint_exclusive": 4115,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 4116,
@@ -4386,8 +4386,8 @@
         },
         {
           "first_codepoint": 4316,
-          "last_codepoint_exclusive": 4321,
-          "replace": "_p"
+          "last_codepoint_exclusive": 4326,
+          "replace": "_request"
         },
         {
           "first_codepoint": 4327,
@@ -4512,7 +4512,7 @@
         {
           "first_codepoint": 4986,
           "last_codepoint_exclusive": 4986,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 4987,
@@ -4551,8 +4551,8 @@
         },
         {
           "first_codepoint": 5189,
-          "last_codepoint_exclusive": 5194,
-          "replace": "_p"
+          "last_codepoint_exclusive": 5199,
+          "replace": "_request"
         },
         {
           "first_codepoint": 5200,
@@ -4677,7 +4677,7 @@
         {
           "first_codepoint": 5872,
           "last_codepoint_exclusive": 5872,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 5873,
@@ -4716,8 +4716,8 @@
         },
         {
           "first_codepoint": 6075,
-          "last_codepoint_exclusive": 6080,
-          "replace": "_p"
+          "last_codepoint_exclusive": 6085,
+          "replace": "_request"
         },
         {
           "first_codepoint": 6086,
@@ -4812,7 +4812,7 @@
         {
           "first_codepoint": 6723,
           "last_codepoint_exclusive": 6723,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 6724,
@@ -4851,8 +4851,8 @@
         },
         {
           "first_codepoint": 6926,
-          "last_codepoint_exclusive": 6931,
-          "replace": "_p"
+          "last_codepoint_exclusive": 6936,
+          "replace": "_request"
         },
         {
           "first_codepoint": 6937,
@@ -4977,7 +4977,7 @@
         {
           "first_codepoint": 7609,
           "last_codepoint_exclusive": 7609,
-          "replace": "_stop"
+          "replace": "_request_stop"
         },
         {
           "first_codepoint": 7610,
@@ -4993,7 +4993,7 @@
     }
   ],
   "preamble": "/* Complete pinned Valley Original C closure; no SDK layouts or asset bodies. */\n#include \"engine_internal.h\"\n#include \"valley_lifecycle_source.h\"\n#include <math.h>\n#include <float.h>\n#include <stdio.h>\n#include <string.h>\n#define PI 3.14159265358979323846\n#define TAU (2.0 * PI)\n#define M_PI_F 3.14159265358979323846f\n#define FLOAT_MAX FLT_MAX\n#define FLOAT_NEG_MAX (-FLT_MAX)\n#define ABS(value) (((value)<0)?-(value):(value))\n#define SIGN(value) (((value)>=0)?1:-1)\n#define SQ(value) ((value)*(value))\n#define UNUSED\n#define A_BUTTON 0x8000u\n#define B_BUTTON 0x4000u\n#define START_BUTTON 0x1000u\nenum {\n    BGM_PLAYER_AUX=1,\n    BGM_PLAYER_MAIN=0,\n    END_LEVEL_REASON_FINISH=2,\n    GOBJ_FLAG_2=2,\n    GOBJ_FLAG_HIDDEN=1,\n    ITEM_ID_PESTER_BALL=162,\n    LINK_0=0,\n    OBJID_0=0,\n    PFID_HAS_DASH_ENGINE=5,\n    PLAYER_CMD_FINISH=6,\n    POKEMON_FLAG_200=512,\n    POKEMON_FLAG_800=2048,\n    POKEMON_PROCESS_FLAG_1000=4096,\n    PokemonID_ARTICUNO=147,\n    PokemonID_GOLDEEN=118,\n    PokemonID_MAGIKARP=129,\n    PokemonID_STARMIE=121,\n    PokemonID_STARYU=120,\n    SCENE_CAMERA_CHECK=9,\n    SCENE_OAKS_LAB_2=13,\n    SCENE_VALLEY=5,\n    SONG_ID_19=19,\n    SONG_ID_20=20,\n    SOUND_ID_114=114,\n    SOUND_ID_162=162,\n    SOUND_ID_174=174,\n    SOUND_ID_21=21,\n    SOUND_ID_30=30,\n    SOUND_ID_33=33,\n    SOUND_ID_36=36,\n    SOUND_ID_38=38,\n    SOUND_ID_39=39,\n    SOUND_ID_40=40,\n    SOUND_ID_41=41,\n    SOUND_ID_77=77,\n    SOUND_ID_83=83,\n    SURFACE_TYPE_0019FF=6655,\n    SURFACE_TYPE_007F66=32614,\n    SURFACE_TYPE_337FB2=3375026,\n};\n",
-  "output_sha256": "4c7d2dbaaade4ebd6a790cb83c82cf9454ac9f924361dc3ca75540059a6d314f",
+  "output_sha256": "f88b9e849069257065bc94cb07e2089a12cfa759b59b3618b1a293bdfb579229",
   "field_ownership": [
     {
       "symbol": "D_802D2828_7ABDB8",
@@ -5090,7 +5090,7 @@
     {
       "symbol": "D_8034C8B8_825E48",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/79FB70.c:12-12"
@@ -5098,7 +5098,7 @@
     {
       "symbol": "D_8034C8B9_825E49",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [],
       "bss": true,
       "Source": "src/valley/79FB70.c:13-13"
@@ -5132,7 +5132,7 @@
     {
       "symbol": "D_8034C8C8_825E58",
       "source_type": "u8",
-      "native_type": "uint8_t",
+      "native_type": "IsleSoundRequest",
       "extents": [
         "8"
       ],
@@ -6145,7 +6145,7 @@
     "canonical_aliases": {
       "D_802D2980_7ABF10": "ONE IsleGameObject*; integer-zero writes use semantic NULL; actual initialized guest word qualified0",
       "D_802D2FF4_7AC584": "ONE uint16 word; Source7A3560 signed reads cast int16, Source7A3800 unsigned reads direct",
-      "D_8034C8C8_825E58": "ONE uint8[8] BSS at7A00C0.c8; scalar users read element0; no ROM hydration",
+      "D_8034C8C8_825E58": "ONE IsleSoundRequest[8] BSS at7A00C0.c8; scalar users read element0; no ROM hydration",
       "D_802D2A00_7ABF90": "ONE lifecycle.scene_setup.heap_size, alias SourceSceneSetup+0x10"
     },
     "entry_heap_size": {
@@ -6221,13 +6221,13 @@
     "resource_data_exclusion": "The24 model C files have0 functions; their data assets are already handled by the selected native Valley catalog/real decoders, not copied as console layouts. No selector excluded.",
     "original_empty_functions": "Both file-local nullsub definitions compiled with separate exact file/function/line provenance and no fabricated global guest identity."
   },
-  "generator_sha256": "2f2a690bd3ba42069889fc2ca5d37a147d9c5472dca4cf609eac30fc21bba146",
+  "generator_sha256": "616863ef363b0765348c6ca1598d405deee619ac57ff33345dde61c4e5740684",
   "native_support": {
     "src/valley_actor_source.h": {
-      "sha256": "18dce3f0957433095b63c0bd0145a5b0d875304eac820942bec04c930fca6975"
+      "sha256": "52eb79681a42a01899ad9354b0523de22e8e897d6938c3101d3d8ad12ce0a3e0"
     },
     "src/valley_actor_source.c": {
-      "sha256": "66dedc66a711ac670e9273f171a80ee4782446a8e11f784692d825c06736ab62"
+      "sha256": "3bdcdc8fd822af0e2bb67ff81a7168d41b95d953624a890f2eb10394edb07526"
     },
     "src/valley_actor.hpp": {
       "sha256": "a57710e99a3e6b8d3511baf27f05c1ae387e1004d8a4401c5cf56c53cb1613a2"
@@ -6236,7 +6236,7 @@
       "sha256": "075802a5b9f550fcd4c3b595fe9711929d56a69eaa521085a9c0cdbed01e5d40"
     },
     "src/valley_lifecycle_source.h": {
-      "sha256": "ba69692a761e931adb98aeae937ed67ed0eb67629f70abeccaf180a8bd5d4e8e"
+      "sha256": "b562c75b58a287f85ee9e8ce1d8cda544b0c23b8fac1e9590a437921dbcc3895"
     },
     "src/valley_lifecycle_source.c": {
       "sha256": "8484c16ef11c31b8c4e1b685097f6b574f667b0805ed45831fb36cd5749ccbfc"
@@ -6291,6 +6291,18 @@
     },
     "tools/prepare_engine.py": {
       "sha256": "bf0ecd0c670c55c2fc38ea5d147669f36267058eb52b6150b270d6bf31932ca0"
+    },
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
+    "src/valley_actor_native_source.h": {
+      "sha256": "53c6b6461faf4b9cc2b6d0b081ce0f951002479fc3700d335fd8f42b5213d18b"
+    },
+    "src/valley_actor_native.cpp": {
+      "sha256": "72f0cee45ca88146aa2f8607dc1b82df952bfbc7a14ed943db82e629954c1ae9"
     }
   }
 }

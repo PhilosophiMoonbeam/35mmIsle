@@ -550,8 +550,8 @@ void isle_valley_actor_sound_stop_all(IsleValleyActorSource* s) {
     isle_valley_actor_checked(s, s->services->sound_stop_all(s));
 }
 
-void isle_valley_actor_sound_volume(IsleValleyActorSource* s, int32_t handle, uint32_t volume) {
-    isle_valley_actor_checked(s, s->services->sound_volume(s, handle, volume));
+void isle_valley_actor_sound_volume(IsleValleyActorSource* s, IsleSoundRequest request, uint32_t volume) {
+    isle_valley_actor_checked(s, s->services->sound_volume(s, request, volume));
 }
 
 void isle_valley_actor_sound_global_volume(IsleValleyActorSource* s, uint8_t volume) {
@@ -561,6 +561,28 @@ void isle_valley_actor_sound_global_volume(IsleValleyActorSource* s, uint8_t vol
 int32_t isle_valley_actor_sound_volume_smooth(IsleValleyActorSource* s, int32_t handle, uint32_t from, uint32_t to, int32_t frames) {
     int32_t value = 0;
     isle_valley_actor_checked(s, s->services->sound_volume_smooth(s, handle, from, to, frames, &value));
+    return value;
+}
+
+IsleSoundRequest isle_valley_actor_sound_request(IsleValleyActorSource* s, uint32_t sound, int32_t volume, int32_t pan, float pitch, int32_t reverb) {
+    IsleSoundRequest request = {0};
+    isle_valley_actor_checked(s, isle_valley_native_sound_request(s, sound, volume, pan, pitch, reverb, &request));
+    return request;
+}
+
+int32_t isle_valley_actor_sound_request_active(IsleValleyActorSource* s, IsleSoundRequest request) {
+    int32_t value = -1;
+    isle_valley_actor_checked(s, isle_valley_native_sound_request_active(s, request, &value));
+    return value;
+}
+
+void isle_valley_actor_sound_request_stop(IsleValleyActorSource* s, IsleSoundRequest request) {
+    isle_valley_actor_checked(s, isle_valley_native_sound_request_stop(s, request));
+}
+
+int32_t isle_valley_actor_sound_request_volume_smooth(IsleValleyActorSource* s, IsleSoundRequest request, uint32_t from, uint32_t to, int32_t frames) {
+    int32_t value = -1;
+    isle_valley_actor_checked(s, isle_valley_native_sound_request_volume_smooth(s, request, from, to, frames, &value));
     return value;
 }
 

@@ -14,6 +14,7 @@
 #include "player_ui_source.h"
 #include "item_owner.hpp"
 #include "scene_services.hpp"
+#include "sound_request.hpp"
 #include <cmath>
 #include <limits>
 
@@ -306,21 +307,36 @@ IsleCaveActorServices make_cave_actor_services() noexcept {
         .sound = +[](Source* s, std::int32_t id, std::int32_t* out) noexcept {
             return invoke(s, [&](Host& h) { return sound_native(h,id,0x7fff,64,1.0f,0,out); });
         },
-        .sound_params = +[](Source* s, std::int32_t id, std::int32_t volume, std::int32_t pan, float pitch, std::int32_t reverb, std::int32_t* out) noexcept {
-            return invoke(s, [&](Host& h) { return sound_native(h,id,volume,pan,pitch,reverb,out); });
-        },
-        .sound_active = +[](Source* s, std::int32_t handle, std::int32_t* out) noexcept {
+        .sound_params = +[](Source* s, std::int32_t id, std::int32_t volume, std::int32_t pan, float pitch, std::int32_t reverb, IsleSoundRequest* out) noexcept {
             return invoke(s, [&](Host& h) {
                 if (!out) return ISLE_GAME_INVALID_ARGUMENT;
-                *out = h.audio().playing_sound(std::uint32_t(handle));
+                std::int32_t slot = -1;
+                const auto result = sound_native(h,id,volume,pan,pitch,reverb,&slot);
+                if (result == ISLE_GAME_OK) *out = game_audio::capture_request(h.audio(),slot);
+                return result;
+            });
+        },
+        .sound_active = +[](Source* s, IsleSoundRequest request, std::int32_t* out) noexcept {
+            return invoke(s, [&](Host& h) {
+                if (!out) return ISLE_GAME_INVALID_ARGUMENT;
+                const auto& audio = h.audio();
+                *out = game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
                 return ISLE_GAME_OK;
             });
         },
-        .sound_stop = +[](Source* s, std::int32_t handle) noexcept {
-            return invoke(s, [&](Host& h) { return audio_status(h.audio().stop_sound(std::uint32_t(handle))); });
+        .sound_stop = +[](Source* s, IsleSoundRequest request) noexcept {
+            return invoke(s, [&](Host& h) {
+                auto& audio = h.audio();
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return audio_status(audio.stop_sound(request.slot));
+            });
         },
-        .sound_volume = +[](Source* s, std::int32_t handle, std::int32_t volume) noexcept {
-            return invoke(s, [&](Host& h) { return audio_status(h.audio().sound_volume(std::uint32_t(handle),std::uint32_t(volume))); });
+        .sound_volume = +[](Source* s, IsleSoundRequest request, std::int32_t volume) noexcept {
+            return invoke(s, [&](Host& h) {
+                auto& audio = h.audio();
+                if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+                return audio_status(audio.sound_volume(request.slot,std::uint32_t(volume)));
+            });
         },
         .sound_stop_all = +[](Source* s) noexcept {
             return invoke(s, [&](Host& h) { return audio_status(h.audio().stop_sounds()); });

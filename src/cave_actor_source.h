@@ -48,10 +48,10 @@ typedef struct IsleCaveActorServices {
     IsleGameResult (*add_one)(IsleCaveActorSource*, IsleCaveWorldBlock* a, IsleCaveWorldBlock* b, const IsleCaveAutomaticSpawn* spawn, const IsleCaveDefinition* definition, IsleGameObject** output);
     IsleGameResult (*add_geo)(IsleCaveActorSource*, IsleGameObject* object, uint16_t id, const IsleCaveDefinition* definition, IsleGameObject** output);
     IsleGameResult (*sound)(IsleCaveActorSource*, int32_t id, int32_t* output);
-    IsleGameResult (*sound_params)(IsleCaveActorSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, int32_t* output);
-    IsleGameResult (*sound_active)(IsleCaveActorSource*, int32_t handle, int32_t* output);
-    IsleGameResult (*sound_stop)(IsleCaveActorSource*, int32_t handle);
-    IsleGameResult (*sound_volume)(IsleCaveActorSource*, int32_t handle, int32_t volume);
+    IsleGameResult (*sound_params)(IsleCaveActorSource*, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb, IsleSoundRequest* output);
+    IsleGameResult (*sound_active)(IsleCaveActorSource*, IsleSoundRequest request, int32_t* output);
+    IsleGameResult (*sound_stop)(IsleCaveActorSource*, IsleSoundRequest request);
+    IsleGameResult (*sound_volume)(IsleCaveActorSource*, IsleSoundRequest request, int32_t volume);
     IsleGameResult (*sound_stop_all)(IsleCaveActorSource*);
     IsleGameResult (*bgm_play)(IsleCaveActorSource*, int32_t player, int32_t id);
     IsleGameResult (*bgm_stop)(IsleCaveActorSource*, int32_t player);
@@ -116,7 +116,7 @@ struct IsleCaveActorSource {
     IsleGameObject* D_802C7C3C_64A0EC;
     IsleEgg D_802C7C28_64A0D8;
     float D_8012A0F8_1F5EA8;
-    int32_t D_802C7FC0_64A470;
+    IsleSoundRequest D_802C7FC0_64A470;
     int32_t D_802C7FC4_64A474;
     IsleCaveRemovalList D_802C7FE8_64A498;
     int32_t D_802C8040_64A4F0;
@@ -125,7 +125,7 @@ struct IsleCaveActorSource {
     uint8_t D_8033E130_6C05E0[0x8];
     IsleCaveBits D_8033E138_6C05E8;
     uint8_t D_8033E140_6C05E0[0x8];
-    uint8_t D_8033E148_6C05F8;
+    IsleSoundRequest D_8033E148_6C05F8;
     uint8_t D_8033E149_6C05F9;
     uint16_t D_8033E14A_6C05FA;
     uint32_t D_8033E14C_6C05FC;
@@ -169,10 +169,10 @@ IsleGameVec3 isle_cave_actor_block_position(IsleCaveActorSource* s, IsleCaveWorl
 IsleGameObject* isle_cave_actor_add_one(IsleCaveActorSource* s, IsleCaveWorldBlock* a, IsleCaveWorldBlock* b, const IsleCaveAutomaticSpawn* spawn, const IsleCaveDefinition* definition);
 IsleGameObject* isle_cave_actor_add_geo(IsleCaveActorSource* s, IsleGameObject* object, uint16_t id, const IsleCaveDefinition* definition);
 int32_t isle_cave_actor_sound(IsleCaveActorSource* s, int32_t id);
-int32_t isle_cave_actor_sound_params(IsleCaveActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
-int32_t isle_cave_actor_sound_active(IsleCaveActorSource* s, int32_t handle);
-void isle_cave_actor_sound_stop(IsleCaveActorSource* s, int32_t handle);
-void isle_cave_actor_sound_volume(IsleCaveActorSource* s, int32_t handle, int32_t volume);
+IsleSoundRequest isle_cave_actor_sound_params(IsleCaveActorSource* s, int32_t id, int32_t volume, int32_t pan, float pitch, int32_t reverb);
+int32_t isle_cave_actor_sound_active(IsleCaveActorSource* s, IsleSoundRequest request);
+void isle_cave_actor_sound_stop(IsleCaveActorSource* s, IsleSoundRequest request);
+void isle_cave_actor_sound_volume(IsleCaveActorSource* s, IsleSoundRequest request, int32_t volume);
 void isle_cave_actor_sound_stop_all(IsleCaveActorSource* s);
 void isle_cave_actor_bgm_play(IsleCaveActorSource* s, int32_t player, int32_t id);
 void isle_cave_actor_bgm_stop(IsleCaveActorSource* s, int32_t player);

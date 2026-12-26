@@ -2,6 +2,7 @@
 #define ISLE_VALLEY_ACTOR_SOURCE_H
 #include "course_actor_source.h"
 #include "item_source.h"
+#include "sound_request.h"
 #include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
@@ -114,7 +115,7 @@ typedef struct IsleValleyActorServices {
     IsleGameResult (*sound_active)(IsleValleyActorSource*, int32_t, int32_t*);
     IsleGameResult (*sound_stop)(IsleValleyActorSource*, uint32_t);
     IsleGameResult (*sound_stop_all)(IsleValleyActorSource*);
-    IsleGameResult (*sound_volume)(IsleValleyActorSource*, int32_t, uint32_t);
+    IsleGameResult (*sound_volume)(IsleValleyActorSource*, IsleSoundRequest, uint32_t);
     IsleGameResult (*sound_global_volume)(IsleValleyActorSource*, uint8_t);
     IsleGameResult (*sound_volume_smooth)(IsleValleyActorSource*, int32_t, uint32_t, uint32_t, int32_t, int32_t*);
     IsleGameResult (*bgm_play)(IsleValleyActorSource*, int32_t, uint32_t, uint32_t*);
@@ -188,12 +189,12 @@ struct IsleValleyActorSource {
     int32_t D_802D2A80_7AC010;
     IsleGameObject* D_802D2A84_7AC014;
     uint8_t D_8034C8A0_825E30[0x18];
-    uint8_t D_8034C8B8_825E48;
-    uint8_t D_8034C8B9_825E49;
+    IsleSoundRequest D_8034C8B8_825E48;
+    IsleSoundRequest D_8034C8B9_825E49;
     uint32_t D_802D2A90_7AC020;
     uint32_t D_802D2A94_7AC024;
     uint8_t D_8034C8C0_825E30[0x8];
-    uint8_t D_8034C8C8_825E58[8];
+    IsleSoundRequest D_8034C8C8_825E58[8];
     IsleGameObject* D_802D2B8C_7AC11C;
     IsleGameObject* D_802D2B90_7AC120;
     float D_802D2BF4_7AC184;
@@ -614,9 +615,13 @@ int32_t isle_valley_actor_sound_params(IsleValleyActorSource* s, uint32_t sound,
 int32_t isle_valley_actor_sound_active(IsleValleyActorSource* s, int32_t handle);
 void isle_valley_actor_sound_stop(IsleValleyActorSource* s, uint32_t handle);
 void isle_valley_actor_sound_stop_all(IsleValleyActorSource* s);
-void isle_valley_actor_sound_volume(IsleValleyActorSource* s, int32_t handle, uint32_t volume);
+void isle_valley_actor_sound_volume(IsleValleyActorSource* s, IsleSoundRequest request, uint32_t volume);
 void isle_valley_actor_sound_global_volume(IsleValleyActorSource* s, uint8_t volume);
 int32_t isle_valley_actor_sound_volume_smooth(IsleValleyActorSource* s, int32_t handle, uint32_t from, uint32_t to, int32_t frames);
+IsleSoundRequest isle_valley_actor_sound_request(IsleValleyActorSource* s, uint32_t sound, int32_t volume, int32_t pan, float pitch, int32_t reverb);
+int32_t isle_valley_actor_sound_request_active(IsleValleyActorSource* s, IsleSoundRequest request);
+void isle_valley_actor_sound_request_stop(IsleValleyActorSource* s, IsleSoundRequest request);
+int32_t isle_valley_actor_sound_request_volume_smooth(IsleValleyActorSource* s, IsleSoundRequest request, uint32_t from, uint32_t to, int32_t frames);
 uint32_t isle_valley_actor_bgm_play(IsleValleyActorSource* s, int32_t player, uint32_t song);
 void isle_valley_actor_bgm_stop(IsleValleyActorSource* s);
 void isle_valley_actor_bgm_volume(IsleValleyActorSource* s, int32_t player, uint32_t volume);

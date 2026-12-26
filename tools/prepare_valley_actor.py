@@ -10,9 +10,9 @@ PROVIDER = 'valley-actor'
 VERSION = 'valley-complete309-typed-v2'
 SOURCE_INVENTORY_SHA256 = '8acfd1257e923f92a0b43fac185699ea7bf713f625fcab9af994e0b9ae63eb6a'
 SELECTION_SHA256 = 'e575ff4bc2a4358bd7bb2edb62ede5ff8c2945062da3a07ad1073fd333d2e50c'
-RECIPE_SHA256 = '0bdf9b45db9aee49e7eefdee2de71ca988c38c93bc9ef0eff73d852b7a08582a'
-OUTPUT_SHA256 = '473abd80a7626a8f6fde7a8e5ec757ef91b7850786acbddac6a8ff9b918aa6ba'
-SUPPORT = ('src/valley_actor_source.h', 'src/valley_actor_source.c', 'src/valley_actor.hpp', 'src/valley_actor.cpp', 'src/valley_lifecycle_source.h', 'src/valley_lifecycle_source.c', 'src/course_actor_source.h', 'src/course_actor_source.c', 'src/actor_source.h', 'src/actor_owner_source.h', 'src/actor_source_bridge.c', 'src/actor_source_owner_bridge.c', 'src/actor_owner.cpp', 'src/actor_behavior_bindings.hpp', 'src/actor_behavior_bindings.cpp', 'src/valley_actor_catalog.cpp', 'src/engine_internal.h', 'src/engine_math.h', 'src/item_source.h', 'include/35mmisle/engine.h', 'include/35mmisle/continuation.h', 'include/35mmisle/rng.h', 'tools/prepare_engine.py')
+RECIPE_SHA256 = 'cbf30ac753615dde6cb4bbb9941cfd81961893a9e1fade348b498373a3301bd7'
+OUTPUT_SHA256 = '041c888876e0062ac1e16e5bccd0f9a2dec0a29fa25f05ced82ed9439eb24680'
+SUPPORT = ('src/valley_actor_source.h', 'src/valley_actor_source.c', 'src/valley_actor.hpp', 'src/valley_actor.cpp', 'src/valley_lifecycle_source.h', 'src/valley_lifecycle_source.c', 'src/course_actor_source.h', 'src/course_actor_source.c', 'src/actor_source.h', 'src/actor_owner_source.h', 'src/actor_source_bridge.c', 'src/actor_source_owner_bridge.c', 'src/actor_owner.cpp', 'src/actor_behavior_bindings.hpp', 'src/actor_behavior_bindings.cpp', 'src/valley_actor_catalog.cpp', 'src/engine_internal.h', 'src/engine_math.h', 'src/item_source.h', 'include/35mmisle/engine.h', 'include/35mmisle/continuation.h', 'include/35mmisle/rng.h', 'tools/prepare_engine.py', 'src/sound_request.h', 'src/sound_request.hpp', 'src/valley_actor_native_source.h', 'src/valley_actor_native.cpp')
 DEFINITION_COUNT = 290
 RECIPE_KEYS = ('definitions', 'preamble', 'field_ownership', 'native_services',
                'native_lifetime', 'no_emitted_file_local_helpers',

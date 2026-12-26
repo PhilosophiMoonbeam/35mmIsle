@@ -14,6 +14,8 @@
 #include "player_cart_resources.hpp"
 #include "player_camera_animation.hpp"
 #include "scene_services.hpp"
+#include "sound_request.hpp"
+#include <type_traits>
 #include "item_owner.hpp"
 #include "menu_scene_bridge.h"
 #include <bit>
@@ -124,6 +126,22 @@ IsleGameResult status(actor::OwnerStatus value) noexcept {
     return value ? ISLE_GAME_OK : value.error==actor::OwnerError::capacity ? ISLE_GAME_EXHAUSTED : ISLE_GAME_EXECUTION_FAILURE;
 }
 IsleGameResult audio_result(isle::audio::Error value) noexcept { return value==isle::audio::Error::none ? ISLE_GAME_OK : ISLE_GAME_EXECUTION_FAILURE; }
+template<class Output>
+IsleGameResult play_sound_params(IsleValleyActorSource* source,uint32_t id,int32_t volume,int32_t pan,
+    float pitch,int32_t reverb,Output* out) noexcept {
+    if (!out || volume<0 || volume>0x7fff || pan<0 || pan>127 || reverb<0 || reverb>127) return ISLE_GAME_INVALID_ARGUMENT;
+    return with(source,[&](Context& c) {
+        const int slot=c.host.services()->play_sound(id,{static_cast<uint16_t>(volume),static_cast<uint8_t>(pan),static_cast<uint8_t>(reverb),pitch});
+        if constexpr (std::is_same_v<Output,IsleSoundRequest>) {
+            if (c.host.services()->failed()) return ISLE_GAME_EXECUTION_FAILURE;
+            *out=game_audio::capture_request(c.host.audio(),slot);
+        } else {
+            *out=slot;
+            if (c.host.services()->failed()) return ISLE_GAME_EXECUTION_FAILURE;
+        }
+        return ISLE_GAME_OK;
+    });
+}
 IsleGameResult receiver(Context& c,IsleGameObject* object) noexcept {
     IsleGameObjectMetadata metadata{};
     return object ? isle_game_object_metadata(c.host.game(),object,&metadata) : ISLE_GAME_INVALID_ARGUMENT;
@@ -282,11 +300,16 @@ IsleValleyActorServices make_valley_actor_services() noexcept {
         .player_model_speed=+[](IsleValleyActorSource* s,float speed) noexcept { return with(s,[&](Context& c){ return c.host.cart() && c.host.cart()->set_animation_speed(speed) ? ISLE_GAME_OK : ISLE_GAME_EXECUTION_FAILURE; }); },
         .cutscene_start=+[](IsleValleyActorSource* s,IsleGameObject* object,uint32_t id,float start) noexcept { return with(s,[&](Context& c){ auto r=receiver(c,object); if(r!=ISLE_GAME_OK) return r; const IslePlayerCameraAnimationClip* clip=nullptr; if(id) { r=camera_clip(c,id,&clip); if(r!=ISLE_GAME_OK) return r; } return isle_player_root_invoke_start_cutscene(&c.player,object,clip,start); }); },
         .sound=+[](IsleValleyActorSource* s,uint32_t id,int32_t* out) noexcept { if(!out) return ISLE_GAME_INVALID_ARGUMENT; return with(s,[&](Context& c){ *out=c.host.services()->play_sound(id); return c.host.services()->failed()?ISLE_GAME_EXECUTION_FAILURE:ISLE_GAME_OK; }); },
-        .sound_params=+[](IsleValleyActorSource* s,uint32_t id,int32_t volume,int32_t pan,float pitch,int32_t reverb,int32_t* out) noexcept { if(!out || volume<0 || volume>0x7fff || pan<0 || pan>127 || reverb<0 || reverb>127) return ISLE_GAME_INVALID_ARGUMENT; return with(s,[&](Context& c){ *out=c.host.services()->play_sound(id,{static_cast<uint16_t>(volume),static_cast<uint8_t>(pan),static_cast<uint8_t>(reverb),pitch}); return c.host.services()->failed()?ISLE_GAME_EXECUTION_FAILURE:ISLE_GAME_OK; }); },
+        .sound_params=play_sound_params<int32_t>,
         .sound_active=+[](IsleValleyActorSource* s,int32_t handle,int32_t* out) noexcept { if(!out || handle<0 || size_t(handle)>=game_audio::sound_slots) return ISLE_GAME_INVALID_ARGUMENT; return with(s,[&](Context& c){ *out=c.host.audio().playing_sound(static_cast<unsigned>(handle)); return ISLE_GAME_OK; }); },
         .sound_stop=+[](IsleValleyActorSource* s,uint32_t handle) noexcept { return with(s,[&](Context& c){ return audio_result(c.host.audio().stop_sound(handle)); }); },
         .sound_stop_all=+[](IsleValleyActorSource* s) noexcept { return with(s,[&](Context& c){ return audio_result(c.host.audio().stop_sounds()); }); },
-        .sound_volume=+[](IsleValleyActorSource* s,int32_t handle,uint32_t value) noexcept { return with(s,[&](Context& c){ return handle<0?ISLE_GAME_INVALID_ARGUMENT:audio_result(c.host.audio().sound_volume(static_cast<unsigned>(handle),value)); }); },
+        .sound_volume=+[](IsleValleyActorSource* s,IsleSoundRequest request,uint32_t volume) noexcept {
+            return with(s,[&](Context& c) {
+                auto& audio=c.host.audio();
+                return game_audio::owns_request(audio,request) ? audio_result(audio.sound_volume(request.slot,volume)) : ISLE_GAME_OK;
+            });
+        },
         .sound_global_volume=+[](IsleValleyActorSource* s,uint8_t value) noexcept { return with(s,[&](Context& c){ return audio_result(c.host.audio().global_sound_volume(value)); }); },
         .sound_volume_smooth=+[](IsleValleyActorSource* s,int32_t handle,uint32_t from,uint32_t to,int32_t frames,int32_t* out) noexcept { if(!out) return ISLE_GAME_INVALID_ARGUMENT; return with(s,[&](Context& c){ return c.host.services()->ramp_sound_volume(handle,from,to,frames,out); }); },
         .bgm_play=+[](IsleValleyActorSource* s,int32_t player,uint32_t song,uint32_t* out) noexcept { if(!out || player<0 || player>1) return ISLE_GAME_INVALID_ARGUMENT; return with(s,[&](Context& c){ if(!c.host.audio().has_song(song)) { *out=UINT32_MAX; return ISLE_GAME_OK; } auto r=audio_result(c.host.audio().play_song(static_cast<unsigned>(player),song)); if(r==ISLE_GAME_OK) *out=song; return r; }); },
@@ -361,6 +384,43 @@ IsleValleyActorServices make_valley_actor_services() noexcept {
     };
 }
 } // namespace isle::course
+
+extern "C" IsleGameResult isle_valley_native_sound_request(IsleValleyActorSource* source,
+    uint32_t id,int32_t volume,int32_t pan,float pitch,int32_t reverb,IsleSoundRequest* out) {
+    return isle::valley::play_sound_params(source,id,volume,pan,pitch,reverb,out);
+}
+
+extern "C" IsleGameResult isle_valley_native_sound_request_active(IsleValleyActorSource* source,
+    IsleSoundRequest request,int32_t* out) {
+    if (!out) return ISLE_GAME_INVALID_ARGUMENT;
+    return isle::valley::with(source,[&](isle::valley::Context& c) {
+        const auto& audio=c.host.audio();
+        *out=isle::game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
+        return ISLE_GAME_OK;
+    });
+}
+
+extern "C" IsleGameResult isle_valley_native_sound_request_stop(IsleValleyActorSource* source,
+    IsleSoundRequest request) {
+    return isle::valley::with(source,[&](isle::valley::Context& c) {
+        auto& audio=c.host.audio();
+        if (!isle::game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+        return isle::valley::audio_result(audio.stop_sound(request.slot));
+    });
+}
+
+extern "C" IsleGameResult isle_valley_native_sound_request_volume_smooth(IsleValleyActorSource* source,
+    IsleSoundRequest request,uint32_t from,uint32_t to,int32_t frames,int32_t* out) {
+    if (!out) return ISLE_GAME_INVALID_ARGUMENT;
+    return isle::valley::with(source,[&](isle::valley::Context& c) {
+        if (!isle::game_audio::owns_request(c.host.audio(),request)) {
+            *out=-1;
+            return ISLE_GAME_OK;
+        }
+        // Ramp publication captures this serial synchronously, before the first scheduled write.
+        return c.host.services()->ramp_sound_volume(request.slot,from,to,frames,out);
+    });
+}
 
 extern "C" IsleGameResult isle_valley_native_cart_event_admit(IsleValleyActorSource* source,
     const IslePlayerCartNode* node,IsleValleyAnimationCallback callback,int32_t event,float value) {

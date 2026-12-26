@@ -380,9 +380,13 @@ struct Ui::Impl {
         while(!s.failed()) {
             const auto p=pressed();
             if(p&B) {yes=false;break;}
-            if((p&Left)&&!yes) {sound(0x41);yes=true;stop_motion(groups[10]);gray(groups[10],1,128);motion(groups[10],3,2);}
-            else if((p&Right)&&yes) {sound(0x41);yes=false;stop_motion(groups[10]);gray(groups[10],2,128);motion(groups[10],3,1);}
-            else if(p&(A|Start)) break;
+            if(p&(Left|Right)) {
+                const bool next=p&Left;
+                if(next!=yes) {
+                    sound(0x41);stop_motion(groups[10]);gray(groups[10],yes?2:1,128);
+                    yes=next;motion(groups[10],3,yes?2:1);
+                }
+            } else if(p&(A|Start)) break;
             if(!s.wait()) return 0;
         }
         if(yes) {if(!sound(0x42)||!reset_save()) return 0;}

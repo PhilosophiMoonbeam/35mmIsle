@@ -581,14 +581,9 @@ a::Error Session::complete(a::TaskToken token, bool success) noexcept {
     const auto error = service_->complete(token, success, pcm_);
     if (error != a::Error::none) return fail(error);
     submitted_ = 0;
-    auto copied = service_->copy_pcm(pcm_, scratch_);
+    pcm_mono_ = false;
+    const auto copied = service_->copy_pcm(pcm_, scratch_);
     if (copied != a::Error::none) return fail(copied);
-    if (!high_quality_) {
-        for (std::uint32_t i = 0; i < pcm_.frame_count; ++i) {
-            const auto mono = static_cast<std::int16_t>((static_cast<int>(scratch_[i * 2]) + scratch_[i * 2 + 1]) / 2);
-            scratch_[i * 2] = scratch_[i * 2 + 1] = mono;
-        }
-    }
     return a::Error::none;
 }
 a::Error Session::submit() noexcept {
@@ -598,6 +593,21 @@ a::Error Session::submit() noexcept {
     // Native AI has one current and one pending buffer. Never turn a third
     // accepted host buffer into fabricated AI storage or discard its PCM.
     if (submitted_ == 0 && ai_[0] != 0 && ai_[1] != 0) return a::Error::none;
+    // Sample sound quality at output, not at RSP completion. Only an accepted
+    // prefix fixes the format; an empty retry can still use the latest setting.
+    const bool mono = !high_quality_;
+    if (submitted_ == 0 && pcm_mono_ != mono) {
+        if (mono) {
+            for (std::uint32_t i = 0; i < pcm_.frame_count; ++i) {
+                const auto sample = static_cast<std::int16_t>((static_cast<int>(scratch_[i * 2]) + scratch_[i * 2 + 1]) / 2);
+                scratch_[i * 2] = scratch_[i * 2 + 1] = sample;
+            }
+        } else {
+            const auto copied = service_->copy_pcm(pcm_, scratch_);
+            if (copied != a::Error::none) return fail(copied);
+        }
+        pcm_mono_ = mono;
+    }
     const auto remaining = pcm_.frame_count - submitted_;
     const auto samples = std::span(scratch_).subspan(submitted_ * 2u, remaining * 2u);
     const auto accepted = output_.submit(output_.owner, samples);

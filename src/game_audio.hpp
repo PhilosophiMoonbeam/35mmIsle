@@ -146,7 +146,7 @@ public:
     // no invented occupancy. First actual PCM requires two session-local source
     // notifications, independent of the external scheduler's ordinal origin.
     a::Error complete(a::TaskToken, bool actual_terminal_success) noexcept;
-    // Retains the lease and immutable scratch on blocked/partial acceptance.
+    // Retains the lease on backpressure and the chosen mix after a partial write.
     a::Error submit() noexcept;
     a::Error stop() noexcept;
     // Reset request stops actual clients, keeps executing/PCM owners alive and
@@ -220,7 +220,7 @@ private:
     bool clock_started_ = false, tick_pending_ = false, initial_build_ = true;
     bool initial_update_pending_ = false;
     bool executor_started_ = false;
-    bool high_quality_ = true, restarting_ = false;
+    bool high_quality_ = true, pcm_mono_ = false, restarting_ = false;
     bool reconfigure_ = false;
     bool custom_effects_ = false, pending_custom_effects_ = false;
     State state_ = State::ready;

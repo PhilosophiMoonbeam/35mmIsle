@@ -511,17 +511,23 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
           "only earned, fully accepted bootstrap PCM enters the AI head");
 
     if (!build(second, 2, 640)) return;
+    s.high_quality(false);
     cpu_complete(s, second, true);
     check(s.submit() == a::Error::none && sink.submissions == 1 && service.has_lease(),
           "next task completion alone cannot transfer its PCM");
     // Free-running fractions from the empty AI intervals make the third delta
     // 534, not 533. A queued second buffer does not count as head occupancy.
+    sink.limit = 0;
     check(retrace() == a::Error::none && s.native_ai_frames() == 106 &&
-          s.submit() == a::Error::none && s.native_ai_frames() == 106 && s.accepted_frames() == 1280,
+          s.submit() == a::Error::none && sink.accepted == 640 && service.has_lease(),
+          "the first eligible mono offer transfers no samples while the consumer is blocked");
+    s.high_quality(true);
+    sink.limit = 1024;
+    check(s.submit() == a::Error::none && s.native_ai_frames() == 106 && s.accepted_frames() == 1280,
           "fractional-source consumption leaves a 106-frame head and a separate pending buffer");
     constexpr std::array<std::int16_t, 4> stereo{-1, -4, 2, 5};
     check(std::equal(stereo.begin(), stereo.end(), sink.storage.begin() + first.frame_count * 2u),
-          "high-quality output preserves distinct signed left and right samples");
+          "switching to stereo after an empty mono offer restores the original channels");
 
     // The lagged zero yields 640; using the current 106 would already yield 528.
     if (!build(third, 3, 640)) return;
@@ -545,11 +551,11 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
           s.restart() == a::Error::none && !s.initialization_ready(),
           "next admitted build applies the staged control; reset revokes readiness");
     check(retrace() == a::Error::none && s.native_ai_frames() == 319 &&
-          s.submit() == a::Error::none && sink.submissions == 3 &&
+          s.submit() == a::Error::none && sink.submissions == 4 &&
           s.abandon_pcm() == a::Error::task_busy && service.has_lease() && idle(4) && sink.resets == 0,
           "reset cannot retire an executing task, even after another retrace opens its PCM gate");
-    s.high_quality(false);
     cpu_complete(s, live, true);
+    s.high_quality(false);
     // The next 533-frame delta exhausts the old 319 frames before PCM acceptance.
     check(retrace() == a::Error::none && s.native_ai_frames() == 0,
           "the prior AI buffer runs out while the completed PCM is still leased");
@@ -558,6 +564,7 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
           sink.accepted == 1927 && s.accepted_frames() == 1927 && service.has_lease(),
           "the terminal's seven-frame prefix is accepted while the remaining 521 frames stay owned");
     check(s.native_ai_frames() == 0, "a seven-frame prefix gives no AI credit before another retrace");
+    s.high_quality(true);
     sink.limit = 0;
     check(retrace() == a::Error::none && s.submit() == a::Error::none && idle(4) &&
           s.native_ai_frames() == 0 && sink.offered_frames == 521 && s.accepted_frames() == 1927 &&
@@ -580,7 +587,7 @@ void stalled_retraces_preserve_task_and_pcm_ownership() {
         const auto offset = (1920 + frame - 1) * 2;
         ordered &= sink.storage[offset] == expected && sink.storage[offset + 1] == expected;
     }
-    check(ordered, "partial consumer sees every signed stereo average once, rounded toward zero at the full source rate");
+    check(ordered, "mono selected after RSP completion mixes the whole buffer even if stereo returns after the accepted prefix");
 
     // Stop/release callbacks must still run after the PCM fence clears.
     check(!service.voices_retired(), "the old song still owns a physical voice after PCM release");

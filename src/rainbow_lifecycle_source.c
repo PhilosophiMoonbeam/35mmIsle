@@ -105,7 +105,9 @@ IsleGameResult isle_rainbow_lifecycle_prepare(IsleRainbowLifecycleSource* s, voi
     if (be32(rom+0x82A348) || be32(rom+0x82ADE0) || be32(rom+0x82ADE4))
         return ISLE_GAME_INVALID_STATE;
     for (i=0;i<8;i++) if (s->D_803501E0_82F8E0[i]) return ISLE_GAME_INVALID_STATE;
-    if (s->D_803501E8_82F958 || s->D_803501E9_82F959 || s->D_803501EA_82F95A)
+    if (s->D_803501E8_82F958.slot || s->D_803501E8_82F958.serial ||
+        s->D_803501E9_82F959.slot || s->D_803501E9_82F959.serial ||
+        s->D_803501EA_82F95A.slot || s->D_803501EA_82F95A.serial)
         return ISLE_GAME_INVALID_STATE;
     s->owner = owner;
     s->domain = domain;
@@ -434,15 +436,15 @@ void* isle_rainbow_lifecycle_depth_buffer(IsleRainbowLifecycleSource* s, uint32_
     isle_rainbow_lifecycle_checked(s,isle_rainbow_lifecycle_native_depth_buffer(s,bytes,alignment,&value));
     return value;
 }
-int32_t isle_rainbow_lifecycle_play_sound(IsleRainbowLifecycleSource* s, int32_t sound,
+IsleSoundRequest isle_rainbow_lifecycle_play_sound(IsleRainbowLifecycleSource* s, int32_t sound,
     int32_t volume, int32_t pan, float pitch, int32_t reverb) {
-    int32_t value = 0;
+    IsleSoundRequest value;
     isle_rainbow_lifecycle_checked(s,isle_rainbow_lifecycle_native_play_sound(s,sound,volume,pan,pitch,reverb,&value));
     return value;
 }
-int32_t isle_rainbow_lifecycle_sound_identity(IsleRainbowLifecycleSource* s, uint32_t handle) {
-    int32_t value = 0;
-    isle_rainbow_lifecycle_checked(s,isle_rainbow_lifecycle_native_sound_identity(s,handle,&value));
+int32_t isle_rainbow_lifecycle_sound_identity(IsleRainbowLifecycleSource* s, IsleSoundRequest request) {
+    int32_t value = -1;
+    isle_rainbow_lifecycle_checked(s,isle_rainbow_lifecycle_native_sound_identity(s,request,&value));
     return value;
 }
 const IsleRainbowLifecycleAsset* isle_rainbow_lifecycle_load(IsleRainbowLifecycleSource* s, IsleRainbowLifecycleAssetId id) {

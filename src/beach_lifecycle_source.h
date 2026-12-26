@@ -104,7 +104,7 @@ struct IsleBeachLifecycleSource {
      * substitute cartSource.cartGObj or drop the credit on logical deletion. */
     IsleGameObject* D_beach_802CC0E4;
     uint8_t D_beach_80347580[8];
-    IsleBeachSoundRequest D_beach_80347588;
+    IsleSoundRequest D_beach_80347588;
     uint8_t D_beach_80347589;
     uint16_t D_beach_8034758A;
     uint32_t D_beach_8034758C;
@@ -248,7 +248,7 @@ IsleGameResult isle_beach_lifecycle_native_camera_clip(IsleBeachLifecycleSource*
 IsleGameResult isle_beach_lifecycle_native_cart_model_clip(IsleBeachLifecycleSource*, uint32_t identity, const IslePlayerCartModelAnimation**);
 IsleGameResult isle_beach_lifecycle_native_cart_material_clip(IsleBeachLifecycleSource*, uint32_t identity, const IslePlayerCartMaterialAnimation**);
 IsleGameResult isle_beach_lifecycle_native_camera_speed(IsleBeachLifecycleSource*, IsleGameCamera*, float);
-IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource*, IsleBeachSoundRequest, int32_t*);
+IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource*, IsleSoundRequest, int32_t*);
 IsleGameResult isle_beach_lifecycle_native_create_effect(IsleBeachLifecycleSource*, int32_t, int32_t, IsleBeachLifecycleEffect**);
 /* Retain the real model-incarnation/node credit for the effect's lifetime.
  * The event-batch node pointer itself expires at Cart finish_events; neither a
@@ -285,7 +285,7 @@ void isle_beach_lifecycle_init_ui(IsleBeachLifecycleSource*);
 IsleGameObject* isle_beach_lifecycle_fx_camera(IsleBeachLifecycleSource*, int32_t, int32_t, IsleGameCamera*);
 IsleGameObject* isle_beach_lifecycle_fx_effects(IsleBeachLifecycleSource*, int32_t);
 int32_t isle_beach_lifecycle_photo_count(IsleBeachLifecycleSource*);
-int32_t isle_beach_lifecycle_sound_identity(IsleBeachLifecycleSource*, IsleBeachSoundRequest);
+int32_t isle_beach_lifecycle_sound_identity(IsleBeachLifecycleSource*, IsleSoundRequest);
 IsleBeachLifecycleEffect* isle_beach_lifecycle_create_effect(IsleBeachLifecycleSource*, int32_t, int32_t);
 const IslePlayerCameraAnimationClip* isle_beach_lifecycle_camera_clip(IsleBeachLifecycleSource*, uint32_t);
 const IslePlayerCartModelAnimation* isle_beach_lifecycle_cart_model_clip(IsleBeachLifecycleSource*, uint32_t);

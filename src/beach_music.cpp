@@ -2,6 +2,7 @@
 #include "rom_snapshot.hpp"
 #include "rom_view.hpp"
 #include "scene_services.hpp"
+#include "sound_request.hpp"
 #include <bit>
 #include <exception>
 #include <limits>
@@ -64,25 +65,25 @@ struct MusicAccess {
 }
 extern "C" {
 IsleGameResult isle_beach_music_native_play_sound(IsleBeachMusicSource* source, uint32_t sound,
-    int32_t volume, int32_t pan, float pitch, int32_t reverb, IsleBeachSoundRequest* output) {
+    int32_t volume, int32_t pan, float pitch, int32_t reverb, IsleSoundRequest* output) {
     if (!output) return ISLE_GAME_INVALID_ARGUMENT;
     *output = {UINT8_MAX, 0};
     return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
         int slot = -1;
         const auto result = audio.play_sound(sound,
             {static_cast<uint16_t>(volume), static_cast<uint8_t>(pan), static_cast<uint8_t>(reverb), pitch}, slot);
-        *output = isle::beach::sound_request(audio, slot);
+        *output = isle::game_audio::capture_request(audio, slot);
         return result;
     });
 }
-IsleGameResult isle_beach_music_native_volume(IsleBeachMusicSource* source, IsleBeachSoundRequest request, uint32_t volume) {
+IsleGameResult isle_beach_music_native_volume(IsleBeachMusicSource* source, IsleSoundRequest request, uint32_t volume) {
     return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
-        return isle::beach::owns_sound_request(audio, request) ? audio.sound_volume(request.slot, volume) : isle::audio::Error::none;
+        return isle::game_audio::owns_request(audio, request) ? audio.sound_volume(request.slot, volume) : isle::audio::Error::none;
     });
 }
-IsleGameResult isle_beach_music_native_stop(IsleBeachMusicSource* source, IsleBeachSoundRequest request) {
+IsleGameResult isle_beach_music_native_stop(IsleBeachMusicSource* source, IsleSoundRequest request) {
     return isle::beach::MusicAccess::invoke(source, [&](isle::game_audio::Session& audio) {
-        return isle::beach::owns_sound_request(audio, request) ? audio.stop_sound(request.slot) : isle::audio::Error::none;
+        return isle::game_audio::owns_request(audio, request) ? audio.stop_sound(request.slot) : isle::audio::Error::none;
     });
 }
 }

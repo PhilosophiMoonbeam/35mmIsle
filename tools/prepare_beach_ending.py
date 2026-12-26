@@ -14,6 +14,7 @@ RECIPE_SHA256 = '2e6de4062f33c68a8c41ca1f61a8f1fb34740fbe3f501ef78b2755f6709737c
 OUTPUT_SHA256 = 'd47765cd5f1f9731c7ac53eb1eb9fff9d24ebea54e56d31f2623e53f86826d3e'
 SUPPORT = (
     'src/beach_ending_source.h', 'src/beach_ending_source.c',
+    'src/sound_request.h', 'src/sound_request.hpp',
     'src/beach_ending.hpp', 'src/beach_ending.cpp',
     'src/actor_owner.hpp', 'src/actor_owner.cpp', 'src/actor_owner_source.h',
     'src/actor_interaction_services.hpp', 'src/actor_interaction_services.cpp',

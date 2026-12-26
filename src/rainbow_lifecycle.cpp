@@ -15,6 +15,7 @@
 #include "screen_transition_resources.hpp"
 #include "scene_storage.hpp"
 #include "menu_scene_bridge.h"
+#include "sound_request.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <exception>
@@ -1146,26 +1147,30 @@ IsleGameResult isle_rainbow_lifecycle_native_sound_reverb(IsleRainbowLifecycleSo
     });
 }
 IsleGameResult isle_rainbow_lifecycle_native_play_sound(IsleRainbowLifecycleSource* s,int32_t id,
-    int32_t volume,int32_t pan,float pitch,int32_t reverb,int32_t* out) {
+    int32_t volume,int32_t pan,float pitch,int32_t reverb,IsleSoundRequest* out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;
-    *out=-1;
+    *out={UINT8_MAX,0};
     return Access::invoke(s,[&](Impl& self) {
         int slot=-1;
         const auto result=self.audio.play_sound(static_cast<uint32_t>(id),
             {static_cast<uint16_t>(volume),static_cast<uint8_t>(pan),static_cast<uint8_t>(reverb),pitch},slot);
-        *out=slot;
+        if (result==isle::audio::Error::none)
+            *out=isle::game_audio::capture_request(self.audio,slot);
         return Access::audio(self,result);
     });
 }
-IsleGameResult isle_rainbow_lifecycle_native_stop_sound(IsleRainbowLifecycleSource* s,uint32_t handle) {
+IsleGameResult isle_rainbow_lifecycle_native_stop_sound(IsleRainbowLifecycleSource* s,IsleSoundRequest request) {
     return Access::invoke(s,[&](Impl& self) {
-        // The intro's byte-sized sound slots store GAME's ordinary -1 as 255.
-        return handle==UINT8_MAX ? ISLE_GAME_OK : Access::audio(self,self.audio.stop_sound(handle));
+        return isle::game_audio::owns_request(self.audio,request) ?
+            Access::audio(self,self.audio.stop_sound(request.slot)) : ISLE_GAME_OK;
     });
 }
-IsleGameResult isle_rainbow_lifecycle_native_sound_identity(IsleRainbowLifecycleSource* s,uint32_t handle,int32_t* out) {
+IsleGameResult isle_rainbow_lifecycle_native_sound_identity(IsleRainbowLifecycleSource* s,IsleSoundRequest request,int32_t* out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;
-    return Access::invoke(s,[&](Impl& self) { *out=self.audio.playing_sound(handle); return ISLE_GAME_OK; });
+    return Access::invoke(s,[&](Impl& self) {
+        *out=isle::game_audio::owns_request(self.audio,request) ? self.audio.playing_sound(request.slot) : -1;
+        return ISLE_GAME_OK;
+    });
 }
 IsleGameResult isle_rainbow_lifecycle_native_pokemon_change(IsleRainbowLifecycleSource* s,IsleRainbowLifecycleBlock* first,
     IsleRainbowLifecycleBlock* second,uint32_t table,const IsleRainbowLifecyclePokemonDef* definitions,size_t count) {

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "rainbow-lifecycle-complete13-plus8-v1",
-  "generator_sha256": "d6ab1355e969be4e9d809ded74f2f522d4fe15045a95495d6d24bb26c72f0e5e",
+  "generator_sha256": "390606bc41e59dc97a6e820a08fa8c03dbd4ba36f1963fb73097ad5b59979a3d",
   "source_files": {
     "src/rainbow/main.c": {
       "git_blob": "bee9dab9845cd7ceb6d55c08d623b82ba7a775cf",
@@ -76,17 +76,23 @@
     }
   },
   "native_support": {
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
     "src/rainbow_lifecycle.hpp": {
       "sha256": "b100d5d45ea90f6fb9d8627c0d702d28cbc6d138bb0750a39a858aa8e26885d6"
     },
     "src/rainbow_lifecycle.cpp": {
-      "sha256": "e597c5627e747cca945ec67bb2805141dccdb23cc8ae42c5d57ecc11a894582d"
+      "sha256": "b75173601833595e511c567d483ab6b5676368b95785b131c74c81765b1de46b"
     },
     "src/rainbow_lifecycle_source.h": {
-      "sha256": "1dccfe5b1e6c30ec2b40157f80b9400bd86e9a80d114a0e164751143e67d2005"
+      "sha256": "60944f499ddc1db367521c5b96a19547cadb701db25c87c1e23bb78963e09982"
     },
     "src/rainbow_lifecycle_source.c": {
-      "sha256": "9b0eb91cd64d0b46114a88d20f13ee399de3af4d51e38798249e76460812d1c5"
+      "sha256": "77e2ce36d70c814eeef8de3531d37ebfea6f5c6bc13a7732dd7e21c9738f3633"
     },
     "src/rainbow_actor_source.h": {
       "sha256": "bdb63e319ba1f1630b5ad92b42c6624deb63bbea3122b68bd437b761fcc886c7"
@@ -894,7 +900,7 @@
         },
         {
           "find": "auStopSound((u32) D_803501E8_82F958)",
-          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, (uint32_t) s->D_803501E8_82F958))",
+          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, s->D_803501E8_82F958))",
           "occurrences": 1
         },
         {
@@ -904,7 +910,7 @@
         },
         {
           "find": "auStopSound((u32) D_803501E9_82F959)",
-          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, (uint32_t) s->D_803501E9_82F959))",
+          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, s->D_803501E9_82F959))",
           "occurrences": 1
         },
         {
@@ -914,7 +920,7 @@
         },
         {
           "find": "auStopSound((u32) D_803501EA_82F95A)",
-          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, (uint32_t) s->D_803501EA_82F95A))",
+          "replace": "isle_rainbow_lifecycle_checked(s, isle_rainbow_lifecycle_native_stop_sound(s, s->D_803501EA_82F95A))",
           "occurrences": 1
         },
         {
@@ -938,7 +944,7 @@
           "occurrences": 1
         }
       ],
-      "native_sha256": "8e959aca0b401ef23ec8271c8962bac2e26adc96e6706aef075570d2f2060798"
+      "native_sha256": "cad2b8ce337f65c3c3763a2b9d7f7f7e4f144cef484371d0a9d150689dd0cd0e"
     },
     {
       "path": "src/rainbow/intro.c",
@@ -1950,7 +1956,7 @@
       ]
     }
   },
-  "output_sha256": "8d1d31805f2cc0a20fd41af2c14272a257d5b289ac60358429ff1e46a25c36c8",
+  "output_sha256": "a87b2ffedceac92f540e9568d00935f445bcf2da2e06485834369ea7fcaf56f9",
   "admission_scope": "Exact pinned lifecycle Source C providers and typed returning native boundary contracts only; no concrete native-owner execution/readiness claim",
   "ownership": {
     "lifecycle": "all thirteen main.c lifecycle definitions and all eight intro.c definitions",

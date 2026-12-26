@@ -26,6 +26,7 @@ SUPPORT = (
     'src/actor_source.h', 'src/player_source.h', 'src/player_root_source.h',
     'src/player_cart_source.h', 'src/player_camera_animation_clip.h',
     'src/beach_music_source.h', 'src/engine_internal.h',
+    'src/sound_request.h', 'src/sound_request.hpp',
     'include/35mmisle/engine.h', 'include/35mmisle/continuation.h',
     'include/35mmisle/rng.h', 'tools/prepare_engine.py',
 )

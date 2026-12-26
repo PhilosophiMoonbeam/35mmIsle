@@ -412,7 +412,7 @@ IsleGameObject* isle_beach_lifecycle_fx_effects(IsleBeachLifecycleSource* s, int
     isle_beach_lifecycle_checked(s,isle_beach_lifecycle_native_fx_effects(s,count,&value));
     return value;
 }
-int32_t isle_beach_lifecycle_sound_identity(IsleBeachLifecycleSource* s, IsleBeachSoundRequest request) {
+int32_t isle_beach_lifecycle_sound_identity(IsleBeachLifecycleSource* s, IsleSoundRequest request) {
     int32_t value = 0;
     isle_beach_lifecycle_checked(s,isle_beach_lifecycle_native_sound_identity(s,request,&value));
     return value;

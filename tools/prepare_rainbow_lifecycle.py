@@ -11,12 +11,13 @@ REVISION = 'df8815e75f3d79618466e01e0827c6165b93d11c'
 VERSION = 'rainbow-lifecycle-complete13-plus8-v1'
 SOURCE_INVENTORY_SHA256 = 'e844e3445fc547b572af18e754b17206a05ea257cffcaff915d6b5e7bee325ee'
 SELECTION_SHA256 = 'c713e90d33349c160d6df821e4509f68235f77a7d7053f9f520f90702ba506cf'
-RECIPE_SHA256 = '2b3857649064b615f9bc8816c4a263d2bbaac862e36ae4d55f7986a065637591'
-OUTPUT_SHA256 = '8d1d31805f2cc0a20fd41af2c14272a257d5b289ac60358429ff1e46a25c36c8'
+RECIPE_SHA256 = 'feec34f7702e06920ce4f4a6147a01cf1f4edc1a5ab4f3a69d1708f13beb0acb'
+OUTPUT_SHA256 = 'a87b2ffedceac92f540e9568d00935f445bcf2da2e06485834369ea7fcaf56f9'
 ROM_SHA1 = 'edc7c49cc568c045fe48be0d18011c30f393cbaf'
 SUPPORT = (
     'src/rainbow_lifecycle_source.h', 'src/rainbow_lifecycle_source.c',
     'src/rainbow_lifecycle.hpp', 'src/rainbow_lifecycle.cpp',
+    'src/sound_request.h', 'src/sound_request.hpp',
     'src/rainbow_actor_source.h', 'src/rainbow_actor_source.c',
     'src/actor_owner_source.h', 'src/actor_source.h',
     'src/player_source.h', 'src/player_root_source.h', 'src/player_root_source.c',

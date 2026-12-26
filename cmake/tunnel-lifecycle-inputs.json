@@ -5369,13 +5369,19 @@
     "no_execution_claim": true
   },
   "output_sha256": "4d27a8007366c1dc75eff64a9ac560a5879a9ddde32bcd7f97a0869431f37ef3",
-  "generator_sha256": "3a7a68937fe25755d205f189069c9ade0eb147cd6a2af24b288e0362ac1fd24e",
+  "generator_sha256": "42d83e30c24fdb978bda31d18509b7291e3c841e3b2759b1897041214bc525f7",
   "native_support": {
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
     "src/tunnel_lifecycle_source.h": {
-      "sha256": "89680642d32698c5c34ef31b399e80323b48feb15bebb8e0e41ac6647957828a"
+      "sha256": "f28df548d573125ec26373f6b5eb961a902c47d4a9c768fa2302787f91fc49ad"
     },
     "src/tunnel_lifecycle_source.c": {
-      "sha256": "b92e35be9d6a1a146dc8be3efa2a1662c1925e3f26152903329529d274da88a4"
+      "sha256": "0c8575521ba41d80fb9698b183ccb76d8f4bbee280772bb1f0e6920872e8264c"
     }
   },
   "runtime_initialization": {

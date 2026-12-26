@@ -24,6 +24,7 @@ GLOBAL_COUNTS = {
 SUPPORT = (
     'src/beach_music.hpp', 'src/beach_music.cpp',
     'src/beach_music_source.h', 'src/beach_music_source.c',
+    'src/sound_request.h', 'src/sound_request.hpp',
     'src/rom_snapshot.hpp', 'src/rom_view.hpp', 'src/scene_services.hpp',
     'src/game_audio.hpp', 'src/player_source.h', 'src/player_source_bridge.c',
     'src/player_root_source.h', 'cmake/player-root-inputs.json',

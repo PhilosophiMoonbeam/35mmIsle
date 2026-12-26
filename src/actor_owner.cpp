@@ -3,7 +3,7 @@
 #include "actor_photo_eligibility.hpp"
 #include "actor_collision.hpp"
 #include "beach_initial_species_source.h"
-#include "beach_music.hpp"
+#include "sound_request.hpp"
 #include "beach_meowth_source.h"
 #include "beach_snorlax_kangaskhan_source.h"
 #include "beach_eevee_chansey_source.h"
@@ -3481,18 +3481,18 @@ IsleGameResult isle_beach_ending_native_cart_callback(IsleActorSource* source,Is
     auto& self=*slot->owner;
     return self.ending_services.cart_callback(self.ending_services.context,object,&self.ending);
 }
-IsleGameResult isle_beach_ending_native_sound_volume(IsleActorSource* source,IsleBeachSoundRequest request,uint32_t volume) {
+IsleGameResult isle_beach_ending_native_sound_volume(IsleActorSource* source,IsleSoundRequest request,uint32_t volume) {
     auto* slot=isle::actor::SourceAccess::ending_slot(source);
     if (!slot) return ISLE_GAME_INVALID_ARGUMENT;
     auto& audio=slot->owner->services.audio;
-    if (!isle::beach::owns_sound_request(audio,request)) return ISLE_GAME_OK;
+    if (!isle::game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
     return audio.sound_volume(request.slot,volume)==isle::audio::Error::none?ISLE_GAME_OK:ISLE_GAME_EXECUTION_FAILURE;
 }
-IsleGameResult isle_beach_ending_native_playing_sound(IsleActorSource* source,IsleBeachSoundRequest request,int32_t* output) {
+IsleGameResult isle_beach_ending_native_playing_sound(IsleActorSource* source,IsleSoundRequest request,int32_t* output) {
     auto* slot=isle::actor::SourceAccess::ending_slot(source);
     if (!slot || !output) return ISLE_GAME_INVALID_ARGUMENT;
     const auto& audio=slot->owner->services.audio;
-    *output=isle::beach::owns_sound_request(audio,request)?audio.playing_sound(request.slot):-1;
+    *output=isle::game_audio::owns_request(audio,request)?audio.playing_sound(request.slot):-1;
     return ISLE_GAME_OK;
 }
 }
@@ -3503,14 +3503,14 @@ extern "C" IsleGameResult isle_beach_ending_native_command(IsleActorSource* sour
     return slot->owner->services.send_command(slot->owner->player.object,command,nullptr)?
         ISLE_GAME_OK:ISLE_GAME_EXECUTION_FAILURE;
 }
-extern "C" IsleGameResult isle_beach_ending_native_play_sound(IsleActorSource* source,int32_t sound,IsleBeachSoundRequest* output) {
+extern "C" IsleGameResult isle_beach_ending_native_play_sound(IsleActorSource* source,int32_t sound,IsleSoundRequest* output) {
     if (!output) return ISLE_GAME_INVALID_ARGUMENT;
     *output={UINT8_MAX,0};
     auto* slot=isle::actor::SourceAccess::ending_slot(source);
     if (!slot) return ISLE_GAME_INVALID_STATE;
     auto& services=slot->owner->services;
     const auto handle=services.play_sound(static_cast<uint32_t>(sound));
-    *output=isle::beach::sound_request(services.audio,handle);
+    *output=isle::game_audio::capture_request(services.audio,handle);
     return services.failed()?ISLE_GAME_EXECUTION_FAILURE:ISLE_GAME_OK;
 }
 extern "C" IsleGameResult isle_beach_ending_native_bgm_volume(IsleActorSource* source,int32_t player,int32_t volume) {
@@ -3519,11 +3519,11 @@ extern "C" IsleGameResult isle_beach_ending_native_bgm_volume(IsleActorSource* s
     return slot->owner->services.audio.bgm_volume(static_cast<unsigned>(player),static_cast<uint32_t>(volume))==isle::audio::Error::none?
         ISLE_GAME_OK:ISLE_GAME_EXECUTION_FAILURE;
 }
-extern "C" IsleGameResult isle_beach_ending_native_stop_sound(IsleActorSource* source,IsleBeachSoundRequest request) {
+extern "C" IsleGameResult isle_beach_ending_native_stop_sound(IsleActorSource* source,IsleSoundRequest request) {
     auto* slot=isle::actor::SourceAccess::ending_slot(source);
     if (!slot) return ISLE_GAME_INVALID_ARGUMENT;
     auto& audio=slot->owner->services.audio;
-    if (!isle::beach::owns_sound_request(audio,request)) return ISLE_GAME_OK;
+    if (!isle::game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
     return audio.stop_sound(request.slot)==isle::audio::Error::none?ISLE_GAME_OK:ISLE_GAME_EXECUTION_FAILURE;
 }
 extern "C" IsleGameResult isle_beach_ending_native_stop_sounds(IsleActorSource* source) {

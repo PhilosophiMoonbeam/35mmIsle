@@ -2,7 +2,7 @@
   "schema_version": 1,
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "beach-ending-complete10-v3-sound-request-custody",
-  "generator_sha256": "a069d79124f98652f276233af3f772096caa12958a3fbe12661be25b4980a9e9",
+  "generator_sha256": "e4596f50b23a2a19b062fb3e1d94a1ef3319aadd49fe96c24cb0403613d18fbd",
   "source_files": {
     "src/beach/562370.c": {
       "git_blob": "1326b4fd120353bbe005b8bfa8eeddd3da9228b4",
@@ -500,6 +500,12 @@
     "bss": "Owner value initialization preserves all ending BSS zero initialization; D_beach_80347658 NULL until actual original publication. Unused BSS bytes are not invented fields."
   },
   "native_support": {
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
     "src/actor_course_context.hpp": {
       "sha256": "ac0d2a1cb760ebe216bf220f1529b988ec63fe280180d981d9c5353d65e6b931"
     },
@@ -516,16 +522,16 @@
       "sha256": "cee34cf3abf985d85ca3031735f477fab0de70b3d445572cba5086aeba84542d"
     },
     "src/rainbow_lifecycle_source.h": {
-      "sha256": "1dccfe5b1e6c30ec2b40157f80b9400bd86e9a80d114a0e164751143e67d2005"
+      "sha256": "60944f499ddc1db367521c5b96a19547cadb701db25c87c1e23bb78963e09982"
     },
     "src/player_root.hpp": {
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
     },
     "src/beach_ending_source.h": {
-      "sha256": "3d01d6bf577aad1a8face36e2d735bbee1a2b16cb6152df2c4feca170992e7ed"
+      "sha256": "75bd50348fe5970d30c4aa074d5156a881d22e5491c0743c5caee327b725c01a"
     },
     "src/beach_ending_source.c": {
-      "sha256": "7997e6a11bd586164cd1cd4917a40b1024e24455b922e81c264924616324d24d"
+      "sha256": "20ceede9d90c71f618b945c6059e0feb519c52146b6b28e9cbdf2de1e2e2dce5"
     },
     "src/beach_ending.hpp": {
       "sha256": "ec3449fdbc82a9130baf873736a9a8fddcdf40bdfe0ba8c226dd35d81fe217e9"
@@ -537,7 +543,7 @@
       "sha256": "ef2c93b677c8402dfb3c401d8e82b4c76cce8498813137a2497aaf587e0b9bca"
     },
     "src/actor_owner.cpp": {
-      "sha256": "ce255fe72ba99d7d7d29f4f6da6968c7d2d91c47fab797b094f1302b5948eb31"
+      "sha256": "e9f47de25480694e25f542fb6340d05ac44cf1595635acbdb1b651fc7297ffd2"
     },
     "src/actor_owner_source.h": {
       "sha256": "c1e17b98102bd858492f1f4ee61da31d244369ac79fc74cd12e44fa873954d36"

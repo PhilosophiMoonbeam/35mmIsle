@@ -15,6 +15,7 @@
 #include "screen_transition_resources.hpp"
 #include "beach_meowth_source.h"
 #include "scene_storage.hpp"
+#include "sound_request.hpp"
 #include "menu_scene_bridge.h"
 #include <algorithm>
 #include <bit>
@@ -1161,10 +1162,10 @@ IsleGameResult isle_beach_lifecycle_native_camera_speed(IsleBeachLifecycleSource
             ISLE_GAME_OK:ISLE_GAME_INVALID_STATE;
     });
 }
-IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource* s,IsleBeachSoundRequest request,int32_t* out) {
+IsleGameResult isle_beach_lifecycle_native_sound_identity(IsleBeachLifecycleSource* s,IsleSoundRequest request,int32_t* out) {
     if (!out) return ISLE_GAME_INVALID_ARGUMENT;
     return Access::invoke(s,[&](Impl& self) {
-        *out=isle::beach::owns_sound_request(self.audio,request)?self.audio.playing_sound(request.slot):-1;
+        *out=isle::game_audio::owns_request(self.audio,request)?self.audio.playing_sound(request.slot):-1;
         return ISLE_GAME_OK;
     });
 }

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "revision": "df8815e75f3d79618466e01e0827c6165b93d11c",
   "transformation_version": "beach-lifecycle-complete14-plus7-v2",
-  "generator_sha256": "49b8a14fa211af963e4695db9cc1f76c143b9147e58819624cb5a10adfd99bf0",
+  "generator_sha256": "7c4d031b8c6a4981447dcd128b739505a32012bd2486a8ddd11c423bb80585b6",
   "source_files": {
     "src/beach/55C110.c": {
       "git_blob": "213859dc00eab1f498c4f76d15fa3aba7bda6656",
@@ -106,20 +106,26 @@
     }
   },
   "native_support": {
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
     "src/world_module.hpp": {
       "sha256": "b89283f94e22816c4b08a6196ee694fc0d455765997567760e826f9a0ce66c52"
     },
     "src/beach_lifecycle_source.h": {
-      "sha256": "71639b6187ed3230aa3b3f9398d61d2cf368ce012f54b402fa7fd06d76fed512"
+      "sha256": "133c73c79ef37d356d0d3e1a564ccfc200a4e177360ab1c1ba63690cd1e11fa2"
     },
     "src/beach_lifecycle_source.c": {
-      "sha256": "bba2c5a9dbfc95eddad35c02a577629a8f0eb3859961146fca147bc8e3ee6959"
+      "sha256": "86a70f250950150b2da278c5a2c52c258a8e19fab60870045d4fa231bf07860e"
     },
     "src/beach_lifecycle.hpp": {
       "sha256": "a1e3c1c12fbfe7ff936d6f44b877570e06f7bdf85b384700c95e66fc09c2fd51"
     },
     "src/beach_lifecycle.cpp": {
-      "sha256": "041caf9bcd1fe97d1fc66a16956cfc004a268ae51943e8895f501a2a0f712072"
+      "sha256": "f7581778093559d443ef95e668ebc40ec30494b1dd571868ebb0a55473ffe20c"
     },
     "src/application_photos.hpp": {
       "sha256": "b5bb43ef94f39d252d986f3eaeaf6e29e913fbd9f7f8b80195ad6ce08bbb2333"
@@ -143,10 +149,10 @@
       "sha256": "d3ec7a8810fa66ed021ad7edaf70423f37dbf358d5fc3863046322d020e0849e"
     },
     "src/beach_music.hpp": {
-      "sha256": "8182e3cdbc80b5e5c57cc4b57f11926f977ad41f13a9ba6c28b20cd9aa1e2b21"
+      "sha256": "56f6b2999fb6078477ff69d02854ccddb5b6657fb63b72780cc2263952d6cc7e"
     },
     "src/beach_music.cpp": {
-      "sha256": "d245ecc6074ddc4baca760f5a25549148aadd9462953629834a8dd31911b8dcc"
+      "sha256": "7c7b94e3095351a9fcfd06a354c31afca7bc2aa0bfdd12180a3872695605f4c9"
     },
     "src/menu_scene_bridge.h": {
       "sha256": "0a7f7e6e8b17c37e3f6bbb270603ce70107b9f092ace7fd5c260423a7656efc9"
@@ -167,7 +173,7 @@
       "sha256": "a1e935a8623e3244e836be03bcf2f1a35a6d9a47d55bb5cd6bc19da4369827d4"
     },
     "src/beach_music_source.h": {
-      "sha256": "030e440c278f7d83f0f7cd13e2abdf0731d2ba41b92501b7f0622c4687c8f1da"
+      "sha256": "851773e659dadf9a0b5ec3fc45b914b4447344b8c70c9f1666e66ece8b96391a"
     },
     "src/engine_internal.h": {
       "sha256": "c9700b1a9d2943733fbe9cda66ae486c16422335000e629be8fa2d74d68eb4fc"

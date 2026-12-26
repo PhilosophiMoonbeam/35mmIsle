@@ -106,7 +106,8 @@ constexpr unsigned cave_cue = 13;
 enum class Mode {
     tunnel_failure, rainbow_failure, cave_player_reverb, tunnel_cancel, rainbow_cancel,
     valley_prehost_cancel, valley_intro_skip, cave_intro_skip, volcano_intro_skip, river_intro_skip,
-    valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot, beach_movement_no_slot, beach_movement_reuse
+    valley_intro_no_slot, cave_intro_no_slot, rainbow_intro_no_slot, beach_movement_no_slot, beach_movement_reuse,
+    tunnel_intro_reuse, rainbow_intro_reuse, rainbow_intro_late_reuse
 };
 
 void valley_prehost_cancel(const rom::Snapshot& snapshot,application::Manager& manager,
@@ -268,8 +269,8 @@ void rainbow_intro_slot_pressure(const rom::Snapshot& snapshot,application::Mana
     }
     const std::string error=entry.message();
     const auto& source=entry.source();
-    const bool refused_delayed_cues=source.D_803501E8_82F958==UINT8_MAX &&
-        source.D_803501E9_82F959==UINT8_MAX && source.D_803501EA_82F95A==UINT8_MAX;
+    const bool refused_delayed_cues=source.D_803501E8_82F958.slot==UINT8_MAX &&
+        source.D_803501E9_82F959.slot==UINT8_MAX && source.D_803501EA_82F95A.slot==UINT8_MAX;
     // A directly reserved replacement may legitimately lack the GAME playing
     // marker after the previous descriptor retires. Check request ownership.
     bool intact=true;
@@ -288,6 +289,72 @@ void rainbow_intro_slot_pressure(const rom::Snapshot& snapshot,application::Mana
     require(audio.stop_sound(game_audio::sound_slots)==audio::Error::invalid_parameter,
         "Out-of-range GAME slot validation was lost");
     std::cout<<"Rainbow_natural_intro=running three_delayed_cues=no_slot unrelated_SFX=intact scene_joined=passed\n";
+}
+
+template<class Entry,class AudioStep>
+void intro_request_reuse(Entry& entry,game_input::Service& input,game_input::HostFrame ports,
+        game_audio::Session& audio,AudioStep& audio_step,bool late) {
+    constexpr bool rainbow_entry=std::is_same_v<Entry,rainbow::Lifecycle>;
+    native(entry.resume(),entry.message());
+    require(entry.pending_setup(),"Intro request fixture omitted actual setup");
+    native(entry.initialize_scene(),entry.message());
+    const auto& source=entry.source();
+    const auto& old=[&]() -> const IsleSoundRequest& {
+        if constexpr (rainbow_entry) return source.D_803501E8_82F958;
+        else return source.D_80344739_641809;
+    }();
+    const auto& companion=[&]() -> const IsleSoundRequest& {
+        if constexpr (rainbow_entry) return source.D_803501E9_82F959;
+        else return source.D_8034473A_64180A;
+    }();
+    unsigned tick=0;
+    while (!old.serial && tick<195) {
+        native(entry.update(++tick),entry.message());
+        if (!old.serial) audio_step();
+    }
+    constexpr unsigned original_id=rainbow_entry?39:101;
+    require(old.serial && old.slot!=companion.slot && companion.serial &&
+        audio.playing_sound(old.slot)==original_id && audio.sound_request_serial(old.slot)==old.serial &&
+        audio.sound_request_serial(companion.slot)==companion.serial,
+        "Real intro did not admit the independently controllable cue pair");
+    audio_ok(audio.stop_sound(old.slot),"Could not retire the admitted intro subject");
+    const auto replacement_id=late?occupying_sound:original_id;
+    int slot=-1;
+    audio_ok(audio.play_sound(replacement_id,{0,127,0,1},slot),"Could not issue the independent intro replacement");
+    const auto replacement=audio.sound_request_serial(slot);
+    require(slot==old.slot && replacement && replacement!=old.serial,
+        "Intro replacement did not reuse the exact old slot with a different request");
+    if (late) {
+        if constexpr (rainbow_entry) {
+            // The translated process issues cue 15 and unconditionally stops
+            // the remembered cue 39 after its authored 170 Source waits.
+            for (;!source.D_803501EA_82F95A.serial && tick<185;) {
+                native(entry.update(++tick),entry.message());
+                if (!source.D_803501EA_82F95A.serial) audio_step();
+            }
+            const auto& late_cue=source.D_803501EA_82F95A;
+            require(late_cue.serial && audio.playing_sound(late_cue.slot)==15,
+                "Rainbow did not reach the actual unconditional Stop window");
+        }
+    } else {
+        ports[0].buttons=0x1000;
+        const auto input_read=input.read_and_update();
+        require(input_read.error==game_input::Error::none && bool(input_read.read) &&
+            input.complete_read(input_read.read,ports).acknowledged==input_read.accepted,
+            "Intro Start did not reach actual controller acquisition");
+        native(entry.update(++tick),entry.message());
+        require(source.player && !source.player->IsInputDisabled &&
+            !audio.sound_request_serial(companion.slot),
+            "Intro Start did not resume play and stop its own companion cue");
+    }
+    const auto survived=audio.sound_request_serial(old.slot)==replacement;
+    native(entry.cancel(),"Intro request ownership fixture did not cancel");
+    require(entry.retire_scene() && !entry.source().player,
+        "Intro request ownership fixture did not join actual Source");
+    native(entry.retire(),"Intro request ownership fixture did not retire");
+    require(survived,late?"Rainbow's delayed Stop retired an unrelated replacement":
+        "Intro Start retired an unrelated same-sample replacement");
+    std::cout<<(rainbow_entry?"Rainbow":"Tunnel")<<"_intro_request_reuse=passed late="<<late<<" tick="<<tick<<'\n';
 }
 
 template<class Entry,bool slot_pressure=false,class AudioStep>
@@ -637,7 +704,8 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
     require(bool(made_manager),made_manager.message.data());
     auto& manager=*made_manager.manager;
     application::Photos photos(snapshot,*state.save()); world::ModuleState module;
-    if (mode==Mode::rainbow_failure || mode==Mode::rainbow_intro_no_slot) {
+    if (mode==Mode::rainbow_failure || mode==Mode::rainbow_intro_no_slot ||
+            mode==Mode::rainbow_intro_reuse || mode==Mode::rainbow_intro_late_reuse) {
         // A component entry inherits the live main sequence from the launch menu.
         audio_ok(audio_session.bgm_volume(0,0x7f00),"Main music baseline volume failed");
         audio_ok(audio_session.play_song(0,0x17),"Main music baseline request failed");
@@ -682,6 +750,15 @@ void run(const std::filesystem::path& rom_path,const std::filesystem::path& prof
         rainbow_intro_slot_pressure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     } else if (mode==Mode::beach_movement_no_slot || mode==Mode::beach_movement_reuse) {
         beach_movement(snapshot,state,input,audio_session,pcm,audio_step,mode==Mode::beach_movement_no_slot);
+    } else if (mode==Mode::tunnel_intro_reuse) {
+        auto made=tunnel::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true,
+            course::EntryNativeProfile::hosted_canonical_image);
+        require(bool(made),made.message.data());
+        intro_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,false);
+    } else if (mode==Mode::rainbow_intro_reuse || mode==Mode::rainbow_intro_late_reuse) {
+        auto made=rainbow::Lifecycle::create(snapshot,manager,state,input,audio_session,clock,photos,module,0,true);
+        require(bool(made),made.message.data());
+        intro_request_reuse(*made.lifecycle,input,ports,audio_session,audio_step,mode==Mode::rainbow_intro_late_reuse);
     } else if (mode==Mode::rainbow_failure) {
         rainbow_photo_failure(snapshot,manager,state,input,audio_session,clock,photos,module,audio_step);
     }
@@ -777,6 +854,9 @@ int main(int argc,char** argv) {
     else if (argc==4 && selection=="rainbow-intro-no-slot") mode=Mode::rainbow_intro_no_slot;
     else if (argc==4 && selection=="beach-movement-no-slot") mode=Mode::beach_movement_no_slot;
     else if (argc==4 && selection=="beach-movement-reuse") mode=Mode::beach_movement_reuse;
+    else if (argc==4 && selection=="tunnel-intro-reuse") mode=Mode::tunnel_intro_reuse;
+    else if (argc==4 && selection=="rainbow-intro-reuse") mode=Mode::rainbow_intro_reuse;
+    else if (argc==4 && selection=="rainbow-intro-late-reuse") mode=Mode::rainbow_intro_late_reuse;
     else if (argc==4 && selection=="rainbow-photo-camera") mode=Mode::rainbow_failure;
     else if (argc==4 && (selection=="tunnel-cancel" || selection=="rainbow-cancel" ||
             selection=="tunnel-terminal-audio" || selection=="rainbow-terminal-audio")) {
@@ -787,6 +867,7 @@ int main(int argc,char** argv) {
             <<"[rainbow-photo-camera|cave-player-reverb|valley-prehost-cancel|valley-intro-skip|cave-intro-skip|"
             <<"volcano-intro-skip|river-intro-skip|cave-intro-no-slot|valley-intro-no-slot|rainbow-intro-no-slot|"
             <<"beach-movement-no-slot|beach-movement-reuse|"
+            <<"tunnel-intro-reuse|rainbow-intro-reuse|rainbow-intro-late-reuse|"
             <<"tunnel-cancel|rainbow-cancel|tunnel-terminal-audio|rainbow-terminal-audio]\n";
         return 1;
     }

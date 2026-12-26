@@ -21,7 +21,7 @@
       "sha256": "cee34cf3abf985d85ca3031735f477fab0de70b3d445572cba5086aeba84542d"
     },
     "src/rainbow_lifecycle_source.h": {
-      "sha256": "1dccfe5b1e6c30ec2b40157f80b9400bd86e9a80d114a0e164751143e67d2005"
+      "sha256": "60944f499ddc1db367521c5b96a19547cadb701db25c87c1e23bb78963e09982"
     },
     "src/player_root.hpp": {
       "sha256": "dc396f8eb02f521edf43079e9de133d39078a1c6a7ed9f32d8680a43f12ed4a4"
@@ -42,7 +42,7 @@
       "sha256": "591394a02c7e987b953166b51e50f4090d29084a780e0c36b23d1b9da93ab89a"
     },
     "src/actor_owner.cpp": {
-      "sha256": "ce255fe72ba99d7d7d29f4f6da6968c7d2d91c47fab797b094f1302b5948eb31"
+      "sha256": "e9f47de25480694e25f542fb6340d05ac44cf1595635acbdb1b651fc7297ffd2"
     },
     "src/actor_owner.hpp": {
       "sha256": "ef2c93b677c8402dfb3c401d8e82b4c76cce8498813137a2497aaf587e0b9bca"

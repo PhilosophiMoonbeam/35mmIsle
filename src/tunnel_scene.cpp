@@ -1,6 +1,7 @@
 #include "tunnel_scene.hpp"
 #include "menu_scene_bridge.h"
 #include "environment_sound.hpp"
+#include "sound_request.hpp"
 #include <limits>
 namespace isle::tunnel {
 namespace {
@@ -272,13 +273,32 @@ extern "C" IsleGameResult isle_tunnel_lifecycle_native_play_sound(IsleTunnelLife
     using namespace isle; using namespace isle::tunnel;
     return Adapter::invoke(p0,[&](Adapter& a) { return a.native.sound(p1,p2,p3,p4,p5,p6); });
 }
-extern "C" IsleGameResult isle_tunnel_lifecycle_native_stop_sound(IsleTunnelLifecycleSource* p0,uint32_t p1) {
+extern "C" IsleGameResult isle_tunnel_lifecycle_native_play_sound_request(IsleTunnelLifecycleSource* p0,int32_t p1,int32_t p2,int32_t p3,float p4,int32_t p5,IsleSoundRequest* p6) {
     using namespace isle; using namespace isle::tunnel;
-    return Adapter::invoke(p0,[&](Adapter& a) { return course::SceneMechanics::audio_result(a.native.audio->stop_sound(std::uint32_t(p1))); });
+    return Adapter::invoke(p0,[&](Adapter& a) {
+        if (!p6) return ISLE_GAME_INVALID_ARGUMENT;
+        int32_t slot=-1;
+        const auto result=a.native.sound(p1,p2,p3,p4,p5,&slot);
+        if (result==ISLE_GAME_OK) *p6=game_audio::capture_request(*a.native.audio,slot);
+        return result;
+    });
 }
-extern "C" IsleGameResult isle_tunnel_lifecycle_native_sound_identity(IsleTunnelLifecycleSource* p0,uint32_t p1,int32_t* p2) {
+extern "C" IsleGameResult isle_tunnel_lifecycle_native_stop_sound(IsleTunnelLifecycleSource* p0,IsleSoundRequest request) {
     using namespace isle; using namespace isle::tunnel;
-    return Adapter::invoke(p0,[&](Adapter& a) { if (!p2) return ISLE_GAME_INVALID_ARGUMENT; *p2=a.native.audio->playing_sound(std::uint32_t(p1)); return ISLE_GAME_OK; });
+    return Adapter::invoke(p0,[&](Adapter& a) {
+        auto& audio=*a.native.audio;
+        if (!game_audio::owns_request(audio,request)) return ISLE_GAME_OK;
+        return course::SceneMechanics::audio_result(audio.stop_sound(request.slot));
+    });
+}
+extern "C" IsleGameResult isle_tunnel_lifecycle_native_sound_identity(IsleTunnelLifecycleSource* p0,IsleSoundRequest request,int32_t* value) {
+    using namespace isle; using namespace isle::tunnel;
+    return Adapter::invoke(p0,[&](Adapter& a) {
+        if (!value) return ISLE_GAME_INVALID_ARGUMENT;
+        const auto& audio=*a.native.audio;
+        *value=game_audio::owns_request(audio,request) ? audio.playing_sound(request.slot) : -1;
+        return ISLE_GAME_OK;
+    });
 }
 extern "C" IsleGameResult isle_tunnel_lifecycle_native_load(IsleTunnelLifecycleSource* p0,IsleTunnelLifecycleAssetId p1,uint32_t p2,uint32_t p3,const IsleTunnelLifecycleAsset** p4) {
     using namespace isle; using namespace isle::tunnel;

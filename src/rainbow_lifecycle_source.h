@@ -3,6 +3,7 @@
 #include "rainbow_actor_source.h"
 #include "player_root_source.h"
 #include "player_cart_source.h"
+#include "sound_request.h"
 #include "35mmisle/continuation.h"
 #ifdef __cplusplus
 extern "C" {
@@ -87,7 +88,7 @@ struct IsleRainbowLifecycleSource {
      * process join and every real FX model-incarnation/node attachment. */
     IsleGameObject* D_8034B674_82ADE4;
     uint8_t D_803501E0_82F8E0[8];
-    uint8_t D_803501E8_82F958, D_803501E9_82F959, D_803501EA_82F95A;
+    IsleSoundRequest D_803501E8_82F958, D_803501E9_82F959, D_803501EA_82F95A;
 };
 
 /* canonical_rom is the already-admitted US Snapshot, SHA1
@@ -221,9 +222,9 @@ IsleGameResult isle_rainbow_lifecycle_native_ui_initialized(IsleRainbowLifecycle
 IsleGameResult isle_rainbow_lifecycle_native_environment_init(IsleRainbowLifecycleSource*, const IsleRainbowLifecycleEnvironment*, size_t);
 IsleGameResult isle_rainbow_lifecycle_native_bgm_reverb(IsleRainbowLifecycleSource*, int32_t, int32_t);
 IsleGameResult isle_rainbow_lifecycle_native_sound_reverb(IsleRainbowLifecycleSource*, int32_t);
-IsleGameResult isle_rainbow_lifecycle_native_play_sound(IsleRainbowLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, int32_t*);
-IsleGameResult isle_rainbow_lifecycle_native_stop_sound(IsleRainbowLifecycleSource*, uint32_t);
-IsleGameResult isle_rainbow_lifecycle_native_sound_identity(IsleRainbowLifecycleSource*, uint32_t, int32_t*);
+IsleGameResult isle_rainbow_lifecycle_native_play_sound(IsleRainbowLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, IsleSoundRequest*);
+IsleGameResult isle_rainbow_lifecycle_native_stop_sound(IsleRainbowLifecycleSource*, IsleSoundRequest);
+IsleGameResult isle_rainbow_lifecycle_native_sound_identity(IsleRainbowLifecycleSource*, IsleSoundRequest, int32_t*);
 IsleGameResult isle_rainbow_lifecycle_native_load(IsleRainbowLifecycleSource*, IsleRainbowLifecycleAssetId, uint32_t, uint32_t, const IsleRainbowLifecycleAsset**);
 IsleGameResult isle_rainbow_lifecycle_native_fx_setup_bank(IsleRainbowLifecycleSource*, int32_t, const IsleRainbowLifecycleAsset*, const IsleRainbowLifecycleAsset*);
 /* Returned objects MUST be stored in Root's actual fields523120/124 using their
@@ -266,8 +267,8 @@ void* isle_rainbow_lifecycle_depth_buffer(IsleRainbowLifecycleSource*, uint32_t,
 size_t isle_rainbow_lifecycle_fx_bank_count(IsleRainbowLifecycleSource*);
 int32_t isle_rainbow_lifecycle_flute_command(IsleRainbowLifecycleSource*);
 int32_t isle_rainbow_lifecycle_photo_count(IsleRainbowLifecycleSource*);
-int32_t isle_rainbow_lifecycle_play_sound(IsleRainbowLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t);
-int32_t isle_rainbow_lifecycle_sound_identity(IsleRainbowLifecycleSource*, uint32_t);
+IsleSoundRequest isle_rainbow_lifecycle_play_sound(IsleRainbowLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t);
+int32_t isle_rainbow_lifecycle_sound_identity(IsleRainbowLifecycleSource*, IsleSoundRequest);
 const IsleRainbowLifecycleAsset* isle_rainbow_lifecycle_load(IsleRainbowLifecycleSource*, IsleRainbowLifecycleAssetId);
 void isle_rainbow_lifecycle_init_ui(IsleRainbowLifecycleSource*);
 IsleGameObject* isle_rainbow_lifecycle_fx_camera(IsleRainbowLifecycleSource*, int32_t, int32_t, IsleGameCamera*);

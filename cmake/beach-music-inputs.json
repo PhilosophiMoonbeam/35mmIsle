@@ -97,20 +97,26 @@
     "hydration": "once-per-course-not-per-movement-or-bind",
     "consumed_BSS": "four-u8-handles-one-u16-volume-zero-on-owner-construction"
   },
-  "generator_sha256": "30007b176c8ca86fd691fba77bf7a107f02ebdee5eb0a814b5af7e1490f04456",
+  "generator_sha256": "7661fbcc173316eabdf75e107a0baa7521979fb98129a2507dca703e7c847416",
   "output_sha256": "c9cfbf003f5d36c10edc7d4398092eb5e1f400f0c1900b2788644c74f26b57b9",
   "native_support": {
+    "src/sound_request.h": {
+      "sha256": "2d751c78606090d82aaac6517a5775714a38089141bc59df730009bfbd185562"
+    },
+    "src/sound_request.hpp": {
+      "sha256": "c6f7d5008e7b576db8b122e6c191831bb58a0b89928eb5bc54ca7819ec040e38"
+    },
     "src/beach_music.hpp": {
-      "sha256": "8182e3cdbc80b5e5c57cc4b57f11926f977ad41f13a9ba6c28b20cd9aa1e2b21"
+      "sha256": "56f6b2999fb6078477ff69d02854ccddb5b6657fb63b72780cc2263952d6cc7e"
     },
     "src/beach_music.cpp": {
-      "sha256": "d245ecc6074ddc4baca760f5a25549148aadd9462953629834a8dd31911b8dcc"
+      "sha256": "7c7b94e3095351a9fcfd06a354c31afca7bc2aa0bfdd12180a3872695605f4c9"
     },
     "src/beach_music_source.h": {
-      "sha256": "030e440c278f7d83f0f7cd13e2abdf0731d2ba41b92501b7f0622c4687c8f1da"
+      "sha256": "851773e659dadf9a0b5ec3fc45b914b4447344b8c70c9f1666e66ece8b96391a"
     },
     "src/beach_music_source.c": {
-      "sha256": "a28bd93620f823b8abcdbfdc3721c1209e3550b364e452efe913eec58bf9d1df"
+      "sha256": "58f1b47f192dc3ee2ea966f1fc094fc17107ddc20985b0e2549e0950e3071aef"
     },
     "src/rom_snapshot.hpp": {
       "sha256": "429d4844b3cd6c4218a0a76c7edcf8c2aa0aa5644e508833ffef8a10746b15e7"

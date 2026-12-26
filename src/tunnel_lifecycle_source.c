@@ -501,15 +501,15 @@ void* isle_tunnel_lifecycle_depth_buffer(IsleTunnelLifecycleSource* s, uint32_t 
     isle_tunnel_lifecycle_checked(s,isle_tunnel_lifecycle_native_depth_buffer(s,bytes,alignment,&value));
     return value;
 }
-int32_t isle_tunnel_lifecycle_play_sound(IsleTunnelLifecycleSource* s, int32_t sound,
+IsleSoundRequest isle_tunnel_lifecycle_play_sound(IsleTunnelLifecycleSource* s, int32_t sound,
     int32_t volume, int32_t pan, float pitch, int32_t reverb) {
-    int32_t value = 0;
-    isle_tunnel_lifecycle_checked(s,isle_tunnel_lifecycle_native_play_sound(s,sound,volume,pan,pitch,reverb,&value));
+    IsleSoundRequest value = {UINT8_MAX, 0};
+    isle_tunnel_lifecycle_checked(s,isle_tunnel_lifecycle_native_play_sound_request(s,sound,volume,pan,pitch,reverb,&value));
     return value;
 }
-int32_t isle_tunnel_lifecycle_sound_identity(IsleTunnelLifecycleSource* s, uint32_t handle) {
-    int32_t value = 0;
-    isle_tunnel_lifecycle_checked(s,isle_tunnel_lifecycle_native_sound_identity(s,handle,&value));
+int32_t isle_tunnel_lifecycle_sound_identity(IsleTunnelLifecycleSource* s, IsleSoundRequest request) {
+    int32_t value = -1;
+    isle_tunnel_lifecycle_checked(s,isle_tunnel_lifecycle_native_sound_identity(s,request,&value));
     return value;
 }
 const IsleTunnelLifecycleAsset* isle_tunnel_lifecycle_load(IsleTunnelLifecycleSource* s, IsleTunnelLifecycleAssetId id) {

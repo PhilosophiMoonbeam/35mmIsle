@@ -13,7 +13,8 @@ SOURCE_INVENTORY_SHA256 = '5b6cf59171416678c52f2de29b9e47fccfa53e768b48e664b98ef
 SELECTION_SHA256 = 'b5c7fc04b0dbd63331ce272f19d7b44931e9893bdc435130bc075174220e1e84'
 RECIPE_SHA256 = 'e8fda7f8fc9e05d77f420a64ba5e8fc5ea0102b94aab4492e9f7d2a5df841500'
 OUTPUT_SHA256 = '4d27a8007366c1dc75eff64a9ac560a5879a9ddde32bcd7f97a0869431f37ef3'
-SUPPORT = ('src/tunnel_lifecycle_source.h', 'src/tunnel_lifecycle_source.c')
+SUPPORT = ('src/tunnel_lifecycle_source.h', 'src/tunnel_lifecycle_source.c',
+           'src/sound_request.h', 'src/sound_request.hpp')
 RECIPE_KEYS = ('definitions', 'constants', 'semantic_origins', 'rom_facts',
                'linker_facts', 'callback_dependencies', 'actor_bridges')
 PREAMBLE = '/* Complete own-GAME pinned Tunnel main12/intro7; no SDK layouts. */\n#include "engine_internal.h"\n#include "tunnel_lifecycle_source.h"\n#define A_BUTTON 0x8000u\n#define START_BUTTON 0x1000u\n'

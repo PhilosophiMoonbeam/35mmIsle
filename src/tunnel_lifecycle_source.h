@@ -3,6 +3,7 @@
 #include "tunnel_actor_source.h"
 #include "player_root_source.h"
 #include "player_cart_source.h"
+#include "sound_request.h"
 #include "35mmisle/continuation.h"
 #ifdef __cplusplus
 extern "C" {
@@ -77,8 +78,9 @@ struct IsleTunnelLifecycleSource {
     /* Real canonical registered semantic reference, not an Actor/Cart mirror. */
     IsleGameObject* D_802F01E4_5ED2B4;
     uint8_t D_803430E0_6401B0[8], D_80344730_6401B0[8];
-    uint8_t D_80344738_641808, D_80344739_641809;
-    uint8_t D_8034473A_64180A, D_8034473B_64180B;
+    /* Authored zero-initialized slot bytes have no GAME request until play. */
+    IsleSoundRequest D_80344738_641808, D_80344739_641809;
+    IsleSoundRequest D_8034473A_64180A, D_8034473B_64180B;
 };
 /* Once only, before Game, on zero storage with positively PREPARED canonical
  * actors and the same independent owner. Decode actual Scene/Screen/intro words
@@ -189,8 +191,9 @@ IsleGameResult isle_tunnel_lifecycle_native_ui_bind(IsleTunnelLifecycleSource*, 
 IsleGameResult isle_tunnel_lifecycle_native_ui_initialized(IsleTunnelLifecycleSource*, IsleGameObject*);
 IsleGameResult isle_tunnel_lifecycle_native_environment_init(IsleTunnelLifecycleSource*, const IsleTunnelLifecycleEnvironment*, size_t);
 IsleGameResult isle_tunnel_lifecycle_native_play_sound(IsleTunnelLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, int32_t*);
-IsleGameResult isle_tunnel_lifecycle_native_stop_sound(IsleTunnelLifecycleSource*, uint32_t);
-IsleGameResult isle_tunnel_lifecycle_native_sound_identity(IsleTunnelLifecycleSource*, uint32_t, int32_t*);
+IsleGameResult isle_tunnel_lifecycle_native_play_sound_request(IsleTunnelLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t, IsleSoundRequest*);
+IsleGameResult isle_tunnel_lifecycle_native_stop_sound(IsleTunnelLifecycleSource*, IsleSoundRequest);
+IsleGameResult isle_tunnel_lifecycle_native_sound_identity(IsleTunnelLifecycleSource*, IsleSoundRequest, int32_t*);
 IsleGameResult isle_tunnel_lifecycle_native_load(IsleTunnelLifecycleSource*, IsleTunnelLifecycleAssetId, uint32_t, uint32_t, const IsleTunnelLifecycleAsset**);
 IsleGameResult isle_tunnel_lifecycle_native_fx_setup_bank(IsleTunnelLifecycleSource*, int32_t, const IsleTunnelLifecycleAsset*, const IsleTunnelLifecycleAsset*);
 /* Returned objects MUST be stored in Root's actual fields523120/124 using their
@@ -237,8 +240,8 @@ void isle_tunnel_lifecycle_displace_items(IsleTunnelLifecycleSource*, float, flo
 void* isle_tunnel_lifecycle_depth_buffer(IsleTunnelLifecycleSource*, uint32_t, uint32_t);
 size_t isle_tunnel_lifecycle_fx_bank_count(IsleTunnelLifecycleSource*);
 int32_t isle_tunnel_lifecycle_photo_count(IsleTunnelLifecycleSource*);
-int32_t isle_tunnel_lifecycle_play_sound(IsleTunnelLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t);
-int32_t isle_tunnel_lifecycle_sound_identity(IsleTunnelLifecycleSource*, uint32_t);
+IsleSoundRequest isle_tunnel_lifecycle_play_sound(IsleTunnelLifecycleSource*, int32_t, int32_t, int32_t, float, int32_t);
+int32_t isle_tunnel_lifecycle_sound_identity(IsleTunnelLifecycleSource*, IsleSoundRequest);
 const IsleTunnelLifecycleAsset* isle_tunnel_lifecycle_load(IsleTunnelLifecycleSource*, IsleTunnelLifecycleAssetId);
 void isle_tunnel_lifecycle_init_ui(IsleTunnelLifecycleSource*);
 IsleGameObject* isle_tunnel_lifecycle_fx_camera(IsleTunnelLifecycleSource*, int32_t, int32_t, IsleGameCamera*);

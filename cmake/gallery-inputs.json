@@ -570,10 +570,10 @@
       "sha256": "23dc5f2f6c5ceeb53dcd6e4eab608ea70ade7c77448fe90a5cee7f93e772660c"
     },
     "src/application_runtime.cpp": {
-      "sha256": "ff3cc51eea86019ad4cf78b7c5bb2748c4a7862c4cfc2209b1e0e1a6edff2ef6"
+      "sha256": "bd1a0192ef9aa00e4d36027fb921a1a8e5e168f132ab73e9104285d124df3152"
     },
     "src/application_runtime.hpp": {
-      "sha256": "0cd50e1ec96ccfefd0aab09e90175da8a37b9937ba4b7f4ea1b55b813464c88c"
+      "sha256": "1863a611f4beda243047ba3f2ac4b64800c9b97622f908768b6c58c8a09521ef"
     },
     "src/continuation.cpp": {
       "sha256": "e4cc5bb6cf678d4c4eae24ada2dcf7c805f01ce5fbcd843e4b822e29bd952526"
@@ -639,7 +639,7 @@
       "sha256": "8931d253eca84147f89d643a934b36e6295a9b9f11b47c69e0c38cdeafd9f48e"
     },
     "src/post_course_scene.cpp": {
-      "sha256": "15a20f1909e23c6f0ae35720b224b43325df9b9d1eed5da0aad4bc8a6132788c"
+      "sha256": "0e559ab36c73c9d8ee35cf528dfd1fbee5ace99195a52190c1360e565797d748"
     },
     "src/post_course_scene.hpp": {
       "sha256": "2862ec40258f90bcb3ac35096f97616473c4c4d469101eeaf94ac4df69e2bd17"

@@ -474,8 +474,8 @@ struct Owner::Impl {
             if (self.outstanding&&self.bridge.acknowledged(self.outstanding)) {
                 const auto serial=std::exchange(self.outstanding,0);
                 const auto result=self.application.release_completed();
-                if (result!=ISLE_GAME_OK) { self.failed=true;self.application.request_stop();return result; }
                 if (self.bridge.recorder) self.bridge.recorder->game_display_released(self.bridge.epoch,serial);
+                if (result!=ISLE_GAME_OK) { self.failed=true;self.application.request_stop();return result; }
             }
             if (!self.outstanding) {
                 if (const auto frame=self.application.completed_frame()) {

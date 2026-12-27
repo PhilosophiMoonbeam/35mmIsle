@@ -244,12 +244,13 @@ struct Runtime::Impl {
     }
     bool release() noexcept {
         if (!completed_hold||!executing) return fail(ISLE_GAME_INVALID_STATE,"no completed application frame to release");
-        if (post&&!checked(post->release_completed(),post->message())) return false;
+        const bool released=!post||checked(post->release_completed(),post->message());
         // Beach/Rainbow presentation release is only the caller/GTL terminal.
         // Their last completed Photo stays owned for Source CopyInfo/shutter
         // until the lifecycle's next draw preparation or actual retirement.
         completed_hold=false;
-        return terminal(host::Terminal::completed);
+        const bool ended=terminal(released?host::Terminal::completed:host::Terminal::failed);
+        return released&&ended;
     }
     static IsleGameResult service_post_course(void* raw) noexcept {
         auto& owner=*static_cast<Impl*>(raw);

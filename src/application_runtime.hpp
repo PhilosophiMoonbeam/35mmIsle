@@ -93,9 +93,9 @@ public:
     IsleGameResult bind_post_course_progress(host::Progress&, post_course::ReplayNativeProgress) noexcept;
     scene::graphics::Completed completed_frame() const noexcept;
     // After the caller synchronously copies or declines the optional display.
-    // Closes caller image access and offers the real GTL terminal. Completed
-    // CPU Photo/history remains live for original CopyInfo/shutter updates
-    // until the next actual draw preparation or scene retirement.
+    // Closes caller image access and offers the real GTL terminal even if
+    // the scene's completion work fails. Completed CPU Photo/history remains
+    // live for original CopyInfo/shutter until draw preparation or retirement.
     IsleGameResult release_completed() noexcept;
     // Cancellation joins the actual Frame/course/Replay/Window/native/entry
     // owners. A Source STOPPED abandons the current GTL update and never

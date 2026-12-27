@@ -1043,11 +1043,12 @@ IsleGameResult Scene::Impl::release_completed() noexcept {
     if(creator!=std::this_thread::get_id())return ISLE_GAME_WRONG_OWNER;
     const auto completed=completed_frame();
     if(!completed)return ISLE_GAME_INVALID_STATE;
+    // The display borrower is done even if Station rejects its own copy.
+    native->released_ordinal=completed.ordinal;
     if(auto* diagnostic=std::get_if<IslePrinterDiagnosticSource>(&context)) {
         const auto staged=printer_diagnostic_scene_native_completed(diagnostic,completed);
         if(staged!=ISLE_GAME_OK)return fail(staged,"diagnostic completed Frame staging failed");
     }
-    native->released_ordinal=completed.ordinal;
     return ISLE_GAME_OK;
 }
 bool Scene::Impl::retire_scene() noexcept {

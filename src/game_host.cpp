@@ -366,7 +366,7 @@ struct Host::Impl {
         interpreter->SetNativeDimensions(float(width), float(height));
         config_ready = true;
         if (!output.open({static_cast<int>(game_audio::source_rate), options.max_queued_audio_frames,
-                          options.physical_audio_device, true})) {
+                          options.physical_audio_device, true, audio::AudioService::max_frames})) {
             audio_failure("SDL audio endpoint opening failed");
             throw std::runtime_error(first_message());
         }

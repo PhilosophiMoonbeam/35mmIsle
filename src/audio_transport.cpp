@@ -12,7 +12,16 @@
 namespace isle::audio {
 namespace {
 constexpr std::size_t source_frame_bytes = 2 * sizeof(std::int16_t);
+constexpr auto max_sdl_queue_frames = static_cast<std::size_t>(std::numeric_limits<int>::max()) / source_frame_bytes;
 static_assert(source_frame_bytes == 4);
+
+std::uint64_t source_period_frames(int source_rate, int device_rate, int period) noexcept {
+    static_assert(std::numeric_limits<int>::digits <= 31);
+    const auto ticks = static_cast<std::uint64_t>(period) * static_cast<std::uint64_t>(source_rate);
+    const auto rate = static_cast<std::uint64_t>(device_rate);
+    // SDL 3.4.2 resampling can retain up to seven right-hand source frames.
+    return ticks / rate + (ticks % rate != 0) + (source_rate == device_rate ? 0 : 7);
+}
 
 template<std::size_t N>
 void copy_text(std::array<char, N>& destination, const char* source) noexcept {
@@ -114,12 +123,14 @@ bool SdlAudioOutput::open(Config config) noexcept {
     removed_.store(false, std::memory_order_release);
     default_removal_pending_.store(false, std::memory_order_release);
     if (config.source_rate <= 0 || !config.max_queued_source_frames ||
-        config.max_queued_source_frames > static_cast<std::size_t>(std::numeric_limits<int>::max()) / source_frame_bytes) {
-        return fail(ErrorKind::invalid_argument, "open", "Positive source rate and input bound <= INT_MAX / 4 frames required");
+        config.max_queued_source_frames > max_sdl_queue_frames ||
+        config.max_source_block_frames > max_sdl_queue_frames) {
+        return fail(ErrorKind::invalid_argument, "open", "Positive source rate and input bounds <= INT_MAX / 4 frames required");
     }
     info_.sdl_version = SDL_GetVersion();
     info_.source = {SDL_AUDIO_S16, 2, config.source_rate};
     info_.max_queued_source_frames = config.max_queued_source_frames;
+    max_source_block_frames_ = config.max_source_block_frames;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return fail_sdl("SDL_InitSubSystem(SDL_INIT_AUDIO)");
     owns_audio_ = true;
     if (!SDL_EventEnabled(SDL_EVENT_AUDIO_DEVICE_REMOVED) || SDL_GetEventFilter(nullptr, nullptr)) {
@@ -208,7 +219,8 @@ bool SdlAudioOutput::open(Config config) noexcept {
         cleanup();
         return false;
     }
-    if (!consume_removal()) {
+    if (!fit_playback_period(source_period_frames(config.source_rate, info_.device.freq, info_.device_buffer_frames)) ||
+        !consume_removal()) {
         cleanup();
         return false;
     }
@@ -274,27 +286,37 @@ SdlAudioOutput::Queue SdlAudioOutput::query() noexcept {
     return {true, queued, available, accepted_source_frames_, paused_};
 }
 
-void SdlAudioOutput::maybe_resume_primed(std::size_t queued) noexcept {
-    // A default logical stream can migrate while paused, including to a new
-    // period at the same rate. SDL binds the converted output to the current
-    // physical device rate. Sample this pair with no stream lock held.
+bool SdlAudioOutput::fit_playback_period(std::uint64_t target) noexcept {
+    if (max_source_block_frames_ == 0) return true;
+    if (target > max_sdl_queue_frames - max_source_block_frames_) {
+        return fail(ErrorKind::invalid_state, "fit playback period", "Device period and a whole source block exceed SDL's input byte limit");
+    }
+    // Keep room to cross the period boundary with an indivisible producer block.
+    info_.max_queued_source_frames = std::max(info_.max_queued_source_frames,
+        static_cast<std::size_t>(target) + max_source_block_frames_);
+    return true;
+}
+
+bool SdlAudioOutput::live_playback_period(std::uint64_t& target) noexcept {
+    // Migration can change the period without changing the logical handle or
+    // rate. Query the pair with no stream lock held.
     SDL_AudioSpec device{};
     int period = 0;
     if (!SDL_GetAudioDeviceFormat(info_.logical_device, &device, &period)) {
         if (consume_removal()) fail_sdl("SDL_GetAudioDeviceFormat");
-        return;
+        return false;
     }
-    if (!consume_removal()) return;
+    if (!consume_removal()) return false;
     if (device.freq <= 0 || period <= 0) {
-        fail(ErrorKind::invalid_state, "validate live playback period", "SDL returned an invalid playback rate or period");
-        return;
+        return fail(ErrorKind::invalid_state, "validate live playback period", "SDL returned an invalid playback rate or period");
     }
-    static_assert(std::numeric_limits<int>::digits <= 31);
-    const auto ticks = static_cast<std::uint64_t>(period) * static_cast<std::uint64_t>(info_.source.freq);
-    const auto rate = static_cast<std::uint64_t>(device.freq);
-    // SDL 3.4.2 resampling can retain up to seven right-hand source frames.
-    const auto target = ticks / rate + (ticks % rate != 0) + (info_.source.freq == device.freq ? 0 : 7);
-    if (queued >= target) resume();
+    target = source_period_frames(info_.source.freq, device.freq, period);
+    return fit_playback_period(target);
+}
+
+void SdlAudioOutput::maybe_resume_primed(std::size_t queued) noexcept {
+    std::uint64_t target = 0;
+    if (live_playback_period(target) && queued >= target) resume();
 }
 
 SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> samples) noexcept {
@@ -304,17 +326,24 @@ SdlAudioOutput::Submit SdlAudioOutput::try_submit(std::span<const std::int16_t> 
         return Submit::error;
     }
     const std::size_t frames = samples.size() / 2;
-    if (samples.empty() || samples.size() % 2 || frames > info_.max_queued_source_frames) {
-        fail(ErrorKind::invalid_argument, "try_submit", "Nonempty whole stereo frames fitting the entire configured bound are required");
+    const auto block_limit = max_source_block_frames_ ? max_source_block_frames_ : info_.max_queued_source_frames;
+    if (samples.empty() || samples.size() % 2 || frames > block_limit) {
+        fail(ErrorKind::invalid_argument, "try_submit", "Nonempty whole stereo frames fitting the configured block limit are required");
         return Submit::error;
     }
     if (frames > std::numeric_limits<std::uint64_t>::max() - accepted_source_frames_) {
         fail(ErrorKind::frame_counter_overflow, "try_submit", "Accepted source-frame counter would overflow");
         return Submit::error;
     }
-    const auto max_queued_before_put = info_.max_queued_source_frames - frames;
     std::size_t queued = 0;
     if (!queued_frames(queued) || !consume_removal()) return Submit::error;
+    if (max_source_block_frames_ && queued > info_.max_queued_source_frames - frames) {
+        // Recheck the live period before backpressuring a producer after route or
+        // format changes. The steady-state path with room needs no device call.
+        std::uint64_t target = 0;
+        if (!live_playback_period(target)) return Submit::error;
+    }
+    const auto max_queued_before_put = info_.max_queued_source_frames - frames;
     if (queued > max_queued_before_put) {
         const int available = SDL_GetAudioStreamAvailable(stream_);
         if (available < 0) {

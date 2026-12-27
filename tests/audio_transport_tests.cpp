@@ -205,6 +205,54 @@ void dummy_priming(int device_rate) {
     require(postmix.frames.load() == 4 && !postmix.mismatch.load(), "dummy consumed exact PCM without loss or repetition");
 }
 
+void dummy_large_playback_period() {
+    struct Mix {
+        std::atomic<unsigned> periods{0};
+        std::atomic<bool> gap{false};
+        static void SDLCALL observe(void* userdata, const SDL_AudioSpec* spec, float* samples, int bytes) {
+            auto& self = *static_cast<Mix*>(userdata);
+            if (self.periods.load() >= 3) return; // Ignore silence after finishing.
+            if (spec->channels != 2 || spec->format != SDL_AUDIO_F32 ||
+                bytes != 8192 * 2 * static_cast<int>(sizeof(float))) {
+                self.gap.store(true);
+                return;
+            }
+            for (int i = 0; i < 8192 * 2; i += 2) {
+                if (samples[i] < .01f || samples[i + 1] > -.01f) {
+                    self.gap.store(true);
+                    break;
+                }
+            }
+            self.periods.fetch_add(1);
+        }
+    } mix;
+    require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "8192", SDL_HINT_OVERRIDE),
+            "request a large software playback period");
+    Output output;
+    opened(output, {32006, 4096, 0, true, 1024});
+    require(output.info().device_buffer_frames == 8192, "dummy must obtain the actual large device period");
+    require(SDL_SetAudioPostmixCallback(output.info().logical_device, Mix::observe, &mix),
+            "observe sustained software playback after startup priming");
+    std::array<std::int16_t, 1072> block{};
+    for (std::size_t i = 0; i < block.size(); i += 2) {
+        block[i] = 8192;
+        block[i + 1] = -8192;
+    }
+    std::uint64_t accepted = 0;
+    until([&] {
+        if (mix.gap.load() || mix.periods.load() >= 3) return true;
+        for (int put = 0; put < 32; ++put) {
+            const auto result = output.try_submit(block);
+            require(result != Output::Submit::error, "accept whole blocks or backpressure at the large period");
+            if (result == Output::Submit::would_block) break;
+            accepted += block.size() / 2;
+        }
+        return false;
+    }, "large-period software consumer did not make sustained progress");
+    require(!mix.gap.load(), "a full source queue must not starve successive large device callbacks");
+    finish(output, accepted);
+}
+
 void dummy_resampler_backpressure(int source_rate) {
     Output output;
     const Output::Config config{source_rate, 3, 0, true};
@@ -326,6 +374,7 @@ void dummy() {
     dummy_priming(device_rate);
     dummy_resampler_backpressure(converted_source_rate);
     dummy_rejects_partial_put(device_rate);
+    dummy_large_playback_period();
 }
 std::string command() {
     std::string line;

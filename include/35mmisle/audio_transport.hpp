@@ -43,6 +43,9 @@ public:
         SDL_AudioDeviceID physical_device = 0;
         // Leave playback paused while accumulating one current device period.
         bool prime_on_start = false;
+        // Nonzero limits each put to this many source frames and lets the queue
+        // grow above its configured bound to fit one device period plus a put.
+        std::size_t max_source_block_frames = 0;
     };
     struct Info {
         int sdl_version = 0;
@@ -56,6 +59,7 @@ public:
         // remains native-endian S16 stereo; SDL owns output/device conversion.
         SDL_AudioSpec source{}, stream_output{}, device{};
         int device_buffer_frames = 0;
+        // Effective source-frame admission limit, including any period growth.
         std::size_t max_queued_source_frames = 0;
     };
     struct Queue {
@@ -121,6 +125,8 @@ private:
     bool consume_removal() noexcept;
     bool require_stream(const char* operation) noexcept;
     bool queued_frames(std::size_t& frames) noexcept;
+    bool fit_playback_period(std::uint64_t target) noexcept;
+    bool live_playback_period(std::uint64_t& target) noexcept;
     void maybe_resume_primed(std::size_t queued) noexcept;
     bool fail(ErrorKind kind, const char* operation, const char* message) noexcept;
     bool fail_sdl(const char* operation) noexcept;
@@ -130,6 +136,7 @@ private:
     State state_ = State::closed;
     Error error_{};
     Info info_{};
+    std::size_t max_source_block_frames_ = 0;
     std::uint64_t accepted_source_frames_ = 0;
     bool owns_audio_ = false, watching_ = false, paused_ = false, priming_ = false;
     CloseResult close_result_{};

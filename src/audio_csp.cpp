@@ -39,6 +39,11 @@ Error post(Context* c, PlayerId id, CspControl control) noexcept {
     return Error::none;
 }
 
+bool is_mix_control(CspControlKind kind) noexcept {
+    return kind == CspControlKind::volume || kind == CspControlKind::extra_volume ||
+           kind == CspControlKind::extra_fx;
+}
+
 Error publish_mix(Context* c, PlayerId id, CspControl control) noexcept {
     CspCheckpoint* p; const CspResources* r;
     const auto error = access(c, id, p, r, true);
@@ -46,8 +51,7 @@ Error publish_mix(Context* c, PlayerId id, CspControl control) noexcept {
     auto& commands = p->published;
     for (auto i = p->published_count; i != 0; --i) {
         const auto& previous = commands[i - 1];
-        if (previous.kind != CspControlKind::volume && previous.kind != CspControlKind::extra_volume &&
-            previous.kind != CspControlKind::extra_fx) break;
+        if (!is_mix_control(previous.kind)) break;
         if (previous.kind != control.kind || previous.channel != control.channel) continue;
         // Gain targets share a client time. Extra FX only sets a value, which
         // discrete controls such as channel FX may read. Preserve their order.
@@ -667,6 +671,23 @@ Error SequencePlayer::validate_tempo(std::uint32_t value, std::optional<std::uin
 Error SequencePlayer::stage_tempo(std::uint32_t value) noexcept {
     if (!valid_control_tempo(value)) return Error::invalid_parameter;
     return post(context_, id_, {CspControlKind::tempo, 0, value});
+}
+Error SequencePlayer::publish_tempo(std::uint32_t value) noexcept {
+    if (!valid_control_tempo(value)) return Error::invalid_parameter;
+    CspCheckpoint* p; const CspResources* r;
+    const auto error = access(context_, id_, p, r, true);
+    if (error != Error::none) return error;
+    for (auto i = p->published_count; i != 0; --i) {
+        const auto& previous = p->published[i - 1];
+        if (is_mix_control(previous.kind)) continue;
+        // Identical edits at the same client time retime note-offs just once.
+        // Do not compare against committed tempo: a later callback has a new time.
+        if (previous.kind == CspControlKind::tempo && previous.value == value) return Error::none;
+        break;
+    }
+    if (!control_space(*p)) return Error::event_capacity;
+    p->published[p->published_count++] = {CspControlKind::tempo, 0, value};
+    return Error::none;
 }
 namespace {
 Error channel_post(Context* c, PlayerId id, CspControlKind kind, std::uint8_t ch, std::uint8_t value,

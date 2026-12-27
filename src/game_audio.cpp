@@ -232,7 +232,8 @@ a::Error Session::bgm_tempo(unsigned p, std::uint32_t value) noexcept {
         song.pending_tempo = value;
         return a::Error::none;
     }
-    return publish(p, player.stage_tempo(value));
+    const auto error = player.publish_tempo(value);
+    return error == a::Error::none ? error : fail(error);
 }
 a::Error Session::get_bgm_tempo(unsigned p, std::uint32_t& value) const noexcept {
     if (p >= songs_.size()) return a::Error::invalid_parameter;

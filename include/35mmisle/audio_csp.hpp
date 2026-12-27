@@ -46,6 +46,9 @@ public:
     Error validate_tempo(std::uint32_t microseconds_per_quarter,
                          std::optional<std::uint32_t> song = {}) const noexcept;
     Error stage_tempo(std::uint32_t microseconds_per_quarter) noexcept;
+    // Publish without staging the inbox. An identical pending edit does not
+    // reserve another slot unless a different tempo or other discrete control intervenes.
+    Error publish_tempo(std::uint32_t microseconds_per_quarter) noexcept;
     Error stage_channel_program(std::uint8_t channel, std::uint8_t) noexcept;
     Error stage_channel_pan(std::uint8_t channel, std::uint8_t) noexcept;
     Error stage_channel_volume(std::uint8_t channel, std::uint8_t) noexcept;

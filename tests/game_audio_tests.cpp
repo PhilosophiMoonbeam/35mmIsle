@@ -702,10 +702,13 @@ void rainbow_mix_survives_output_backpressure(bool flute) {
     check(before != 0 && session.service().has_lease(), "a completed playable PCM block is retained after sink backpressure");
     constexpr std::array<std::uint8_t, 13> melody{0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15};
     constexpr std::array<std::uint8_t, 3> muted{9, 10, 11};
-    for (std::int8_t update = 0; update < 24; ++update) {
-        auto error = flute ? session.bgm_volume(0, 0x7f00) : a::Error::none;
+    constexpr std::uint32_t no_flute_tempo = 480000;
+    const unsigned updates = flute ? 24u : 96u;
+    for (unsigned update = 0; update < updates; ++update) {
+        auto error = flute ? session.bgm_volume(0, 0x7f00) : session.bgm_tempo(0, no_flute_tempo);
+        const auto value = static_cast<std::int8_t>((update % 24u) * 4u);
         for (const auto channel : melody)
-            if (error == a::Error::none) error = session.bgm_channel_volume(0, channel, static_cast<std::int8_t>(update * 4));
+            if (error == a::Error::none) error = session.bgm_channel_volume(0, channel, value);
         if (!flute) for (const auto channel : muted)
             if (error == a::Error::none) error = session.bgm_channel_volume(0, channel, 0);
         if (error != a::Error::none) {
@@ -728,6 +731,11 @@ void rainbow_mix_survives_output_backpressure(bool flute) {
     if (!step()) return;
     check(session.source_frame_epoch() > epoch && session.state() == g::Session::State::ready,
           "main music continues producing audio with all pending channel targets after the stall");
+    if (!flute) {
+        std::uint32_t tempo = 0;
+        check(session.get_bgm_tempo(0, tempo) == a::Error::none && tempo == no_flute_tempo,
+              "the first resumed callback applies the tempo requested throughout the stall");
+    }
     check(session.stop() == a::Error::none, "resumed mix accepts a normal stop");
     for (unsigned i = 0; i < 16 && session.state() != g::Session::State::draining; ++i)
         if (!step()) return;

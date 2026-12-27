@@ -928,15 +928,16 @@ void latest_published_mix_targets_reach_the_next_callback() {
     for (unsigned step = 0; step < updates; ++step) {
         if (step == updates / 2) {
             accepted &= player.stage_channel_fx(0, 64) == a::Error::none;
-            accepted &= player.stage_tempo(96000) == a::Error::none;
+            accepted &= player.stage_tempo(120000) == a::Error::none;
             accepted &= player.stage() == a::Error::none;
         }
+        accepted &= player.publish_tempo(96000) == a::Error::none;
         accepted &= player.publish_player_extra_fx(static_cast<std::int8_t>(step)) == a::Error::none;
         accepted &= player.publish_volume(static_cast<std::uint16_t>(8192 + step * 512)) == a::Error::none;
         for (std::uint8_t channel = 0; channel < 16; ++channel)
             accepted &= player.publish_channel_extra_volume(channel, volume(step, channel)) == a::Error::none;
     }
-    check(accepted, "pending mix values remain bounded on both sides of discrete channel FX and tempo commands");
+    check(accepted, "repeated pending tempo and mix values stay bounded without erasing discrete controls");
     csp::ChannelStatus channel{};
     check(player.channel_status(0, channel) == a::Error::none && channel.extra_volume == -1,
           "continuous targets do not mutate the in-flight PCM checkpoint");
@@ -950,13 +951,43 @@ void latest_published_mix_targets_reach_the_next_callback() {
               "resumed music applies the latest signed target to each distinct channel");
     std::uint32_t tempo = 0;
     check(player.tempo(tempo) == a::Error::none && tempo == 96000,
-          "continuous mix traffic does not swallow the intervening discrete command");
+          "returning to a previous tempo retains the edit after the intervening different tempo");
     check(task_has_aux_mix(audio, task, 79), "channel FX uses the player extra FX published before it (64 + 15)");
     release(audio, task);
     check(player.stage_channel_fx(0, 64) == a::Error::none && player.stage() == a::Error::none,
           "a subsequent channel FX edit is accepted");
     check(audio.build({3, 0, 1024}, task) == a::Error::none && task_has_aux_mix(audio, task, 95),
           "the following channel FX edit uses the newest extra FX (64 + 31)");
+    release(audio, task);
+}
+
+void identical_tempo_applies_after_rebind() {
+    f::Fixture fixture;
+    const auto bank = fixture.decode();
+    const auto song = sequence({0, 0x90, 60, 100, 127, 127, 0xff, 0x2f});
+    auto made = service(bank.asset);
+    if (!made) { check(false, "rebind tempo fixture initializes"); return; }
+    auto& audio = *made.service;
+    a::PlayerId id{};
+    if (audio.add_sequence_player({bank.asset, 0, song}, id) != a::Error::none) {
+        check(false, "rebind tempo fixture registers");
+        return;
+    }
+    auto player = audio.sequence_player(id);
+    check(player.stage_sequence(0) == a::Error::none && player.stage() == a::Error::none &&
+          player.publish_tempo(96000) == a::Error::none &&
+          player.stage_sequence(0) == a::Error::none && player.stage() == a::Error::none &&
+          player.publish_tempo(96000) == a::Error::none &&
+          player.stage_play() == a::Error::none && player.stage() == a::Error::none,
+          "two binds accept the same explicit tempo before dispatch");
+    a::TaskView task{};
+    if (audio.build({1, 0, 16}, task) != a::Error::none) {
+        check(false, "ordered bind and tempo commands dispatch");
+        return;
+    }
+    std::uint32_t tempo = 0;
+    check(player.tempo(tempo) == a::Error::none && tempo == 96000,
+          "rebinding the same sequence resets its tempo and needs the later explicit edit");
     release(audio, task);
 }
 
@@ -1120,6 +1151,7 @@ int main() {
     held_note_picks_up_master_mute_after_attack();
     staged_game_controls_and_wire_fx_override();
     latest_published_mix_targets_reach_the_next_callback();
+    identical_tempo_applies_after_rebind();
     natural_end_preserves_only_existing_release_tails();
     sequence_replacement_preserves_custom_gain_fields();
     public_perceptual_gain_reaches_measured_DSP_amplitude();

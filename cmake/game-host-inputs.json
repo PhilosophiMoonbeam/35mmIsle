@@ -63,6 +63,7 @@
   },
   "input": {
     "normal": "Real ControlDeck Init and WriteToPad. All four logical source ports carry the actual LUS controller-bit mask, actual OSContPad.err_no/buttons/sticks and actual acquired Controller owner pointer identity. LUS aggregates keyboard/mouse/gamepads, so the pointer identifies that real logical acquisition owner, not a fabricated physical SDL instance or port+1. No invented physical gamepad identity is claimed.",
+    "hotplug": "After main-owned SDL event polling, the existing LUS device observer consumes pending gamepad additions and removals before acquisition. Gamepad discovery does not depend on a rendered frame.",
     "blocked_or_failed": "Two fixed alternate pad destinations detect WriteToPad returning before an actual read when all input is blocked: GetPads must identify the current destination. Exception or actual SDL-reported read error gives completed=false and retained fatal message; caller must not complete/acknowledge an input request. Actual per-port err_no is propagated. Host never calls Service.begin_update or publishes/acknowledges a Service token itself.",
     "diagnostic_disabled": "Explicit Config.input=diagnostic_disabled. SDL_INIT_GAMEPAD omitted, no ControlDeck constructed/initialized, keyboard/mouse acquisition callback event types disabled, ImGui SDL3 set to Manual gamepad mode with an empty device set before first NewFrame. Returns a completed all-ABSENT frame with identity0 and controller_bits0, never a synthetic connected controller. Does not qualify hardware."
   },

@@ -26,6 +26,7 @@
 #include <ship/debug/Console.h>
 #include <ship/resource/ResourceManager.h>
 #include <ship/thread/ThreadPool.h>
+#include <ship/window/gui/GuiWindow.h>
 
 #include <algorithm>
 #include <atomic>
@@ -522,8 +523,18 @@ const gpu::GlReceipt* Host::observed_renderer() const noexcept {
 }
 bool Host::pump_events() noexcept {
     if (impl_->stopped || error() != Error::none) return false;
-    try { impl_->window->HandleEvents(); return impl_->window->IsRunning(); }
-    catch (const std::exception& e) { return impl_->fail(Error::platform, e.what()); }
+    try {
+        impl_->window->HandleEvents();
+        if (!impl_->window->IsRunning()) return false;
+        // LUS reserves gamepad device events for its GUI observer. Run that
+        // observer before GAME samples input, even when there is no new frame.
+        if (impl_->deck && SDL_HasEvents(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMOVED)) {
+            const auto observer = impl_->gui->GetGuiWindow("SDLAddRemoveDeviceEventHandler");
+            require(observer != nullptr, "LUS gamepad hotplug observer is unavailable");
+            observer->Update();
+        }
+        return true;
+    } catch (const std::exception& e) { return impl_->fail(Error::platform, e.what()); }
     catch (...) { return impl_->fail(Error::platform, "LUS event processing failed"); }
 }
 bool Host::station_action_pending() const noexcept {

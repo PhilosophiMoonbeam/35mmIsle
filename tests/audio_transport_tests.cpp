@@ -347,6 +347,17 @@ void dummy() {
     submit_and_consume(output);
     finish(output, 256);
 
+    SDL_AudioSpec preferred{};
+    require(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &preferred, nullptr) &&
+            preferred.freq > 0, "read the unopened dummy endpoint's preferred sample rate");
+    const int faster_source = 2 * preferred.freq;
+    opened(output, {faster_source, 256, 0});
+    require(output.info().source.freq == faster_source && output.info().device.freq == preferred.freq &&
+            output.info().stream_output.freq == preferred.freq,
+            "opening playback preserves the preferred device rate without changing the producer");
+    submit_and_consume(output);
+    finish(output, 256);
+
     // SDL accepts logical IDs in its open API, but this transport's explicit
     // endpoint contract accepts only currently enumerated physical playback IDs.
     opened(output, {converted_source_rate, 256, first_playback(false)});

@@ -176,14 +176,20 @@ bool SdlAudioOutput::open(Config config) noexcept {
         cleanup();
         return false;
     }
-    // The default sentinel is a policy, never an enumerated physical identity.
-    stream_ = SDL_OpenAudioDeviceStream(selected, &info_.source, nullptr, nullptr);
+    // Let SDL open the endpoint in its preferred format. Passing the producer's
+    // format here also requests it from the device and can add a second resampler.
+    stream_ = SDL_OpenAudioDeviceStream(selected, nullptr, nullptr, nullptr);
     if (!stream_) {
         fail_sdl("SDL_OpenAudioDeviceStream");
         cleanup();
         return false;
     }
     paused_ = true;
+    if (!SDL_SetAudioStreamFormat(stream_, &info_.source, nullptr)) {
+        fail_sdl("SDL_SetAudioStreamFormat");
+        cleanup();
+        return false;
+    }
     info_.logical_device = SDL_GetAudioStreamDevice(stream_);
     if (!info_.logical_device) {
         fail_sdl("SDL_GetAudioStreamDevice");

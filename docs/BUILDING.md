@@ -184,8 +184,11 @@ Stock SDL at that pin can crash when PulseAudio removes its last default device.
 It can also send audio at 44.1 kHz after switching to a previously unopened
 48 kHz default, adding another conversion. If the replacement cannot open
 after removal, SDL can also discard queued audio on the old endpoint while
-reporting a successful drain. Do not patch a shared system SDK. Verify which SDL
-library the game loads at runtime.
+reporting a successful drain. Closing playback while the PulseAudio sink is
+suspended can also hang waiting for the server to request more audio. The
+patched build can abort that pending stream without waiting for the sink to
+resume. Do not patch a shared system SDK. Verify which SDL library the game loads
+at runtime.
 
 Use **one coherent dependency prefix**, including the unrelated SDK packages. Selecting only `fmt_DIR` and `spdlog_DIR` in an overlay can leave another package's generic include directory ahead of the new headers. For a reused build, rebase every active cached package/include/library binding to the coherent prefix; preserve actual host-system bindings. Verify regenerated compile commands and actual loaded providers, not just package discovery. The local composition keeps both logging DSOs together under `lib` with `$ORIGIN` RUNPATH; the original shared SDK remains unchanged. It passes the full Clang native build, all 63 CTests and actual host logging/teardown execution. This is a verified development composition, not a new cross-platform minimum or a locked release dependency set; the separate Native LeakSanitizer finding is recorded in [component qualification](development/COMPONENTS.md#standalone-end8gallery23credits-components).
 

@@ -16,8 +16,9 @@ ACTIVE_STREAM_LOSS = 'active-stream-loss'
 ACTIVE_STREAM_CASES = {ACTIVE_STREAM_LOSS: 'INPUT_KILLED', 'active-stream-close-reopen': 'CLOSE_REOPEN',
                        'active-stream-close-audio': 'CLOSE_AUDIO', 'unplug-no-rescue': 'UNPLUG_NO_RESCUE'}
 FAILED_DEFAULT_MIGRATION = 'failed-default-migration'
+SUSPENDED_CLOSE = 'suspended-close'
 CASES = ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss', 'startup-migration',
-         FAILED_DEFAULT_MIGRATION, *ACTIVE_STREAM_CASES)
+         FAILED_DEFAULT_MIGRATION, SUSPENDED_CLOSE, *ACTIVE_STREAM_CASES)
 RESCUE_REFUSAL = 'ACTUAL_PULSE_ADMISSION_REFUSED destination=isle_rescue'
 
 
@@ -253,6 +254,11 @@ def run(executable, root, case):
     def sink_inputs():
         return [line.split()[:2] for line in ctl('list', 'short', 'sink-inputs').stdout.splitlines()]
 
+    def sink_state(name):
+        return next(row[-1] for row in
+                    (line.split() for line in ctl('list', 'short', 'sinks').stdout.splitlines())
+                    if row[1] == name)
+
     daemon_log = root / 'daemon.log'
     test_log = root / 'test.log'
     with daemon_log.open('wb') as log, test_log.open('wb') as errors:
@@ -289,6 +295,10 @@ def run(executable, root, case):
                         test_env['LD_PRELOAD'] = str(build_playback_transition_fixture(root, forbid_server_move=True))
                     else:
                         killer = build_sink_input_killer(root, env)
+            elif case == SUSPENDED_CLOSE:
+                load_sink('isle_test', 'IsleFirst', 'rate=48000')
+                test_env = env.copy()
+                test_env.pop('PULSE_SINK', None)
             elif case == 'startup-migration':
                 load_sink('isle_test', 'IsleFirst', 'rate=44100')
                 load_sink('isle_fallback', 'IsleFallback', 'rate=48000')
@@ -409,6 +419,23 @@ def run(executable, root, case):
                             terminal = 'PULSE_ACTIVE_STREAM_LOSS_PASS'
                         else:
                             terminal = 'PULSE_ACTIVE_STREAM_REOPEN_PASS'
+                elif case == SUSPENDED_CLOSE:
+                    expect('PULSE_SUSPEND_LIVE')
+                    original = sink_inputs()
+                    if len(original) != 1 or original[0][1] != endpoints('sinks')['isle_test']:
+                        raise RuntimeError('expected one actual playback input on the private sink')
+                    ctl('suspend-sink', 'isle_test', '1')
+                    if sink_state('isle_test') != 'SUSPENDED' or sink_inputs() != original:
+                        raise RuntimeError('suspension must preserve the selected sink and its input')
+                    send('SUSPENDED')
+                    expect('PULSE_SUSPEND_CLOSED', timeout=2)
+                    # The local close does not wait for Pulse's disconnect reply.
+                    wait_for(lambda: not sink_inputs(), 'Pulse kept the closed playback input')
+                    if sink_state('isle_test') != 'SUSPENDED' or endpoints('sinks')['isle_test'] != original[0][1]:
+                        raise RuntimeError('closed playback must leave the same sink suspended')
+                    ctl('suspend-sink', 'isle_test', '0')
+                    send('RESUMED')
+                    terminal = 'PULSE_SUSPENDED_CLOSE_PASS'
                 elif case == FAILED_DEFAULT_MIGRATION:
                     expect('REMOVE_MIGRATION_DEFAULT')
                     sinks = endpoints('sinks')

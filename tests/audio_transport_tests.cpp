@@ -678,6 +678,43 @@ void pulse_active_stream_loss() {
     std::cout << "PULSE_ACTIVE_STREAM_LOSS_PASS" << std::endl;
 }
 
+void pulse_suspended_close() {
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
+            "suspended playback close requires the private PulseAudio backend");
+
+    Output output;
+    opened(output, {32006, 16384});
+    const auto logical = output.info().logical_device;
+    const std::array<std::int16_t, 512> warm{};
+    require(output.try_submit(warm) == Output::Submit::accepted, "warm up the actual Pulse playback stream");
+    until([&] {
+        const auto live = output.query();
+        require(live && live.accepted_source_frames == 256, "playback must be healthy before suspension");
+        return live.queued_source_frames < 256;
+    }, "actual Pulse playback did not consume input before suspension");
+    std::cout << "PULSE_SUSPEND_LIVE" << std::endl;
+    require(command() == "SUSPENDED", "expected a confirmed live input on the suspended sink");
+
+    const std::array<std::int16_t, 8192 * 2> pending{};
+    require(output.try_submit(pending) == Output::Submit::accepted && output.finish_input(),
+            "queue and flush the pending block while the server is suspended");
+    // Allow any last request already issued before suspension to be consumed.
+    SDL_Delay(140);
+    require(output.poll_drain() == Output::Drain::pending, "suspended playback must retain unfinished input");
+    const auto closed = output.close();
+    require(!closed.failed && closed.disposition == Output::CloseDisposition::aborted,
+            "closing pending playback must abort without inventing a device failure or drain");
+    std::cout << "PULSE_SUSPEND_CLOSED" << std::endl;
+    require(command() == "RESUMED", "expected the private software sink to resume after close");
+
+    opened(output);
+    require(output.info().logical_device != logical && named(output.info().logical_device, "IsleFirst"),
+            "a fresh stream must open on the same sink");
+    submit_and_consume(output);
+    finish(output, 256);
+    std::cout << "PULSE_SUSPENDED_CLOSE_PASS" << std::endl;
+}
+
 void pulse_failed_default_migration() {
     require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
             "failed default migration requires the isolated PulseAudio backend");
@@ -865,13 +902,15 @@ int main(int argc, char** argv) {
         const bool pulse_replace = option == "--pulse-replace-default";
         const bool pulse_daemon = option == "--pulse-daemon-loss";
         const bool pulse_active_stream = option == "--pulse-active-stream-loss";
+        const bool pulse_suspended = option == "--pulse-suspended-close";
         const bool pulse_failed_migration = option == "--pulse-failed-default-migration";
         const bool use_dummy = argc == 1;
         require(use_dummy || route || migrate || pulse_loss || pulse_directions || pulse_replace || pulse_daemon ||
-                pulse_active_stream || pulse_failed_migration,
+                pulse_active_stream || pulse_suspended || pulse_failed_migration,
                 "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
                 "--pulse-direction-removal|--pulse-replace-default|--pulse-daemon-loss|"
-                "--pulse-active-stream-loss|--pulse-failed-default-migration|--default-loss (Linux)]");
+                "--pulse-active-stream-loss|--pulse-suspended-close|--pulse-failed-default-migration|"
+                "--default-loss (Linux)]");
         if (use_dummy) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
@@ -885,6 +924,7 @@ int main(int argc, char** argv) {
         else if (pulse_replace) pulse_replace_default();
         else if (pulse_daemon) pulse_daemon_loss();
         else if (pulse_active_stream) pulse_active_stream_loss();
+        else if (pulse_suspended) pulse_suspended_close();
         else if (pulse_failed_migration) pulse_failed_default_migration();
         else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";

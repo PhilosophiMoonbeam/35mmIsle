@@ -120,7 +120,19 @@ diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
  }
  
  void SDL_AudioDeviceDisconnected(SDL_AudioDevice *device)
-@@ -1679,6 +1708,7 @@
+@@ -1667,6 +1696,11 @@
+     // YOU MUST PROTECT KEY POINTS WITH SerializePhysicalDeviceClose() WHILE THE THREAD JOINS
+     SDL_UnlockMutex(device->lock);
+ 
+     if (device->thread) {
++        // A suspended server may never request another playback buffer.
++        // Wake its waiter after publishing shutdown, without the device lock.
++        if (!device->recording && current_audio.impl.WakePlaybackDevice) {
++            current_audio.impl.WakePlaybackDevice();
++        }
+         SDL_WaitThread(device->thread, NULL);
+         device->thread = NULL;
+@@ -1679,6 +1713,7 @@
      }
  
      SDL_LockMutex(device->lock);
@@ -128,7 +140,7 @@ diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
      SDL_SetAtomicInt(&device->shutdown, 0);  // ready to go again.
      SDL_BroadcastCondition(device->close_cond);  // release anyone waiting in SerializePhysicalDeviceClose; they'll still block until we release device->lock, though.
  
-@@ -1787,11 +1817,14 @@
+@@ -1787,11 +1822,14 @@
  {
      SerializePhysicalDeviceClose(device);  // make sure another thread that's closing didn't release the lock to let the device thread join...
  
@@ -144,7 +156,7 @@ diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
      if (SDL_GetAtomicInt(&device->zombie)) {
          return true;  // Braaaaaaaaains.
      }
-@@ -2425,7 +2458,24 @@
+@@ -2425,7 +2463,24 @@
          if (needs_migration) {
              // New default physical device not been opened yet? Open at the OS level...
              if (!OpenPhysicalAudioDevice(new_default_device, &spec)) {
@@ -182,7 +194,16 @@ diff --git a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
  
  // Backends should call this if the system default device changes.
  extern void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device);
-@@ -327,6 +329,9 @@
+@@ -153,6 +155,8 @@
+     void (*ThreadInit)(SDL_AudioDevice *device);   // Called by audio thread at start
+     void (*ThreadDeinit)(SDL_AudioDevice *device); // Called by audio thread at end
+     bool (*WaitDevice)(SDL_AudioDevice *device);
++    // Optional. Called after playback shutdown is set and before waiting for the thread.
++    void (*WakePlaybackDevice)(void);
+     bool (*PlayDevice)(SDL_AudioDevice *device, const Uint8 *buffer, int buflen); // buffer and buflen are always from GetDeviceBuf, passed here for convenience.
+     Uint8 *(*GetDeviceBuf)(SDL_AudioDevice *device, int *buffer_size);
+     bool (*WaitRecordingDevice)(SDL_AudioDevice *device);
+@@ -327,6 +331,9 @@
  
      // non-zero if this was a disconnected device and we're waiting for it to be decommissioned.
      SDL_AtomicInt zombie;
@@ -192,3 +213,30 @@ diff --git a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
  
      // true if this is a recording device instead of an playback device
      bool recording;
+diff --git a/src/audio/pulseaudio/SDL_pulseaudio.c b/src/audio/pulseaudio/SDL_pulseaudio.c
+--- a/src/audio/pulseaudio/SDL_pulseaudio.c
++++ b/src/audio/pulseaudio/SDL_pulseaudio.c
+@@ -415,6 +415,15 @@
+     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+ }
+ 
++static void PULSEAUDIO_WakePlaybackDevice(void)
++{
++    // Serialize the notification with WaitDevice's shutdown predicate and
++    // its atomic unlock-and-wait. The worker must not miss a shutdown wake.
++    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
++    PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
++    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
++}
++
+ // This function waits until it is possible to write a full sound buffer
+ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
+ {
+@@ -1212,6 +1221,7 @@
+     impl->OpenDevice = PULSEAUDIO_OpenDevice;
+     impl->PlayDevice = PULSEAUDIO_PlayDevice;
+     impl->WaitDevice = PULSEAUDIO_WaitDevice;
++    impl->WakePlaybackDevice = PULSEAUDIO_WakePlaybackDevice;
+     impl->GetDeviceBuf = PULSEAUDIO_GetDeviceBuf;
+     impl->CloseDevice = PULSEAUDIO_CloseDevice;
+     impl->DeinitializeStart = PULSEAUDIO_DeinitializeStart;

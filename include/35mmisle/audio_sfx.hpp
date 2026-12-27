@@ -53,6 +53,7 @@ public:
     // lane/playback. Explicit commands and the client callback are barriers.
     Error publish_volume(SoundHandle, std::uint16_t) noexcept;
     Error publish_pan(SoundHandle, std::uint8_t) noexcept;
+    Error publish_fx_mix(SoundHandle, std::uint8_t) noexcept;
     Error publish_spatial(SoundHandle, std::uint16_t volume, std::optional<std::uint8_t> pan) noexcept;
     // Serialized CPU allocation priority; affects subsequent allocation/steals.
     // Does not alter the published DSP task or retime the sound calendar.

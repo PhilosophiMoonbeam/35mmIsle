@@ -416,11 +416,12 @@ a::Error Session::global_sound_reverb(std::uint8_t value, bool current_only) noe
     for (auto& s : sounds_) {
         if (!player.active(s.handle)) continue;
         const auto mix = current_only ? value : static_cast<std::uint8_t>(std::min<unsigned>(s.parameters.reverb + value, 127));
-        const auto e = player.stage_fx_mix(s.handle, mix);
+        // A pending scene mix is a target, not a discrete voice command.
+        const auto e = player.publish_fx_mix(s.handle, mix);
         if (e != a::Error::none) return fail(e);
     }
     if (!current_only) global_reverb_ = value;
-    return sound_control(0, a::Error::none);
+    return a::Error::none;
 }
 int Session::playing_sound(unsigned slot) const noexcept { return slot < sounds_.size() ? sounds_[slot].playing : -1; }
 std::uint64_t Session::sound_request_serial(unsigned slot) const noexcept {

@@ -105,12 +105,13 @@ Error post(Context* context, PlayerId id, PlayerEvent event) noexcept {
     return Error::none;
 }
 
-constexpr unsigned gain_lane = 1, pan_lane = 2;
+constexpr unsigned gain_lane = 1, pan_lane = 2, fx_lane = 4;
 
 unsigned mix_lanes(PlayerEventKind kind) noexcept {
     switch (kind) {
     case PlayerEventKind::mix_volume: return gain_lane;
     case PlayerEventKind::mix_pan: return pan_lane;
+    case PlayerEventKind::mix_fx: return fx_lane;
     case PlayerEventKind::spatial_volume_pan: return gain_lane | pan_lane;
     default: return 0;
     }
@@ -127,7 +128,7 @@ Error publish_mix(Context* c, PlayerId id, const PlayerEvent& event) noexcept {
 
     auto& events = player->published_events;
     auto remaining = mix_lanes(event.kind);
-    std::array<std::size_t, 2> replaced{};
+    std::array<std::size_t, 2> replaced{}; // A publication spans at most gain and pan, or FX alone.
     std::size_t count = 0, split = events.size();
     auto keep = PlayerEventKind::mix_volume;
     for (std::size_t i = player->published_count; i != 0 && remaining; --i) {
@@ -288,6 +289,7 @@ Error apply_event(Context& context, CpuState& state, SfxCheckpoint& player,
         return control_result(sound, detail::pitch_voice(context, state, sound.descriptor,
                                                          sound.parameters.pitch, time));
     case PlayerEventKind::fx:
+    case PlayerEventKind::mix_fx:
         sound.desired.fx_mix = event.parameters.fx_mix;
         sound.parameters.fx_mix = event.parameters.fx_mix;
         return control_result(sound, detail::fx_voice(context, state, sound.descriptor,
@@ -395,6 +397,13 @@ Error SoundPlayer::publish_pan(SoundHandle handle, std::uint8_t pan) noexcept {
     if (pan > 127) return Error::invalid_parameter;
     PlayerEvent event{PlayerEventKind::mix_pan, handle};
     event.parameters.pan = pan;
+    return publish_mix(context_, id_, event);
+}
+
+Error SoundPlayer::publish_fx_mix(SoundHandle handle, std::uint8_t mix) noexcept {
+    if (mix > 127) return Error::invalid_parameter;
+    PlayerEvent event{PlayerEventKind::mix_fx, handle};
+    event.parameters.fx_mix = mix;
     return publish_mix(context_, id_, event);
 }
 

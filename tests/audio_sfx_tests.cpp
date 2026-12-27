@@ -218,7 +218,7 @@ void bounded_publication() {
 
 void overlapping_mix_targets_keep_the_unchanged_lane() {
     f::Fixture fixture;
-    author_envelope(fixture, 0, -1, 6000);
+    author_envelope(fixture, 80000, 80000, 6000);
     const auto bank = fixture.decode();
     auto made = bank ? service(bank.asset, 1) : a::ServiceResult{};
     if (!made) { check(false, "mixed targets fixture creates"); return; }
@@ -232,31 +232,66 @@ void overlapping_mix_targets_keep_the_unchanged_lane() {
     auto player = audio.player(id);
     s::SoundHandle voice{};
     a::TaskView task{};
-    if (player.stage_start(sound, {}, voice) != a::Error::none || player.stage() != a::Error::none ||
+    if (player.stage_start(sound, {.pan = 0}, voice) != a::Error::none || player.stage() != a::Error::none ||
         audio.build({1, 0, 512}, task) != a::Error::none) {
         check(false, "mixed targets fixture starts one voice"); return;
     }
     retire(audio, task);
 
-    // Ambient gain+pan and a global gain fade target the same playback.
+    if (player.publish_fx_mix(voice, 16) != a::Error::none ||
+        player.publish_fx_mix(voice, 32) != a::Error::none ||
+        player.stage_fx_mix(voice, 64) != a::Error::none || player.stage() != a::Error::none ||
+        player.publish_fx_mix(voice, 96) != a::Error::none ||
+        player.stage_stop(voice) != a::Error::none || player.stage() != a::Error::none ||
+        player.publish_fx_mix(voice, 127) != a::Error::none ||
+        audio.build({2, 0, 512}, task) != a::Error::none) {
+        check(false, "FX targets and explicit barriers reach the same callback"); return;
+    }
+    // At 16 ms this 80 ms attack advances roughly eightfold per retarget.
+    // Two continuous FX targets, the explicit FX, and Stop set the release
+    // origin. Applying the superseded 16 or losing any pre-Stop event changes
+    // that origin even though the final wet send is still the same.
+    int release_left = -1;
+    bool fully_wet = false;
+    const auto words = audio.rdram_words();
+    for (auto address = task.command_address; address < task.command_address + task.command_bytes; address += 8) {
+        const auto word = words[address / 4];
+        if ((word & 0xffff0000u) == 0x09060000u)
+            release_left = static_cast<int>(word & 0xffffu);
+        if (word == 0x09080000u && words[address / 4 + 1] == 0x7fffu)
+            fully_wet = true;
+    }
+    check(mix_targets(audio, task) == std::array{0, 0} && release_left >= 2048 && release_left <= 8192 &&
+          fully_wet, "explicit FX and Stop preserve the attack-to-release origin and the final wet send");
+    retire(audio, task);
+
+    if (player.stage_start(sound, {}, voice) != a::Error::none || player.stage() != a::Error::none ||
+        audio.build({3, 0, 512}, task) != a::Error::none) {
+        check(false, "mixed targets fixture starts a fresh voice after the release"); return;
+    }
+    retire(audio, task);
+
+    // Ambient gain+pan, a global gain fade, and reverb target the same playback.
     for (unsigned i = 0; i < s::SoundPlayer::event_capacity; ++i) {
         if (player.publish_spatial(voice, 23000, static_cast<std::uint8_t>(i)) != a::Error::none ||
-            player.publish_volume(voice, 16000) != a::Error::none) {
-            check(false, "interleaved ambient and fade targets fit despite a stalled callback"); return;
+            player.publish_volume(voice, 16000) != a::Error::none ||
+            player.publish_fx_mix(voice, 64) != a::Error::none) {
+            check(false, "interleaved ambient, fade and FX targets fit despite a stalled callback"); return;
         }
     }
-    if (audio.build({2, 0, 512}, task) != a::Error::none) {
-        check(false, "mixed gain and pan reach the resumed callback"); return;
+    if (audio.build({4, 0, 512}, task) != a::Error::none) {
+        check(false, "mixed gain, pan and FX reach the resumed callback"); return;
     }
-    check(hard_right_targets(audio, task), "global gain preserves the latest ambient pan");
+    check(hard_right_targets(audio, task), "global gain and FX preserve the latest ambient pan");
     retire(audio, task);
 
     if (player.publish_spatial(voice, 0, 0) != a::Error::none ||
         player.publish_pan(voice, 127) != a::Error::none ||
-        audio.build({3, 0, 512}, task) != a::Error::none) {
-        check(false, "pan-only override does not discard a pending spatial mute"); return;
+        player.publish_fx_mix(voice, 32) != a::Error::none ||
+        audio.build({5, 0, 512}, task) != a::Error::none) {
+        check(false, "pan and FX overrides reach the resumed callback"); return;
     }
-    check(mix_targets(audio, task) == std::array{0, 0}, "pan-only override keeps the spatial mute");
+    check(mix_targets(audio, task) == std::array{0, 0}, "pan and FX overrides keep the spatial mute");
     retire(audio, task);
 
     for (std::size_t i = 1; i < s::SoundPlayer::event_capacity; ++i)
@@ -265,7 +300,7 @@ void overlapping_mix_targets_keep_the_unchanged_lane() {
           "old spatial target fits behind the staged explicit commands");
     check(player.publish_volume(voice, 0) == a::Error::event_capacity,
           "splitting a combined target in a full queue rejects the change");
-    if (audio.build({4, 0, 512}, task) != a::Error::none) {
+    if (audio.build({6, 0, 512}, task) != a::Error::none) {
         check(false, "full publication remains consumable after a rejected split"); return;
     }
     check(hard_right_targets(audio, task), "rejected split preserves both original gain and pan");

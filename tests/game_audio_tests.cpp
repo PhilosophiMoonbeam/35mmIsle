@@ -831,51 +831,125 @@ void paired_sound_ramps_survive_output_backpressure() {
           session.sound_request_serial(voice) == 0, "queued Stop and held PCM retire in the normal resume path");
 }
 
-void global_sound_fade_survives_output_backpressure(bool current_only) {
+void global_sound_fade_survives_output_backpressure(bool current_only, bool warm) {
     Consumer sink;
     sink.limit = 1024;
     auto made = make(sink);
-    if (!made) { check(false, "global SFX fade fixture initializes"); return; }
+    if (!made) { check(false, "global SFX mix fixture initializes"); return; }
     auto& session = *made.session;
-    std::array<unsigned, 4> voices{};
-    for (auto& voice : voices) {
+    constexpr std::uint8_t base_reverb = 19, high_reverb = 88, final_reverb = 47;
+    std::array<std::uint64_t, g::sound_slots> requests{};
+    for (unsigned voice = 0; voice < requests.size(); ++voice) {
         int slot = -1;
-        if (session.play_sound(0, {}, slot) != a::Error::none || slot < 0) {
-            check(false, "global SFX fade starts all four voices"); return;
+        const auto reverb = voice + 1 == requests.size() ? high_reverb : base_reverb;
+        if (session.play_sound(0, {.reverb = reverb}, slot) != a::Error::none || slot != static_cast<int>(voice)) {
+            check(false, "global SFX mix requests all ten source voices"); return;
         }
-        voice = static_cast<unsigned>(slot);
+        requests[voice] = session.sound_request_serial(voice);
     }
+
     std::uint64_t tick = 0;
     const auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 16666667); };
-    for (unsigned i = 0; i < 6; ++i) if (!step()) return;
+    if (warm) {
+        for (unsigned i = 0; i < 6; ++i) if (!step()) return;
+        ++tick;
+        if (session.retrace(tick, tick * 16666667) != a::Error::none || session.submit() != a::Error::none) {
+            check(false, "warm SFX transfers preceding PCM before taking the held lease"); return;
+        }
+    }
+    // Cold bootstrap builds before any retrace. The first retrace publishes the
+    // ten Starts behind this completed PCM lease, without a renderer callback.
+    a::TaskView held;
+    if (session.build(held) != a::Error::none || held.token.serial == 0) {
+        check(false, "global SFX mix builds the original PCM task"); return;
+    }
+    cpu_complete(session, held, true);
     sink.limit = 0;
-    if (!step()) return;
     const auto before = session.accepted_frames();
     const auto epoch = session.source_frame_epoch();
-    check(before != 0 && session.service().has_lease(), "global SFX fade starts with retained completed PCM");
-    for (unsigned i = 0; i < 128; ++i) {
-        const auto error = session.global_sound_volume(static_cast<std::uint8_t>(127 - i), current_only);
+    if (!step() || !step()) return;
+    check(session.service().has_lease() && session.source_frame_epoch() == epoch &&
+          session.accepted_frames() == before && sink.offered_frames == held.frame_count,
+          "global SFX controls start with completed PCM blocked at the consumer");
+
+    constexpr unsigned resets = 6;
+    constexpr auto twists = a::sfx::SoundPlayer::event_capacity + 1;
+    for (std::size_t i = 0; i < resets + twists; ++i) {
+        const bool reset = i < resets;
+        const bool last = i + 1 == resets + twists;
+        const std::uint8_t reverb = reset ? 0 : last ? final_reverb : i % 2 == 0 ? 13 : 29;
+        const std::uint8_t volume = reset ? 127 : last ? 93 : i % 2 == 0 ? 36 : 109;
+        // Ordinary scene resets are persistent; exercise both modes for the
+        // changing mix after those six real reverb/volume pairs.
+        const auto reverb_error = session.global_sound_reverb(reverb, !reset && current_only);
+        const auto error = reverb_error == a::Error::none
+            ? session.global_sound_volume(volume, !reset && current_only) : reverb_error;
         if (error != a::Error::none) {
-            std::cerr << "global SFX fade current_only=" << current_only << " failed on update " << i + 1
+            std::cerr << "global SFX " << (reset ? "scene reset " : "mix update ") << (reset ? i + 1 : i + 1 - resets)
+                      << " warm=" << warm << " current_only=" << current_only
+                      << " control=" << (reverb_error == a::Error::none ? "volume" : "reverb")
                       << " event_capacity=" << (error == a::Error::event_capacity) << '\n';
-            check(false, "global SFX fades must not exhaust events while output is blocked");
+            check(false, "global SFX mix must not exhaust events while output is blocked");
             session.abandon_pcm(); return;
         }
         if (!step()) return;
     }
+    bool same_requests = true;
+    for (unsigned voice = 0; voice < requests.size(); ++voice)
+        same_requests &= requests[voice] != 0 && session.sound_request_serial(voice) == requests[voice];
     check(session.source_frame_epoch() == epoch && session.accepted_frames() == before &&
-          std::all_of(voices.begin(), voices.end(), [&](unsigned voice) { return session.sound_request_serial(voice) != 0; }),
-          "global fade updates preserve active playbacks and the original PCM lease");
+          session.service().has_lease() && same_requests,
+          "scene mix updates preserve all playback requests and the original PCM lease");
+
     sink.limit = 1024;
-    if (!step()) return;
-    check(session.source_frame_epoch() > epoch && session.accepted_frames() > before,
-          "playback advances after the retained PCM is submitted");
-    check(session.stop() == a::Error::none, "global fade accepts normal shutdown after resuming");
+    const auto submissions = sink.submissions;
+    if (session.submit() != a::Error::none || session.service().has_lease() ||
+        session.accepted_frames() != before + held.frame_count || sink.submissions != submissions + 1) {
+        check(false, "the original PCM transfers completely when output resumes"); return;
+    }
+    const auto resumed = session.accepted_frames();
+    check(sink.storage[before * 2] == -1 && sink.storage[before * 2 + 1] == -4 &&
+          session.submit() == a::Error::none && session.accepted_frames() == resumed &&
+          sink.submissions == submissions + 1,
+          "the resume transfers the original stereo sentinels and never submits the retained block twice");
+    check(session.service().voices_retired() == !warm,
+          "before the resumed callback, cold starts remain parked and warm voices remain bound");
+
+    a::TaskView task;
+    if (session.build(task) != a::Error::none || task.token.serial == 0) {
+        check(false, "the first resumed build runs the real SFX callbacks"); return;
+    }
+    // AUX SETVOL carries complementary dry/wet coefficients. Persistent
+    // reverb adds the request's authored mix, saturating the final voice;
+    // current-only overwrites both authored mixes.
+    const auto table = f::coefficients().pan;
+    const unsigned mix = current_only ? final_reverb : base_reverb + final_reverb;
+    const auto words = session.service().rdram_words().subspan(task.command_address / 4, task.command_bytes / 4);
+    unsigned aux = 0, effective = 0, saturated = 0;
+    for (std::size_t word = 0; word + 1 < words.size(); word += 2) {
+        if ((words[word] & 0xffff0000u) != 0x09080000u) continue;
+        ++aux;
+        const auto dry = words[word] & 65535u;
+        const auto wet = words[word + 1];
+        if (dry == table[mix] && wet == table[127 - mix]) ++effective;
+        if (dry == table[127] && wet == table[0]) ++saturated;
+    }
+    check(aux == requests.size() && saturated == (current_only ? 0u : 1u) && effective + saturated == aux,
+          "all resumed sources render only the last global reverb into real AUX commands");
+    cpu_complete(session, task);
+    ++tick;
+    check(session.retrace(tick, tick * 16666667) == a::Error::none && session.submit() == a::Error::none &&
+          session.source_frame_epoch() > epoch && session.accepted_frames() == resumed + task.frame_count &&
+          session.state() == g::Session::State::ready && !session.service().voices_retired(),
+          "resumed SFX renders and submits the next ordinary source block");
+    check(session.stop() == a::Error::none, "global SFX mix accepts normal shutdown after resuming");
     for (unsigned i = 0; i < 16 && session.state() != g::Session::State::draining; ++i)
         if (!step()) return;
+    check(session.state() == g::Session::State::draining && session.service().voices_retired() &&
+          !session.service().has_lease(), "resumed voices and PCM retire before drain");
     sink.state = g::Output::State::drained;
     check(session.poll_drain() == a::Error::none && session.state() == g::Session::State::drained && sink.finishes == 1,
-          "global fade finishes an orderly drain after playback resumes");
+          "global SFX mix finishes an orderly drain after playback resumes");
 }
 
 void stop_restart_and_drain() {
@@ -1312,7 +1386,8 @@ int main() {
     rainbow_mix_survives_output_backpressure(false); rainbow_mix_survives_output_backpressure(true);
     scene_bgm_resets_survive_output_backpressure();
     paired_sound_ramps_survive_output_backpressure();
-    global_sound_fade_survives_output_backpressure(false); global_sound_fade_survives_output_backpressure(true);
+    global_sound_fade_survives_output_backpressure(false, false); global_sound_fade_survives_output_backpressure(true, false);
+    global_sound_fade_survives_output_backpressure(false, true); global_sound_fade_survives_output_backpressure(true, true);
     repeated_sfx_cancellation_preserves_owned_pcm();
     tempo_follows_the_requested_song(); tempo_checks_a_published_binding_after_cancellation();
     stop_retargets_the_natural_release();

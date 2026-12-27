@@ -145,8 +145,12 @@ nonzero explicit physical requests remain enumeration-validated, pinned and
 fail-closed without fallback. Default playback retains the logical SDL handle
 while SDL migrates its physical backing. If no playback endpoints remain after
 removal, the run fails instead of reporting successful submission or drain to
-SDL's discarded output. Its diagnostic physical ID is zero, meaning unspecified,
-and its name/format fields are opening snapshots.
+SDL's discarded output. The pinned Linux SDL build also refuses to open playback
+on an already lost endpoint. PulseAudio termination of the active playback stream
+fails that run and releases it without waiting for more output, even when other
+sinks remain. Removing a sink can still migrate playback to a healthy replacement,
+including when PulseAudio's own stream rescue is disabled. The diagnostic physical
+ID is zero, meaning unspecified; name and format are opening snapshots.
 
 The native transport regression passes actual SDL dummy PCM queue, backpressure,
 flush/drain, retained-reference and invalid-explicit-device checks. A separate

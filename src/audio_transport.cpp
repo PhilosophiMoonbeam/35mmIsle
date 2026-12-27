@@ -146,7 +146,7 @@ bool SdlAudioOutput::open(Config config) noexcept {
     watching_ = true;
     const SDL_AudioDeviceID selected = config.physical_device ?
         config.physical_device : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
-    if (config.physical_device) {
+    {
         int count = 0;
         SDL_AudioDeviceID* devices = SDL_GetAudioPlaybackDevices(&count);
         if (!devices) {
@@ -154,14 +154,18 @@ bool SdlAudioOutput::open(Config config) noexcept {
             cleanup();
             return false;
         }
-        bool found = false;
-        for (int i = 0; i < count; ++i) found = found || devices[i] == selected;
+        const bool found = config.physical_device ?
+            std::find(devices, devices + count, selected) != devices + count : count != 0;
         SDL_free(devices);
         if (!found) {
-            fail(ErrorKind::unavailable_device, "select physical playback device", "Requested physical endpoint is not enumerated; no fallback attempted");
+            fail(ErrorKind::unavailable_device, "select playback device", config.physical_device ?
+                 "Requested physical endpoint is not enumerated; no fallback attempted" :
+                 "No playback endpoints are enumerated for the system default");
             cleanup();
             return false;
         }
+    }
+    if (config.physical_device) {
         info_.physical_device = selected;
         watched_physical_.store(selected, std::memory_order_release);
     }

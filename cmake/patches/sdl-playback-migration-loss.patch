@@ -1,7 +1,150 @@
 diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
 --- a/src/audio/SDL_audio.c
 +++ b/src/audio/SDL_audio.c
-@@ -2425,7 +2425,24 @@
+@@ -737,9 +737,9 @@
+ }
+ 
+ // Called when a device is removed from the system, or it fails unexpectedly, from any thread, possibly even the audio device's thread.
+-static void SDLCALL SDL_AudioDeviceDisconnected_OnMainThread(void *userdata)
+-{
+-    SDL_AudioDevice *device = (SDL_AudioDevice *) userdata;
++// Called with the physical device held; releases it before returning.
++static void AudioDeviceDisconnectedLocked(SDL_AudioDevice *device, bool stop_default_playback)
++{
+     SDL_assert(device != NULL);
+ 
+     // Save off removal info in a list so we can send events for each, next
+@@ -749,8 +749,6 @@
+     SDL_PendingAudioDeviceEvent pending;
+     pending.next = NULL;
+     SDL_PendingAudioDeviceEvent *pending_tail = &pending;
+-
+-    ObtainPhysicalAudioDeviceObj(device);
+ 
+     SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+     const SDL_AudioDeviceID devid = device->instance_id;
+@@ -770,13 +768,17 @@
+         device->RecordDevice = ZombieRecordDevice;
+         device->FlushRecording = ZombieFlushRecording;
+ 
+-        // on default devices, dump any logical devices that explicitly opened this device. Things that opened the system default can stay.
+-        // on non-default devices, dump everything.
+-        // (by "dump" we mean send a REMOVED event; the zombie will keep consuming audio data for these logical devices until explicitly closed.)
++    }
++
++    if (first_disconnect || stop_default_playback) {
+         for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
+-            if (!is_default_device || !logdev->opened_as_default) {  // if opened as a default, leave it on the zombie device for later migration.
++            // Ordinary hotplug leaves default streams in place pending migration.
++            // A terminated playback stream on a still-selected physical device
++            // has no replacement to migrate to; stop those logical users too.
++            const bool left_for_migration = is_default_device && logdev->opened_as_default;
++            if (left_for_migration ? stop_default_playback : first_disconnect) {
+                 SDL_PendingAudioDeviceEvent *p = (SDL_PendingAudioDeviceEvent *) SDL_malloc(sizeof (SDL_PendingAudioDeviceEvent));
+-                if (p) {  // if this failed, no event for you, but you have deeper problems anyhow.
++                if (p) {
+                     p->type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+                     p->devid = logdev->instance_id;
+                     p->next = NULL;
+@@ -785,7 +787,9 @@
+                 }
+             }
+         }
+-
++    }
++
++    if (first_disconnect) {
+         SDL_PendingAudioDeviceEvent *p = (SDL_PendingAudioDeviceEvent *) SDL_malloc(sizeof (SDL_PendingAudioDeviceEvent));
+         if (p) {  // if this failed, no event for you, but you have deeper problems anyhow.
+             p->type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+@@ -798,23 +802,48 @@
+ 
+     ReleaseAudioDevice(device);
+ 
++    if (pending.next) {
++        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
++        SDL_assert(current_audio.pending_events_tail != NULL);
++        SDL_assert(current_audio.pending_events_tail->next == NULL);
++        current_audio.pending_events_tail->next = pending.next;
++        current_audio.pending_events_tail = pending_tail;
++        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
++    }
++
+     if (first_disconnect) {
+-        if (pending.next) {  // NULL if event is disabled or disaster struck.
+-            SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+-            SDL_assert(current_audio.pending_events_tail != NULL);
+-            SDL_assert(current_audio.pending_events_tail->next == NULL);
+-            current_audio.pending_events_tail->next = pending.next;
+-            current_audio.pending_events_tail = pending_tail;
+-            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+-        }
+-
+         UnrefPhysicalAudioDevice(device);
+     }
+-
+-    // We always ref this in SDL_AudioDeviceDisconnected(), so if multiple attempts
+-    // to disconnect are queued, the pointer stays valid until the last one comes
+-    // through.
+-    UnrefPhysicalAudioDevice(device);
++}
++
++static void SDLCALL SDL_AudioDeviceDisconnected_OnMainThread(void *userdata)
++{
++    SDL_AudioDevice *device = (SDL_AudioDevice *)userdata;
++    ObtainPhysicalAudioDeviceObj(device);
++    AudioDeviceDisconnectedLocked(device, false);
++    UnrefPhysicalAudioDevice(device);  // taken when this callback was queued
++}
++
++static void SDLCALL SDL_AudioPlaybackStreamLost_OnMainThread(void *userdata)
++{
++    if (!SDL_GetCurrentAudioDriver()) {
++        return;  // EVENTS can remain initialized after AUDIO quits.
++    }
++    SDL_AudioDevice *device = ObtainPhysicalAudioDevice((SDL_AudioDeviceID)(uintptr_t)userdata);
++    if (device && !SDL_GetAtomicInt(&device->shutdown) && device->currently_opened &&
++        SDL_CompareAndSwapAtomicInt(&device->playback_loss_pending, 1, 0)) {
++        AudioDeviceDisconnectedLocked(device, true);
++    } else {
++        ReleaseAudioDevice(device);
++    }
++}
++
++void SDL_AudioPlaybackStreamLost(SDL_AudioDevice *device)
++{
++    // The backend holds its playback lifetime while publishing this bit. The
++    // callback carries only an identity, not a pointer into a retired backend.
++    SDL_SetAtomicInt(&device->playback_loss_pending, 1);
++    SDL_RunOnMainThread(SDL_AudioPlaybackStreamLost_OnMainThread, (void *)(uintptr_t)device->instance_id, false);
+ }
+ 
+ void SDL_AudioDeviceDisconnected(SDL_AudioDevice *device)
+@@ -1679,6 +1708,7 @@
+     }
+ 
+     SDL_LockMutex(device->lock);
++    SDL_SetAtomicInt(&device->playback_loss_pending, 0);  // cannot notify a later opening
+     SDL_SetAtomicInt(&device->shutdown, 0);  // ready to go again.
+     SDL_BroadcastCondition(device->close_cond);  // release anyone waiting in SerializePhysicalDeviceClose; they'll still block until we release device->lock, though.
+ 
+@@ -1787,11 +1817,14 @@
+ {
+     SerializePhysicalDeviceClose(device);  // make sure another thread that's closing didn't release the lock to let the device thread join...
+ 
++    if (!device->recording && (SDL_GetAtomicInt(&device->zombie) || SDL_GetAtomicInt(&device->playback_loss_pending))) {
++        return SDL_SetError("Playback device was lost and cannot accept a new or migrated stream");
++    }
+     if (device->currently_opened) {
+         return true;  // we're already good.
+     }
+ 
+-    // Just pretend to open a zombie device. It can still collect logical devices on a default device under the assumption they will all migrate when the default device is officially changed.
++    // Default recording devices can still collect logical devices pending migration.
+     if (SDL_GetAtomicInt(&device->zombie)) {
+         return true;  // Braaaaaaaaains.
+     }
+@@ -2425,7 +2458,24 @@
          if (needs_migration) {
              // New default physical device not been opened yet? Open at the OS level...
              if (!OpenPhysicalAudioDevice(new_default_device, &spec)) {
@@ -27,3 +170,25 @@ diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
              }
          }
  
+diff --git a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -72,6 +72,8 @@
+ /* Backends should call this if an opened audio device is lost.
+    This can happen due to i/o errors, or a device being unplugged, etc. */
+ extern void SDL_AudioDeviceDisconnected(SDL_AudioDevice *device);
++// Terminal loss of an active playback stream, not a physical hotplug transition.
++extern void SDL_AudioPlaybackStreamLost(SDL_AudioDevice *device);
+ 
+ // Backends should call this if the system default device changes.
+ extern void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device);
+@@ -327,6 +329,9 @@
+ 
+     // non-zero if this was a disconnected device and we're waiting for it to be decommissioned.
+     SDL_AtomicInt zombie;
++
++    // A terminal playback receipt for the current backend opening only.
++    SDL_AtomicInt playback_loss_pending;
+ 
+     // true if this is a recording device instead of an playback device
+     bool recording;

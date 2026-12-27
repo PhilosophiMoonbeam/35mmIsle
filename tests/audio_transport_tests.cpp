@@ -499,15 +499,16 @@ void routing() {
     std::cout << "ROUTING_PASS" << std::endl;
 }
 
-void wait_for_removal(SDL_AudioDeviceID physical, bool recording) {
+void wait_for_removal(SDL_AudioDeviceID device, bool recording,
+                      const char* message = "SDL did not report removal of the expected physical endpoint") {
     until([&] {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
-                event.adevice.recording == recording && event.adevice.which == physical) return true;
+                event.adevice.recording == recording && event.adevice.which == device) return true;
         }
         return false;
-    }, "SDL did not report removal of the expected physical endpoint");
+    }, message);
 }
 
 SDL_AudioDeviceID physical_named(std::string_view name, bool recording) {
@@ -604,6 +605,77 @@ void pulse_daemon_loss() {
     require(closed.failed && closed.disposition == Output::CloseDisposition::aborted,
             "daemon loss must close as failed and aborted");
     std::cout << "PULSE_DAEMON_LOSS_PASS" << std::endl;
+}
+
+void pulse_active_stream_loss() {
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
+            "active stream loss requires the isolated PulseAudio backend");
+    require(named(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "IsleFirst") &&
+            physical_named("IsleFallback", false) != 0,
+            "active stream loss needs the selected default and an alternate endpoint");
+
+    Output output;
+    opened(output);
+    const auto logical = output.info().logical_device;
+    require(named(logical, "IsleFirst"), "logical output belongs to the selected default");
+    submit_and_consume(output);
+    until([&] {
+        const auto live = output.query();
+        require(live && live.accepted_source_frames == 256, "actual Pulse playback must remain healthy before stream loss");
+        return live.queued_source_frames < 256;
+    }, "Pulse playback did not consume the submitted PCM");
+    std::cout << "PULSE_ACTIVE_STREAM_LIVE" << std::endl;
+    const auto loss = command();
+    if (loss == "UNPLUG_NO_RESCUE") {
+        until([&] { return named(logical, "IsleFallback"); },
+              "SDL must migrate even when the lost physical sink's input was killed");
+        const auto queue = output.query();
+        require(queue && queue.accepted_source_frames == 256 &&
+                output.info().logical_device == logical,
+                "migration must preserve healthy logical ownership and the accepted frame count");
+        constexpr std::array<std::int16_t, 2> pcm{2050, -2400};
+        require(output.try_submit(pcm) == Output::Submit::accepted, "playback after real fallback migration");
+        finish(output, 257);
+        std::cout << "PULSE_UNPLUG_NO_RESCUE_PASS" << std::endl;
+        return;
+    }
+    if (loss == "CLOSE_REOPEN" || loss == "CLOSE_AUDIO") {
+        // No event pumping between the real backend loss and retirement.
+        // Events survive audio teardown and must not poison a subsequent open.
+        require(output.close().disposition == Output::CloseDisposition::aborted,
+                "an unflushed closing stream cannot earn drain credit");
+        if (loss == "CLOSE_AUDIO") {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            SDL_PumpEvents();
+            require(SDL_InitSubSystem(SDL_INIT_AUDIO), SDL_GetError());
+        }
+        opened(output);
+        require(named(output.info().logical_device, "IsleFirst") && output.info().logical_device != logical,
+                "fresh playback must acquire a new logical owner on the still present sink");
+        SDL_PumpEvents();
+        submit_and_consume(output);
+        finish(output, 256);
+        std::cout << "PULSE_ACTIVE_STREAM_REOPEN_PASS" << std::endl;
+        return;
+    }
+    require(loss == "INPUT_KILLED", "expected confirmed termination of the private Pulse playback stream");
+
+    wait_for_removal(logical, false, "SDL did not report removal of the terminated logical Pulse device");
+    constexpr std::array<std::int16_t, 2> pcm{1200, -2300};
+    require(output.try_submit(pcm) == Output::Submit::error && output.state() == Output::State::failed &&
+            output.error().kind == Output::ErrorKind::disconnected &&
+            std::string_view(output.error().operation.data()) == "SDL_EVENT_AUDIO_DEVICE_REMOVED" &&
+            !output.query() && !output.finish_input() && output.poll_drain() == Output::Drain::error,
+            "a killed Pulse stream must reject new PCM and cannot earn stream drain credit");
+
+    std::cout << "PULSE_ACTIVE_STREAM_REMOVED" << std::endl;
+    require(command() == "CLOSE", "fixture must inspect the private server with the failed output still open");
+    const auto start = std::chrono::steady_clock::now();
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted &&
+            std::chrono::steady_clock::now() - start < std::chrono::seconds(2),
+            "closing the dead Pulse stream must promptly fail and abort");
+    std::cout << "PULSE_ACTIVE_STREAM_LOSS_PASS" << std::endl;
 }
 
 void pulse_failed_default_migration() {
@@ -753,6 +825,14 @@ void last_default_loss() {
     const bool empty = devices && devices[0] == 0;
     SDL_free(devices);
     require(empty, "there must be no surviving playback endpoint");
+    // Keep the original output open: its logical device may still hold SDL's
+    // disconnected physical device alive, but it must not admit a second run.
+    Output second;
+    require(!second.open({32006, 256, 0}) && second.info().logical_device == 0 &&
+            second.error().kind == Output::ErrorKind::unavailable_device &&
+            std::string_view(second.error().operation.data()) == "select playback device" &&
+            second.error().message[0] != '\0',
+            "opening the lost disk default must report SDL failure before admitting PCM");
     require(output.try_submit(pcm) == Output::Submit::error &&
             output.error().kind == Output::ErrorKind::disconnected && !output.query() &&
             !output.finish_input() && output.poll_drain() == Output::Drain::error,
@@ -784,12 +864,14 @@ int main(int argc, char** argv) {
         const bool pulse_directions = option == "--pulse-direction-removal";
         const bool pulse_replace = option == "--pulse-replace-default";
         const bool pulse_daemon = option == "--pulse-daemon-loss";
+        const bool pulse_active_stream = option == "--pulse-active-stream-loss";
         const bool pulse_failed_migration = option == "--pulse-failed-default-migration";
         const bool use_dummy = argc == 1;
         require(use_dummy || route || migrate || pulse_loss || pulse_directions || pulse_replace || pulse_daemon ||
-                pulse_failed_migration, "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
+                pulse_active_stream || pulse_failed_migration,
+                "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
                 "--pulse-direction-removal|--pulse-replace-default|--pulse-daemon-loss|"
-                "--pulse-failed-default-migration|--default-loss (Linux)]");
+                "--pulse-active-stream-loss|--pulse-failed-default-migration|--default-loss (Linux)]");
         if (use_dummy) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
@@ -802,6 +884,7 @@ int main(int argc, char** argv) {
         else if (pulse_directions) pulse_direction_removal();
         else if (pulse_replace) pulse_replace_default();
         else if (pulse_daemon) pulse_daemon_loss();
+        else if (pulse_active_stream) pulse_active_stream_loss();
         else if (pulse_failed_migration) pulse_failed_default_migration();
         else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";

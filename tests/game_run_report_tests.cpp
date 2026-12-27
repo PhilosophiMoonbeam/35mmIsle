@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -15,6 +16,13 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#endif
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace report = isle::game_run_report;
@@ -1045,6 +1053,58 @@ void output_refuses_existing_fifo_and_symlink_destinations() {
             "repeat terminal serialization overwrote its prior evidence");
     }
 }
+#if defined(__linux__)
+void file_size_refusal_retains_partial_terminal_evidence() {
+    constexpr std::size_t limit = 31;
+    for (const bool has_save : {false, true}) {
+        Trace trace;
+        if (has_save) {
+            Publications publications;
+            trace.entry(ISLE_APPLICATION_ENTRY_OAKS_LAB, 13, 8, publications.terminal());
+        } else {
+            trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8); trace.present();
+        }
+        trace.close();
+
+        PrivateDirectory complete, refused;
+        const auto document = write_report(trace.recorder, complete.path);
+        const auto child = fork();
+        require(child >= 0, "cannot fork terminal file-size writer");
+        if (child == 0) {
+            struct sigaction reset_action{};
+            reset_action.sa_handler = SIG_DFL;
+            sigset_t signal{};
+            const rlimit cap{limit, limit};
+            if (prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) || sigemptyset(&reset_action.sa_mask) ||
+                sigaction(SIGXFSZ, &reset_action, nullptr) ||
+                sigemptyset(&signal) || sigaddset(&signal, SIGXFSZ) ||
+                sigprocmask(SIG_UNBLOCK, &signal, nullptr) || setrlimit(RLIMIT_FSIZE, &cap))
+                _exit(2);
+            std::array<char, 512> error{};
+            const auto expected = has_save ? "cannot publish whole immutable terminal Save image" :
+                "bounded terminal report write/flush/close failed; partial outputs retained";
+            _exit(!trace.recorder.write(refused.path, error) && std::string_view(error.data()) == expected ? 0 : 3);
+        }
+        int status = 0;
+        pid_t waited;
+        do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+        require(waited == child, "cannot reap terminal file-size writer");
+        require(!WIFSIGNALED(status) || WTERMSIG(status) != SIGXFSZ, "terminal writer died from SIGXFSZ");
+        require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "terminal writer did not return bounded output failure");
+        const auto partial = text(refused.path / "report.json");
+        if (has_save) {
+            const auto full_save = text(complete.path / "terminal-save.bin");
+            require(partial.empty() && full_save.size() > limit &&
+                text(refused.path / "terminal-save.bin") == full_save.substr(0, limit),
+                "partial immutable Save bytes or empty reserved report were lost");
+        } else {
+            require(document.size() > limit && partial == document.substr(0, limit) &&
+                !fs::exists(refused.path / "terminal-save.bin"), "partial terminal JSON bytes were lost or fabricated");
+        }
+        require(!fs::exists(refused.path / "boot-load.bin"), "failed output invented Boot evidence");
+    }
+}
+#endif
 void epoch_exhaustion_cannot_bypass_actual_final_host_shutdown() {
     report::Recorder recorder(report::Purpose::campaign);
     for (std::uint64_t epoch = 1; epoch <= report::boundary_capacity; ++epoch) {
@@ -1114,6 +1174,9 @@ int main() try {
     boot_ready_requires_actual_owning_load_and_continue();
     postjoin_all_host_receipts_gate_readability_and_output();
     output_refuses_existing_fifo_and_symlink_destinations();
+#if defined(__linux__)
+    file_size_refusal_retains_partial_terminal_evidence();
+#endif
     bounded_exhaustion_stays_negative_without_changing_caller();
     epoch_exhaustion_cannot_bypass_actual_final_host_shutdown();
     std::cout << "isolated terminal recorder semantic regressions passed; not Runtime qualification\n";

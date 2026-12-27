@@ -14,12 +14,11 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#include "linux_file_size_guard.hpp"
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
-#include <signal.h>
 #include <sys/file.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #else
@@ -138,38 +137,10 @@ StoreError write_temporary(NativeFile& file, const EnvelopeHeader& header, Image
         return write_complete(file, image.bytes());
     };
 #if defined(__linux__)
-    // Exceeding RLIMIT_FSIZE sends SIGXFSZ to the writing thread as well
-    // as returning EFBIG. Keep the process's disposition and other threads
-    // unchanged so a refused Save takes the usual pre-install cleanup path.
-    sigset_t signals{}, previous{}, pending{};
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGXFSZ);
-    if (const int error = pthread_sigmask(SIG_BLOCK, &signals, &previous))
-        return io_error(StorePhase::write_temporary, error);
-    StoreError result;
-    if (sigpending(&pending) != 0) {
-        result = io_error(StorePhase::write_temporary, native_error());
-    } else {
-        const bool caller_pending = sigismember(&pending, SIGXFSZ) == 1;
-        if (caller_pending) {
-            // The caller's signal may be process-pending, whereas the write
-            // would enqueue a separate thread-pending SIGXFSZ. Avoid a write
-            // already known to exceed the file limit without taking either.
-            struct rlimit limit{};
-            if (getrlimit(RLIMIT_FSIZE, &limit) != 0)
-                result = io_error(StorePhase::write_temporary, native_error());
-            else if (limit.rlim_cur < header.size() + image.bytes().size())
-                result = io_error(StorePhase::write_temporary, EFBIG);
-        }
-        if (!result) result = write();
-        if (result.native_error == EFBIG && !caller_pending) {
-            // Filesystem EFBIG need not generate a signal; never wait for one.
-            const timespec now{};
-            while (sigtimedwait(&signals, nullptr, &now) < 0 && errno == EINTR) {}
-        }
-    }
-    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-    return result;
+    const int error = isle::detail::guard_file_size_write(
+        [&] { return isle::detail::file_size_limit_error(header.size() + image.bytes().size()); },
+        [&] { return static_cast<int>(write().native_error); });
+    return error ? io_error(StorePhase::write_temporary, static_cast<std::uint32_t>(error)) : StoreError{};
 #else
     return write();
 #endif

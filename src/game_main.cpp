@@ -3,6 +3,7 @@
 #include "gpu_policy.hpp"
 #ifdef __linux__
 #include "gpu_linux.hpp"
+#include "linux_file_size_guard.hpp"
 #endif
 #include "menu_resources.hpp"
 #include "rom_snapshot.hpp"
@@ -94,7 +95,7 @@ bool write_diagnostics(const std::filesystem::path& directory,const char* report
         }
 #endif
         if (!file) return false;
-        bool written=std::fprintf(file,
+        static constexpr char format[]=
             "35mmisle.private-diagnostic.v1\n%s\nExit status: %d\n"
             "Passive observation only; image identity is the latest offered native frame.\n"
             "Renderer evidence, when available, belongs to a separately identified completed presentation.\n"
@@ -104,9 +105,27 @@ bool write_diagnostics(const std::filesystem::path& directory,const char* report
             "No automatic audible-issue detector is provided.\n"
             "No telemetry, upload, ROM bytes, profile inventory or private SDK state is included.\n"
             "For a report, share the run ID, source, epoch/entry/frame or GTL update, what happened,\n"
-            "and the expected result. Review the report before sharing.\n",
-            report,status)>=0;
+            "and the expected result. Review the report before sharing.\n";
+#ifdef __linux__
+        const int output_error=isle::detail::guard_file_size_write([&] {
+            const int size=std::snprintf(nullptr,0,format,report,status);
+            if (size<0) return errno ? errno : EIO;
+            return isle::detail::file_size_limit_error(static_cast<std::uintmax_t>(size));
+        },[&] {
+            const int printed=std::fprintf(file,format,report,status);
+            const int print_error=printed<0||std::ferror(file) ? (errno ? errno : EIO) : 0;
+            // fclose can flush buffered bytes, or overwrite an earlier EFBIG.
+            const int close_error=std::fclose(file)!=0 ? (errno ? errno : EIO) : 0;
+            file=nullptr;
+            if (close_error==EFBIG) return EFBIG;
+            return print_error ? print_error : close_error;
+        });
+        if (file) std::fclose(file); // Guard setup or pending check refused before any output.
+        bool written=output_error==0;
+#else
+        bool written=std::fprintf(file,format,report,status)>=0;
         if (std::fclose(file)!=0) written=false;
+#endif
 #ifdef _WIN32
         if (written) written=MoveFileExW(temporary.c_str(),destination.c_str(),
                                        MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
@@ -118,6 +137,9 @@ bool write_diagnostics(const std::filesystem::path& directory,const char* report
         }
 #endif
         if (!written) { std::error_code ignored;std::filesystem::remove(temporary,ignored); }
+#ifdef __linux__
+        if (output_error) errno=output_error;
+#endif
         return written;
     } catch (...) { return false; }
 }

@@ -1,4 +1,7 @@
 #include "game_run_report.hpp"
+#if defined(__linux__)
+#include "linux_file_size_guard.hpp"
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -306,20 +309,32 @@ bool checked_close(Handle& handle) noexcept {
 #endif
 }
 bool write_bytes(Handle handle, const void* data, std::size_t size) noexcept {
-    auto* bytes = static_cast<const std::byte*>(data);
-    while (size) {
+    const auto transfer = [=]() noexcept {
+        auto* bytes = static_cast<const std::byte*>(data);
+        auto remaining = size;
+        while (remaining) {
 #if defined(_WIN32)
-        DWORD written = 0;
-        if (!WriteFile(handle, bytes, static_cast<DWORD>(size), &written, nullptr) || !written) return false;
+            DWORD written = 0;
+            if (!WriteFile(handle, bytes, static_cast<DWORD>(remaining), &written, nullptr)) return EIO;
 #else
-        const auto written = ::write(handle, bytes, size);
-        if (written < 0) { if (errno == EINTR) continue; return false; }
-        if (!written) return false;
+            const auto written = ::write(handle, bytes, remaining);
+            if (written < 0) { if (errno == EINTR) continue; return errno; }
 #endif
-        bytes += written;
-        size -= written;
-    }
-    return true;
+            if (!written) return EIO;
+            bytes += written;
+            remaining -= written;
+        }
+        return 0;
+    };
+#if defined(__linux__)
+    return detail::guard_file_size_write([&]() noexcept {
+        const auto offset = lseek(handle, 0, SEEK_CUR);
+        if (offset < 0) return errno;
+        return detail::file_size_limit_error(static_cast<std::uintmax_t>(offset) + size);
+    }, transfer) == 0;
+#else
+    return transfer() == 0;
+#endif
 }
 bool flush_file(Handle handle) noexcept {
 #if defined(_WIN32)

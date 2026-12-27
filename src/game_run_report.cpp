@@ -518,7 +518,7 @@ struct Recorder::Impl {
     };
     struct GameEpoch {
         std::uint64_t id = 0;
-        bool observed_retirement = false;
+        bool observed_retirement = false, has_entry = false;
         EpochRetirement retirement{};
         std::uint64_t last_generation = 0, publications = 0;
         GameLeases leases{};
@@ -620,6 +620,7 @@ struct Recorder::Impl {
         if (game.row_count == boundary_capacity) {
             remember(game.failure, "GAME boundary capacity exhausted"); return nullptr;
         }
+        epoch->has_entry = true;
         const auto index = static_cast<std::uint32_t>(game.row_count++);
         auto& row = game.rows[index];
         row.identity = {epoch_id, entry, 0, index};
@@ -677,9 +678,14 @@ struct Recorder::Impl {
                     summary.gtl_lease_balance = false;
                 // A failed terminal can be fully accounted for without proving native success.
                 if (!gtl.stopped || gtl.failed || gtl.stats.draws_failed) summary.component_closure = false;
-            } else if (!epoch.observed_retirement || end.runtime_retired || end.successful) {
-                // Only observed unsuccessful retirement before Runtime needs no GTL snapshot.
-                summary.gtl_lease_balance = false;
+            } else {
+                // Closing during initial controller acquisition can drain Audio
+                // successfully without starting Input or binding a Runtime clock.
+                const bool startup_close = !end.input_stopped && !epoch.leases.generation &&
+                    !end.reset_requested && !end.disconnect_requested && end.audio_drained && end.driver_retired;
+                if (!epoch.observed_retirement || end.runtime_retired || epoch.has_entry ||
+                    epoch.leases.offered.count || (end.successful && !startup_close))
+                    summary.gtl_lease_balance = false;
                 summary.component_closure = false;
             }
             if (i >= main.epoch_count || main.epochs[i].id != epoch.id) {

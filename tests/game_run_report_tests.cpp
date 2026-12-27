@@ -627,6 +627,65 @@ void failure_before_gtl_creation_has_no_clock_receipt() {
         !flag(closure, "actual_component_closure") && !trace.recorder.native_complete(),
         "early failure without GTL was treated as unbalanced work or successful closure");
 }
+void controller_acquisition_cancelled_before_runtime_is_valid_evidence() {
+    Trace trace;
+    report::EpochRetirement retirement{};
+    retirement.application_epoch = trace.epoch;
+    retirement.successful = true;
+    retirement.audio_drained = true;
+    retirement.driver_retired = true;
+    trace.close(retirement);
+
+    PrivateDirectory output;
+    const auto document = write_report(trace.recorder, output.path);
+    const auto game = epoch_row(document, "epochs", trace.epoch);
+    const auto main = epoch_row(document, "Host_epochs", trace.epoch);
+    require(flag(game, "GAME_retirement_observed") && flag(game, "successful") &&
+        !flag(game, "Runtime_retired") && !flag(game, "Input_stopped") && flag(game, "Audio_drained") &&
+        flag(game, "Driver_retired") && !flag(value(game, "GTL"), "observed") &&
+        flag(main, "shutdown_observed") && flag(main, "cancel_present_succeeded") &&
+        flag(main, "owners_released") && !flag(main, "failed") &&
+        number(main, "audio_close_disposition") == static_cast<unsigned>(clean_host().audio),
+        "startup close lost its actual GAME and Host receipts or invented Runtime retirement");
+    const auto closure = value(document, "closure");
+    require(lease_balance(document) && flag(closure, "GTL_draw_lease_balance") && flag(document, "evidence_valid"),
+        "startup close before Runtime was rejected for a missing GTL retirement receipt");
+    require(!flag(closure, "actual_component_closure") && !trace.recorder.native_complete() &&
+        !flag(document, "native_boundary_complete") && number(document, "terminal_epoch") == trace.epoch &&
+        number(document, "GAME_rows") == 0,
+        "clean startup cancellation qualified or fabricated application activity");
+}
+void runtime_activity_still_requires_gtl_retirement() {
+    enum class Activity { retired_runtime, game_frame, declined_display_offer };
+    for (const auto activity : {Activity::retired_runtime, Activity::game_frame, Activity::declined_display_offer}) {
+        Trace trace;
+        report::EpochRetirement retirement{};
+        retirement.application_epoch = trace.epoch;
+        retirement.successful = true;
+        retirement.audio_drained = true;
+        retirement.driver_retired = true;
+        switch (activity) {
+        case Activity::retired_runtime:
+            retirement.runtime_retired = true;
+            retirement.input_stopped = true;
+            break;
+        case Activity::game_frame:
+            trace.begin(ISLE_APPLICATION_ENTRY_BOOT, 0);
+            break;
+        case Activity::declined_display_offer:
+            trace.borrow({}, false);
+            break;
+        }
+        trace.close(retirement);
+
+        PrivateDirectory output;
+        const auto document = write_report(trace.recorder, output.path);
+        const auto closure = value(document, "closure");
+        require(lease_balance(document) && !flag(closure, "GTL_draw_lease_balance") &&
+            !flag(document, "evidence_valid") && !trace.recorder.native_complete(),
+            "Runtime activity with no GTL retirement was mistaken for startup cancellation");
+    }
+}
 void declined_display_borrow_and_cancellation_never_earn_presentation() {
     Trace trace;
     const auto title = trace.begin(ISLE_APPLICATION_ENTRY_TITLE, 8);
@@ -1040,6 +1099,8 @@ int main() try {
     gtl_terminal_submission_is_not_a_drained_draw();
     failed_gtl_draw_balances_without_presentation_credit();
     failure_before_gtl_creation_has_no_clock_receipt();
+    controller_acquisition_cancelled_before_runtime_is_valid_evidence();
+    runtime_activity_still_requires_gtl_retirement();
     declined_display_borrow_and_cancellation_never_earn_presentation();
     invalid_display_leases_preserve_the_shutdown_barrier();
     epoch_reused_serial_and_ordinal_remain_distinct();

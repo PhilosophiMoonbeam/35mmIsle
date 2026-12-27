@@ -1,5 +1,9 @@
 #include "snap_station.hpp"
 
+#if defined(__linux__)
+#include "linux_file_size_guard.hpp"
+#endif
+
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -56,22 +60,35 @@ bool cache_line(std::size_t& size) noexcept {
 #endif
     return size && size <= 4096 && (size & (size - 1)) == 0;
 }
-bool write_at(Handle h, const void* bytes, std::size_t size, std::uint64_t offset) noexcept {
+int write_at(Handle h, const void* bytes, std::size_t size, std::uint64_t offset) noexcept {
     auto p = static_cast<const std::byte*>(bytes);
     while (size) {
 #if defined(_WIN32)
         LARGE_INTEGER pos{}; pos.QuadPart = static_cast<LONGLONG>(offset);
         DWORD n = 0;
         if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) ||
-            !WriteFile(h, p, static_cast<DWORD>(size), &n, nullptr) || !n) return false;
+            !WriteFile(h, p, static_cast<DWORD>(size), &n, nullptr) || !n) return EIO;
 #else
         const auto n = pwrite(h, p, size, static_cast<off_t>(offset));
-        if (n < 0) { if (errno == EINTR) continue; return false; }
-        if (!n) return false;
+        if (n < 0) {
+            const int error = errno;
+            if (error == EINTR) continue;
+            return error;
+        }
+        if (!n) return EIO;
 #endif
         p += n; size -= n; offset += n;
     }
-    return true;
+    return 0;
+}
+int write_transfer(Handle h, const void* bytes, std::size_t size, std::uint64_t offset) noexcept {
+#if defined(__linux__)
+    return isle::detail::guard_file_size_write(
+        [&] { return isle::detail::file_size_limit_error(offset + size); },
+        [&] { return write_at(h, bytes, size, offset); });
+#else
+    return write_at(h, bytes, size, offset);
+#endif
 }
 bool sync_file(Handle h) noexcept {
 #if defined(_WIN32)
@@ -303,7 +320,7 @@ bool Device::command(std::uint8_t value) noexcept {
         put32(header.data() + 14, 40); put32(header.data() + 18, 2560);
         put32(header.data() + 22, 1920); header[26] = std::byte{1}; header[28] = std::byte{24};
         put32(header.data() + 34, sheet_stride * 1920);
-        if (!write_at(s.file, header.data(), header.size(), 0))
+        if (write_transfer(s.file, header.data(), header.size(), 0))
             return fail(Error::io, "Cannot write bitmap header");
         s.capturing = true; s.count = 0; s.leased = false;
     } else if (value == 2) {
@@ -311,17 +328,29 @@ bool Device::command(std::uint8_t value) noexcept {
             s.staged.pass != s.count || s.staged.owner != s.owner || s.staged.entry != s.entry)
             return fail(Error::invalid, "Capture requires completed current-pass frame");
         auto* row = s.workspace + frame_size;
-        for (std::uint32_t y = 0; y != 480; ++y) {
-            const auto* source = s.workspace + y * 2560;
-            for (std::uint32_t x = 0; x != 640; ++x) {
-                row[x * 3] = source[x * 4 + 2]; row[x * 3 + 1] = source[x * 4 + 1];
-                row[x * 3 + 2] = source[x * 4];
+        constexpr std::uint32_t row_bytes = 640 * 3;
+        // BMP rows are stored bottom-up, so y=0 has the largest file offset.
+        const auto first_offset =
+            54ull + (1919 - (s.count / 4) * 480) * sheet_stride + (s.count % 4) * row_bytes;
+        const auto write_tile = [&]() noexcept -> int {
+            for (std::uint32_t y = 0; y != 480; ++y) {
+                const auto* source = s.workspace + y * 2560;
+                for (std::uint32_t x = 0; x != 640; ++x) {
+                    row[x * 3] = source[x * 4 + 2]; row[x * 3 + 1] = source[x * 4 + 1];
+                    row[x * 3 + 2] = source[x * 4];
+                }
+                if (const int error = write_at(s.file, row, row_bytes, first_offset - y * sheet_stride))
+                    return error;
             }
-            const auto sheet_y = (s.count / 4) * 480 + y;
-            const auto offset = 54ull + (1919 - sheet_y) * sheet_stride + (s.count % 4) * 640 * 3;
-            if (!write_at(s.file, row, 640 * 3, offset))
-                return fail(Error::io, "Cannot write captured bitmap region");
-        }
+            return 0;
+        };
+#if defined(__linux__)
+        const int error = isle::detail::guard_file_size_write(
+            [&] { return isle::detail::file_size_limit_error(first_offset + row_bytes); }, write_tile);
+#else
+        const int error = write_tile();
+#endif
+        if (error) return fail(Error::io, "Cannot write captured bitmap region");
         ++s.count; s.has_frame = false;
     } else if (value == 4) {
         if (s.count != 16 || s.pass != 16 || (!s.capturing && !s.published))
@@ -374,7 +403,7 @@ bool Device::command(std::uint8_t value) noexcept {
 #endif
                         done += n;
                     }
-                    if (!write_at(s.file, s.workspace, amount, offset)) return fail(Error::io, "Cannot write repeat sheet");
+                    if (write_transfer(s.file, s.workspace, amount, offset)) return fail(Error::io, "Cannot write repeat sheet");
                     offset += amount;
                 }
                 if (!sync_file(s.file) || !checked_close(s.file)) return fail(Error::io, "Cannot flush repeat sheet");

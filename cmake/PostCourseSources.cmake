@@ -80,4 +80,4 @@ isle_prepare_post_course_source(photo-check materialize_photo_check.py
     75237b5fb9eb072810c8a1280e89ab189e1368ff76eb9cc3410d58839d907b4b)
 isle_prepare_post_course_source(printer-diagnostic prepare_printer_diagnostic.py
     65bbadd50b6a3be6f7010e54d7e162c362ddef5bcf7605646a0ba13aaa5d6294
-    b2806de3bbb00ba0e48fd2bdd98cab7114fd74a8281309a9df8160477f25f8a8)
+    b2003615a026a863f4a780f364e5fc2cb1c13b46b435df9076775529af53f050)

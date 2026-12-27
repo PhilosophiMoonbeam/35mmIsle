@@ -8,6 +8,16 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <cerrno>
+#include <signal.h>
+#include <string_view>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 namespace ss=isle::snap_station;
 namespace fs=std::filesystem;
 namespace {
@@ -37,6 +47,99 @@ std::uint32_t little32(const std::vector<unsigned char>& data,std::size_t offset
     return std::uint32_t(data.at(offset))|(std::uint32_t(data.at(offset+1))<<8)|
         (std::uint32_t(data.at(offset+2))<<16)|(std::uint32_t(data.at(offset+3))<<24);
 }
+#if defined(__linux__)
+template<class Test>
+void with_file_size_limit(const char* name,rlim_t cap,const Test& test) {
+    struct rlimit original{};
+    require(getrlimit(RLIMIT_FSIZE,&original)==0,"cannot read file size limit");
+    const auto child=fork();
+    require(child>=0,"cannot fork file size limit child");
+    if(child==0) {
+        try {
+            require(prctl(PR_SET_DUMPABLE,0L,0L,0L,0L)==0,"cannot disable child dumps");
+            struct sigaction action{};
+            action.sa_handler=SIG_DFL;
+            sigemptyset(&action.sa_mask);
+            require(sigaction(SIGXFSZ,&action,nullptr)==0,"cannot restore SIGXFSZ default");
+            sigset_t signals;
+            sigemptyset(&signals);
+            sigaddset(&signals,SIGXFSZ);
+            require(sigprocmask(SIG_UNBLOCK,&signals,nullptr)==0,"cannot unblock SIGXFSZ");
+            const struct rlimit limit{cap,original.rlim_max};
+            require(setrlimit(RLIMIT_FSIZE,&limit)==0,"cannot set child file size limit");
+            test();
+            _exit(0);
+        }catch(const std::exception& error) {
+            // Diagnostics may themselves be redirected to a regular file.
+            if(setrlimit(RLIMIT_FSIZE,&original)==0)
+                std::cerr<<name<<": "<<error.what()<<'\n';
+            _exit(1);
+        }
+    }
+    int status=0;
+    pid_t waited;
+    do {waited=waitpid(child,&status,0);}while(waited<0&&errno==EINTR);
+    require(waited==child,"cannot reap file size limit child");
+    if(WIFSIGNALED(status)) {
+        const auto sig=WTERMSIG(status);
+        throw std::runtime_error(std::string(name)+": child killed by "+
+            (sig==SIGXFSZ?"SIGXFSZ":"signal "+std::to_string(sig)));
+    }
+    if(!WIFEXITED(status)||WEXITSTATUS(status)!=0)
+        throw std::runtime_error(std::string(name)+": child failed");
+}
+void require_capped_write(ss::Device& device,std::uint8_t command,rlim_t cap,
+                          const char* message,const std::vector<fs::path>& published={}) {
+    const auto directory=device.output_directory();
+    const auto partial=directory/"sheet.partial";
+    require(!device.command(command),"capped write unexpectedly succeeded");
+    require(device.error()==ss::Error::io,"capped write did not report an I/O error");
+    require(std::string_view(device.message())==message,"wrong capped write error message");
+    require(fs::file_size(partial)==cap,"write did not reach the file size cap");
+    require(std::distance(fs::directory_iterator(directory),fs::directory_iterator{})==
+        std::ssize(published)+1,"capped write exposed an unexpected output");
+    device.disconnect();
+    require(!fs::exists(partial),"disconnect left the failed partial behind");
+    require(std::distance(fs::directory_iterator(directory),fs::directory_iterator{})==
+        std::ssize(published),"disconnect left a failed output behind");
+    for(const auto& sheet:published)
+        require(fs::exists(sheet),"disconnect lost an earlier published sheet");
+}
+void sheet_file_size_limits() {
+    OutputRoot root;
+    constexpr rlim_t header_size=54;
+    constexpr rlim_t short_header=17;
+    for(const auto cap:{short_header,header_size}) {
+        with_file_size_limit(cap==short_header?"partial bitmap header":"exact-fit bitmap header",cap,[&] {
+            ss::Device device;
+            int owner=0;
+            require(device.connect(root.path),device.message());
+            require(device.begin_pass(1,1,&owner,0),device.message());
+            if(cap==short_header) {
+                require_capped_write(device,1,cap,"Cannot write bitmap header");
+            }else {
+                require(device.command(1),device.message());
+                const auto directory=device.output_directory();
+                require(fs::file_size(directory/"sheet.partial")==header_size,"exact-fit header was truncated");
+                device.disconnect();
+                require(fs::is_empty(directory),"disconnect left an unfinished header behind");
+            }
+        });
+    }
+    // The first accepted tile begins at the top row of the bottom-up BMP.
+    constexpr rlim_t first_row=header_size+rlim_t{1919}*2560*3;
+    constexpr rlim_t raster_cap=first_row+3;
+    with_file_size_limit("first sparse raster row",raster_cap,[&] {
+        ss::Device device;
+        int owner=0;
+        require(device.connect(root.path),device.message());
+        require(device.begin_pass(1,1,&owner,0)&&device.command(1),device.message());
+        const std::vector<std::byte> rgba(640*480*4);
+        require(device.stage_frame({1,1,1,1,&owner,0},rgba,640,480,2560),device.message());
+        require_capped_write(device,2,raster_cap,"Cannot write captured bitmap region");
+    });
+}
+#endif
 void actual_sheet_and_reset() {
     OutputRoot root;
     ss::Device device;
@@ -84,6 +187,13 @@ void actual_sheet_and_reset() {
     for(const auto& entry:fs::directory_iterator(device.output_directory()))
         if(entry.path().extension()==".bmp")sheets.push_back(entry.path());
     require(sheets.size()==2,"terminal print did not publish one sheet and one repeat");
+#if defined(__linux__)
+    // Inherit the retained authored sheet in the child; no extra capture job is needed.
+    constexpr rlim_t repeat_cap=57;
+    with_file_size_limit("repeat of published sheet",repeat_cap,[&] {
+        require_capped_write(device,4,repeat_cap,"Cannot write repeat sheet",sheets);
+    });
+#endif
     const auto first=bytes(sheets[0]);
     require(first==bytes(sheets[1]),"terminal repeat changed the completed sheet");
     require(first.size()==14745654&&first[0]=='B'&&first[1]=='M',"invalid BMP publication extent");
@@ -131,6 +241,9 @@ void reject_wrong_and_missing_frames() {
 }
 }
 int main()try {
+#if defined(__linux__)
+    sheet_file_size_limits();
+#endif
     actual_sheet_and_reset();
     reject_wrong_and_missing_frames();
     std::cout<<"actual station publication and ownership boundaries passed\n";

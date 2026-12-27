@@ -217,6 +217,9 @@ isle_target_options(isle-save-image)
 
 add_library(isle-save-store STATIC src/save_store.cpp include/35mmisle/save_store.hpp)
 target_link_libraries(isle-save-store PUBLIC isle-save-image)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(isle-save-store PRIVATE Threads::Threads)
+endif()
 isle_target_options(isle-save-store)
 
 add_library(isle-game-save STATIC src/game_save.cpp include/35mmisle/game_save.hpp)

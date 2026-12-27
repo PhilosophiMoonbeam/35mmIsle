@@ -468,45 +468,205 @@ void process_lifetime_lock() {
 }
 
 #if defined(__linux__)
-void real_short_write_and_retry() {
-    Profile profile;
-    const auto old_image = image(71), new_image = image(72);
-    const auto old_file = envelope(old_image, 1);
-    write_file(profile.root / "save.a", old_file);
+template <class Run>
+void run_save_test_child(std::string_view name, Run run) {
     const auto child = fork();
     if (child == 0) {
-        auto opened = s::Store::open(profile.root);
-        if (!opened || !opened.load.writable()) _exit(10);
-        struct rlimit original{};
-        if (getrlimit(RLIMIT_FSIZE, &original) != 0 || original.rlim_max < 1024) _exit(11);
-        auto limited = original;
-        limited.rlim_cur = 1024;
-        if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limited) != 0) _exit(12);
-        // The kernel accepts a partial payload write up to 1024 file bytes,
-        // then returns EFBIG. This exercises real short-write/error handling.
-        const auto failed = opened.store.commit(view(new_image), 1);
-        if (setrlimit(RLIMIT_FSIZE, &original) != 0) _exit(13);
-        bool okay = failed.outcome == s::CommitOutcome::not_published && failed.generation == 0 &&
-            failed.error.code == s::StoreErrc::io && failed.error.phase == s::StorePhase::write_temporary &&
-            failed.error.native_error == EFBIG && !failed.cleanup_error &&
-            read_file(profile.root / "save.a") == old_file && !fs::exists(profile.root / "save.b");
-        for (const auto& entry : fs::directory_iterator(profile.root))
-            if (entry.path().filename().string().starts_with("save.tmp.")) okay = false;
-        const auto retried = opened.store.commit(view(new_image), 1);
-        okay = okay && retried.outcome == s::CommitOutcome::published && retried.generation == 2 &&
-            read_file(profile.root / "save.a") == old_file;
-        _exit(okay ? 0 : 14);
+        const auto before = failures;
+        try {
+            run();
+        } catch (const std::exception& error) {
+            check(false, std::string(name) + ": " + error.what());
+        }
+        _exit(failures == before ? EXIT_SUCCESS : EXIT_FAILURE);
     }
-    if (child < 0) { check(false, "fork actual short-write regression process"); return; }
+    if (child < 0) { check(false, std::string(name) + ": fork failed"); return; }
     int status = 0;
     pid_t waited;
     do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
-    check(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-          "real partial write/EFBIG is NotPublished, cleans only its uninstalled temp, and allows a checked retry");
-    auto reopened = s::Store::open(profile.root);
-    check(reopened && reopened.load.state == s::LoadState::ready && reopened.load.snapshot.generation() == 2 &&
-          same_image(reopened.load.snapshot.image(), new_image) && read_file(profile.root / "save.a") == old_file,
-          "post-error retry cold-loads complete generation two with old current generation still intact");
+    if (waited != child) {
+        check(false, std::string(name) + ": waitpid failed");
+    } else if (WIFSIGNALED(status)) {
+        const int signal = WTERMSIG(status);
+        check(false, std::string(name) + ": child terminated by signal " + std::to_string(signal) +
+              (signal == SIGXFSZ ? " (SIGXFSZ)" : ""));
+    } else if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
+        check(false, std::string(name) + ": unexpected child wait status " + std::to_string(status));
+    }
+}
+
+bool ready_with_image(const s::OpenResult& opened, std::uint64_t generation,
+                      const std::vector<std::byte>& bytes) {
+    return opened && opened.load.state == s::LoadState::ready && opened.load.writable() &&
+           opened.load.snapshot.generation() == generation && same_image(opened.load.snapshot.image(), bytes);
+}
+
+void real_short_write_and_retry() {
+    const auto old_image = image(71), new_image = image(72, std::byte{0x72});
+    const auto old_file = envelope(old_image, 1);
+    const auto new_file = envelope(new_image, 2);
+    const auto next = view(new_image);
+    enum class PendingSignal { none, thread, process };
+    for (const auto sender : {PendingSignal::none, PendingSignal::thread, PendingSignal::process}) {
+        const bool already_pending = sender != PendingSignal::none;
+        Profile profile;
+        const auto slot_a = profile.root / "save.a";
+        const auto slot_b = profile.root / "save.b";
+        const auto lock = profile.root / "save.lock";
+        write_file(slot_a, old_file);
+        run_save_test_child(sender == PendingSignal::process ? "process-pending SIGXFSZ" :
+                            already_pending ? "thread-pending SIGXFSZ" : "default and unblocked SIGXFSZ", [&] {
+            auto opened = s::Store::open(profile.root);
+            if (!ready_with_image(opened, 1, old_image)) {
+                check(false, "short-write fixture starts with a writable exact generation one");
+                return;
+            }
+            const auto lock_before = read_file(lock);
+            const struct rlimit rlimit_no_core{};
+            struct rlimit original{};
+            const bool limits_ready = getrlimit(RLIMIT_FSIZE, &original) == 0 &&
+                original.rlim_cur >= s::envelope_file_bytes && setrlimit(RLIMIT_CORE, &rlimit_no_core) == 0;
+            check(limits_ready, "prepare restorable file limit and disable child core files");
+            if (!limits_ready) return;
+
+            struct sigaction default_action{};
+            default_action.sa_handler = SIG_DFL;
+            sigset_t file_limit_signal;
+            const bool signal_ready = sigemptyset(&default_action.sa_mask) == 0 &&
+                sigaction(SIGXFSZ, &default_action, nullptr) == 0 &&
+                sigemptyset(&file_limit_signal) == 0 && sigaddset(&file_limit_signal, SIGXFSZ) == 0 &&
+                sigprocmask(already_pending ? SIG_BLOCK : SIG_UNBLOCK, &file_limit_signal, nullptr) == 0 &&
+                (!already_pending || (sender == PendingSignal::process ? kill(getpid(), SIGXFSZ) : raise(SIGXFSZ)) == 0);
+            check(signal_ready, "install default SIGXFSZ disposition and selected block/pending state");
+            if (!signal_ready) return;
+            const auto signal_is_preserved = [&] {
+                sigset_t mask, pending;
+                struct sigaction action{};
+                return sigprocmask(SIG_BLOCK, nullptr, &mask) == 0 && sigpending(&pending) == 0 &&
+                       sigaction(SIGXFSZ, nullptr, &action) == 0 && action.sa_handler == SIG_DFL &&
+                       sigismember(&mask, SIGXFSZ) == already_pending &&
+                       sigismember(&pending, SIGXFSZ) == already_pending;
+            };
+            if (!signal_is_preserved()) {
+                check(false, "verify selected SIGXFSZ state before inducing a short write");
+                return;
+            }
+
+            auto limited = original;
+            limited.rlim_cur = 1024;
+            if (setrlimit(RLIMIT_FSIZE, &limited) != 0) {
+                check(false, "limit child files to 1024 bytes");
+                return;
+            }
+            // Without a caller-owned pending signal, the kernel accepts a
+            // partial payload and then produces EFBIG plus SIGXFSZ.
+            const auto failed = opened.store.commit(next, 1);
+            const bool restored_limit = setrlimit(RLIMIT_FSIZE, &original) == 0;
+            check(restored_limit, "restore child file size limit for retry");
+            check(signal_is_preserved(), "short write preserves caller SIGXFSZ disposition, mask and pending state");
+            const bool unchanged_result = failed.outcome == s::CommitOutcome::not_published &&
+                failed.generation == 0 && failed.durability == s::Durability::none &&
+                failed.error.code == s::StoreErrc::io && failed.error.phase == s::StorePhase::write_temporary &&
+                failed.error.native_error == EFBIG && !failed.cleanup_error;
+            check(unchanged_result, "real partial write/EFBIG is NotPublished with no cleanup error");
+
+            std::size_t entries = 0;
+            for (const auto& entry : fs::directory_iterator(profile.root)) {
+                ++entries;
+                check(entry.path() == lock || entry.path() == slot_a, "failed save leaves no new profile entry");
+            }
+            const bool unchanged_disk = entries == 2 && fs::is_regular_file(slot_a) &&
+                read_file(slot_a) == old_file && fs::is_regular_file(lock) && read_file(lock) == lock_before;
+            check(unchanged_disk, "failed save preserves exact bank and lock bytes");
+            if (!restored_limit || !unchanged_result || !unchanged_disk) return;
+            // The default case checks crash-free cold recovery before retry.
+            // The pending-signal control also protects same-session retry.
+            if (!already_pending) {
+                opened.store = {};
+                opened = s::Store::open(profile.root);
+                const bool cold_unchanged = ready_with_image(opened, 1, old_image) &&
+                    opened.load.slots[1].state == s::SlotState::missing && !opened.load.orphan_temporary;
+                check(cold_unchanged, "before retry a cold open sees only exact writable generation one");
+                if (!cold_unchanged) return;
+            }
+
+            const auto retried = opened.store.commit(next, 1);
+            check(signal_is_preserved(), "successful retry preserves caller SIGXFSZ state");
+            check(retried.outcome == s::CommitOutcome::published && retried.generation == 2 &&
+                  retried.durability == s::Durability::linux_file_and_directory_synced && !retried.error,
+                  "retry publishes and acknowledges generation two");
+            opened.store = {};
+            const auto recovered = s::Store::open(profile.root);
+            check(ready_with_image(recovered, 2, new_image) && fs::is_regular_file(slot_b) &&
+                  read_file(slot_b) == new_file && read_file(slot_a) == old_file,
+                  "after retry a cold open sees exact generation two and both bank envelopes are intact");
+            if (already_pending) {
+                const timespec now{};
+                check(sigtimedwait(&file_limit_signal, nullptr, &now) == SIGXFSZ,
+                      "caller's preexisting SIGXFSZ is still pending");
+                check(sigtimedwait(&file_limit_signal, nullptr, &now) == -1 && errno == EAGAIN,
+                      "save did not leave an additional SIGXFSZ queued");
+            }
+        });
+    }
+}
+
+void check_regular_mode(const fs::path& path, mode_t mode, std::string_view meaning) {
+    struct stat info{};
+    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+        check(false, std::string(meaning) + ": expected a regular file");
+    } else if ((info.st_mode & 07777) != mode) {
+        ++failures;
+        std::cerr << "FAIL: " << meaning << ": expected 0" << std::oct << mode
+                  << ", got 0" << (info.st_mode & 07777) << std::dec << '\n';
+    }
+}
+
+void restrictive_umask_preserves_save_permissions() {
+    const auto payload = image(73);
+    const auto file = envelope(payload, 1);
+    const auto next = view(payload);
+    {
+        Profile profile;
+        write_file(profile.root / "save.a", file);
+        run_save_test_child("fresh lock under owner-restrictive umask", [&] {
+            umask(0600); // Deny owner bits without masking accidental group/other access.
+            {
+                const auto first = s::Store::open(profile.root);
+                check(ready_with_image(first, 1, payload), "fresh lock allows reading initial exact save");
+                check_regular_mode(profile.root / "save.lock", 0600, "fresh lock has private owner read/write mode");
+            }
+            const auto reopened = s::Store::open(profile.root);
+            check(ready_with_image(reopened, 1, payload), "fresh lock allows cold reopening of exact save");
+        });
+    }
+    {
+        Profile profile;
+        const auto lock = profile.root / "save.lock";
+        write_file(lock, {});
+        constexpr mode_t existing_mode = 0640;
+        const bool prepared = chmod(lock.c_str(), existing_mode) == 0;
+        check(prepared, "author an existing lock with distinct accessible permissions");
+        if (!prepared) return;
+        run_save_test_child("fresh bank and existing lock under owner-restrictive umask", [&] {
+            umask(0600); // Deny owner bits without masking accidental group/other access.
+            {
+                auto opened = s::Store::open(profile.root);
+                check(opened && opened.load.state == s::LoadState::missing && opened.load.writable(),
+                      "existing lock remains usable under owner-restrictive umask");
+                if (opened) {
+                    const auto committed = opened.store.commit(next, 0);
+                    check(committed.outcome == s::CommitOutcome::published && committed.generation == 1,
+                          "first bank publishes under owner-restrictive umask");
+                }
+                check_regular_mode(profile.root / "save.a", 0600, "published bank has private owner read/write mode");
+            }
+            const auto reopened = s::Store::open(profile.root);
+            check(ready_with_image(reopened, 1, payload),
+                  "cold reopen under owner-restrictive umask recovers the exact bank payload");
+            check_regular_mode(lock, existing_mode, "opening an existing lock does not change its permissions");
+        });
+    }
 }
 #endif
 
@@ -799,7 +959,7 @@ extern "C" int __wrap_renameat(int from_fd, const char* from, int to_fd, const c
 }
 #endif
 
-int main() {
+int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (const int child = lock_child_if_requested(); child != -1) return child;
 #endif
@@ -807,6 +967,21 @@ int main() {
     static_assert(std::is_nothrow_move_constructible_v<s::Store>);
     static_assert(std::is_same_v<decltype(s::Snapshot{}.image().bytes()), std::span<const std::byte>>);
     try {
+#if defined(__linux__)
+        if (argc == 2) {
+            const std::string_view name = argv[1];
+            if (name == "real_short_write_and_retry") real_short_write_and_retry();
+            else if (name == "restrictive_umask_preserves_save_permissions") restrictive_umask_preserves_save_permissions();
+            else check(false, "unknown save-store regression case");
+            return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+#else
+        (void)argv;
+#endif
+        if (argc != 1) {
+            check(false, "expected at most one save-store regression case");
+            return EXIT_FAILURE;
+        }
         arguments_and_missing();
         generations_snapshots_and_moves();
         rejected_candidates_preserve_recovery();
@@ -817,6 +992,7 @@ int main() {
         process_lifetime_lock();
 #if defined(__linux__)
         real_short_write_and_retry();
+        restrictive_umask_preserves_save_permissions();
 #if defined(ISLE_SAVE_STORE_TEST_LINK_WRAP)
         interrupted_writer_recovers_whole_generations();
 #endif

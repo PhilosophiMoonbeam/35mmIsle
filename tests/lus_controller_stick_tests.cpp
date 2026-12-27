@@ -138,6 +138,10 @@ int main(int argc, char** argv) {
             check("full_deadzone_left", 100, 85, 0, 0, 0, 0, 0);
             check("full_deadzone_up", 100, 0, 0, 85, 0, 0, 0);
             check("full_deadzone_down", 100, 0, 0, 0, 85, 0, 0);
+            check("full_deadzone_diagonal", 100, 0, 85, 85, 0, 0, 0);
+            stick.SetSensitivity(120);
+            check("full_deadzone_amplified", 100, 85, 0, 0, 0, 0, 0);
+            stick.SetSensitivity(100);
             check("interior_exact_threshold", 20, 0, 17, 0, 0, 0, 0);
             check("interior_rescaling", 20, 0, 34, 0, 0, 21, 0);
             check("interior_left_rescaling", 20, 34, 0, 0, 0, -21, 0);

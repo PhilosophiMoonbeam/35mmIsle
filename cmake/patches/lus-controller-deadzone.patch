@@ -1,7 +1,20 @@
 diff --git a/src/ship/controller/controldevice/controller/ControllerStick.cpp b/src/ship/controller/controldevice/controller/ControllerStick.cpp
 --- a/src/ship/controller/controldevice/controller/ControllerStick.cpp
 +++ b/src/ship/controller/controldevice/controller/ControllerStick.cpp
-@@ -239,7 +239,7 @@ void ControllerStick::Process(int8_t& x, int8_t& y) {
+@@ -231,6 +231,12 @@
+ }
+ 
+ void ControllerStick::Process(int8_t& x, int8_t& y) {
++    // A full deadzone disables the stick, even when diagonal input or
++    // sensitivity would otherwise exceed the radial saturation threshold.
++    if (mDeadzone >= MAX_AXIS_RANGE) {
++        x = y = 0;
++        return;
++    }
+     double sx = GetAxisDirectionValue(RIGHT) - GetAxisDirectionValue(LEFT);
+     double sy = GetAxisDirectionValue(UP) - GetAxisDirectionValue(DOWN);
+ 
+@@ -239,7 +245,7 @@
  
      // create scaled circular dead-zone
      auto len = sqrt(ux * ux + uy * uy);
@@ -10,3 +23,48 @@ diff --git a/src/ship/controller/controldevice/controller/ControllerStick.cpp b/
          len = 0;
      } else if (len > MAX_AXIS_RANGE) {
          len = MAX_AXIS_RANGE / len;
+diff --git a/src/ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToAxisDirectionMapping.cpp b/src/ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToAxisDirectionMapping.cpp
+--- a/src/ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToAxisDirectionMapping.cpp
++++ b/src/ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToAxisDirectionMapping.cpp
+@@ -4,6 +4,9 @@
+ #include "ship/window/gui/IconsFontAwesome4.h"
+ #include "ship/config/ConsoleVariable.h"
+ #include "ship/controller/controldeck/ControlDeck.h"
++
++#include <algorithm>
++#include <cmath>
+ 
+ #define MAX_SDL_RANGE (float)INT16_MAX
+ 
+@@ -23,27 +26,17 @@
+         return 0.0f;
+     }
+ 
+-    // todo: i don't like making a vector here, not sure what a better solution is
+-    std::vector<float> normalizedValues = {};
++    float magnitude = 0.0f;
+     for (const auto& [instanceId, gamepad] :
+          mControlDeck->GetConnectedPhysicalDeviceManager()->GetConnectedSDLGamepadsForPort(mPortIndex)) {
+         const auto axisValue = SDL_GetGamepadAxis(gamepad, mControllerAxis);
+-
+         if ((mAxisDirection == POSITIVE && axisValue < 0) || (mAxisDirection == NEGATIVE && axisValue > 0)) {
+-            normalizedValues.push_back(0.0f);
+             continue;
+         }
+-
+-        // scale {-32768 ... +32767} to {-MAX_AXIS_RANGE ... +MAX_AXIS_RANGE}
+-        // and use the absolute value of it
+-        normalizedValues.push_back(fabs(axisValue * MAX_AXIS_RANGE / MAX_SDL_RANGE));
++        magnitude = std::max(magnitude, std::abs(axisValue * MAX_AXIS_RANGE / MAX_SDL_RANGE));
+     }
+-
+-    if (normalizedValues.size() == 0) {
+-        return 0.0f;
+-    }
+-
+-    return *std::max_element(normalizedValues.begin(), normalizedValues.end());
++    // SDL has an extra negative endpoint; neither sign may exceed the stick range.
++    return std::min(magnitude, MAX_AXIS_RANGE);
+ }
+ 
+ std::string SDLAxisDirectionToAxisDirectionMapping::GetAxisDirectionMappingId() {

@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tarfile
 
-from prepare_rdp import renderer_fence_wait_changes
+from prepare_rdp import renderer_work_completion_changes
 
 
 class CompositionError(Exception):
@@ -210,7 +210,7 @@ def prepared_identity(inputs, kind):
     require(adaptations, 'Required source adaptations have no actual receipt')
     if kind == 'rdp':
         renderer_pins = {(path, original, adapted)
-                         for path, original, adapted, _ in renderer_fence_wait_changes()}
+                         for path, original, adapted, _ in renderer_work_completion_changes()}
         actual_renderer = {(item['path'], item['original_sha256'], item['adapted_sha256'])
                            for item in adaptations if item['tree'] == 'renderer'}
         require(actual_renderer == renderer_pins, 'Prepared renderer adaptation pins are incomplete or changed')

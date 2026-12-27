@@ -204,10 +204,10 @@ int run(int argc, Argument **argv)
     device.set_context(context);
     const auto wait_device = [&] {
         const auto result = context.get_device_table().vkDeviceWaitIdle(context.get_device());
-        const auto fence = device.get_fence_wait_error();
-        if (fence != VK_SUCCESS)
-            throw std::runtime_error("actual Vulkan fence wait failed (VkResult " +
-                                     std::to_string(fence) + ")");
+        const auto error = device.get_work_error();
+        if (error.result != VK_SUCCESS)
+            throw std::runtime_error(std::string("actual Vulkan ") + error.operation +
+                                     " failed (VkResult " + std::to_string(error.result) + ")");
         if (result != VK_SUCCESS)
             throw std::runtime_error("actual Vulkan device completion failed");
     };

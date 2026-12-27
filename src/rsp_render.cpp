@@ -63,18 +63,18 @@ struct VulkanResources {
         context.reset();
     }
 
-    void check_fence_wait() const {
-        const auto result = device->get_fence_wait_error();
-        if (result != VK_SUCCESS)
-            throw std::runtime_error("canonical Vulkan fence wait failed (VkResult " +
-                                     std::to_string(result) + ")");
+    void check_work_error() const {
+        const auto error = device->get_work_error();
+        if (error.result != VK_SUCCESS)
+            throw std::runtime_error(std::string("canonical Vulkan ") + error.operation +
+                                     " failed (VkResult " + std::to_string(error.result) + ")");
     }
 
     void wait_device(const char* failure) const {
         const auto result = context->get_device_table().vkDeviceWaitIdle(context->get_device());
-        // Device idle is also a cleanup fence. Even a subsequent success does
-        // not make the earlier failed fence safe for CPU publication.
-        check_fence_wait();
+        // Drain accepted work even after a failure. Idle success cannot make
+        // an earlier failed submit or fence wait safe for CPU publication.
+        check_work_error();
         require(result == VK_SUCCESS, failure);
     }
 };
@@ -474,8 +474,10 @@ CanonicalExecutor::PreparationLease CanonicalExecutor::begin_preparation() {
         // Prior real execution is complete and its result lease retired before
         // any command-pool reuse or CPU mapping. This is the ONLY invalidation
         // before the owner and RSP write; execute never remaps those writes.
-        state.check_fence_wait();
+        state.check_work_error();
         processor.begin_frame_context();
+        // Frame advancement can submit pending work and wait on a reused frame.
+        state.check_work_error();
         auto* mapped = static_cast<std::uint32_t*>(processor.begin_read_rdram());
         require(mapped == state.words.data(), "canonical RDRAM mapping changed its persistent address");
         state.errors.require_clean();

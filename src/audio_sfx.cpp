@@ -1,6 +1,7 @@
 #include "audio_synth_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <new>
 #include <utility>
@@ -104,6 +105,17 @@ Error post(Context* context, PlayerId id, PlayerEvent event) noexcept {
     return Error::none;
 }
 
+constexpr unsigned gain_lane = 1, pan_lane = 2;
+
+unsigned mix_lanes(PlayerEventKind kind) noexcept {
+    switch (kind) {
+    case PlayerEventKind::mix_volume: return gain_lane;
+    case PlayerEventKind::mix_pan: return pan_lane;
+    case PlayerEventKind::spatial_volume_pan: return gain_lane | pan_lane;
+    default: return 0;
+    }
+}
+
 Error publish_mix(Context* c, PlayerId id, const PlayerEvent& event) noexcept {
     SfxCheckpoint* player = nullptr;
     auto error = mutable_player(c, id, player);
@@ -114,22 +126,36 @@ Error publish_mix(Context* c, PlayerId id, const PlayerEvent& event) noexcept {
     if (!playing(*sound)) return Error::stale_handle;
 
     auto& events = player->published_events;
-    for (std::size_t i = player->published_count; i != 0; --i) {
+    auto remaining = mix_lanes(event.kind);
+    std::array<std::size_t, 2> replaced{};
+    std::size_t count = 0, split = events.size();
+    auto keep = PlayerEventKind::mix_volume;
+    for (std::size_t i = player->published_count; i != 0 && remaining; --i) {
         const auto& previous = events[i - 1];
         if (previous.handle.slot != event.handle.slot || previous.handle.generation != event.handle.generation) continue;
-        if (previous.kind != event.kind) {
-            // The two separate ramp lanes commute until an explicit control
-            // or combined spatial update on this playback.
-            if ((previous.kind == PlayerEventKind::mix_pan && event.kind == PlayerEventKind::mix_volume) ||
-                (previous.kind == PlayerEventKind::mix_volume && event.kind == PlayerEventKind::mix_pan)) continue;
-            break;
+        const auto lanes = mix_lanes(previous.kind);
+        if (!lanes) break; // Discrete controls are barriers on this playback.
+        const auto overlap = remaining & lanes;
+        if (!overlap) continue;
+        remaining ^= overlap;
+        if (overlap == lanes) {
+            replaced[count++] = i - 1;
+        } else {
+            // Preserve the unchanged half of a spatial update in its original order.
+            split = i - 1;
+            keep = overlap == gain_lane ? PlayerEventKind::mix_pan : PlayerEventKind::mix_volume;
         }
-        // Keep the newest event at its actual position relative to other voices.
-        std::move(events.begin() + i, events.begin() + player->published_count, events.begin() + i - 1);
-        events[player->published_count - 1] = event;
-        return Error::none;
     }
-    if (player->published_count == events.size()) return Error::event_capacity;
+
+    // A partial replacement can need a new slot. Reject before changing even
+    // the retained half; an already accepted update must survive a full queue.
+    if (player->published_count - count == events.size()) return Error::event_capacity;
+    if (split != events.size()) events[split].kind = keep;
+    for (std::size_t n = 0; n < count; ++n) {
+        const auto i = replaced[n];
+        std::move(events.begin() + i + 1, events.begin() + player->published_count, events.begin() + i);
+        --player->published_count;
+    }
     events[player->published_count++] = event;
     return Error::none;
 }

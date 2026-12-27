@@ -12,7 +12,8 @@ endif()
 
 set(_isle_rdp_manifest "${CMAKE_CURRENT_LIST_DIR}/rdp-dependencies.json")
 set(_isle_rdp_prepare "${CMAKE_CURRENT_LIST_DIR}/../tools/prepare_rdp.py")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_isle_rdp_manifest}" "${_isle_rdp_prepare}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${_isle_rdp_manifest}" "${_isle_rdp_prepare}" "${CMAKE_CURRENT_LIST_DIR}/../tools/dependency_files.py")
 file(SHA256 "${_isle_rdp_manifest}" _isle_rdp_manifest_digest)
 if(NOT _isle_rdp_manifest_digest STREQUAL "1fea5cb6873bbfa97e2924f400bd016c0f01a499526957f3e20efc6df99d0bbc")
     message(FATAL_ERROR "The audited RDP/tool dependency manifest changed; floating/substituted inputs are not admitted")

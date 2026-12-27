@@ -180,8 +180,10 @@ def prepared_identity(inputs, kind):
     receipt = load(root / 'provenance.json')
     manifest = source_root / 'cmake' / (kind + '-dependencies.json')
     generator = source_root / 'tools' / ('prepare_' + kind + '.py')
+    materializer = source_root / 'tools/dependency_files.py'
     require(receipt.get('manifest_sha256') == digest(manifest) and
-            receipt.get('generator_sha256') == digest(generator),
+            receipt.get('generator_sha256') == digest(generator) and
+            receipt.get('materializer_sha256') == digest(materializer),
             'Prepared public dependency receipt does not match selected recipe')
     require(receipt.get('dependencies') == load(manifest)['dependencies'],
             'Prepared dependency set does not match selected manifest')

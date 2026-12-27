@@ -31,7 +31,8 @@ set(_isle_rsp_private "${CMAKE_CURRENT_BINARY_DIR}/private-rsp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/rsp-dependencies.json"
     "${_isle_rsp_project}/tools/prepare_rsp.py"
-    "${_isle_rsp_project}/tools/prepare_rdp.py")
+    "${_isle_rsp_project}/tools/prepare_rdp.py"
+    "${_isle_rsp_project}/tools/dependency_files.py")
 execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${_isle_rsp_project}/tools/prepare_rsp.py"
     --manifest "${CMAKE_CURRENT_LIST_DIR}/rsp-dependencies.json"
     --output "${_isle_rsp_private}"

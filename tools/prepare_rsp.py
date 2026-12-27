@@ -13,7 +13,8 @@ from pathlib import Path, PurePosixPath
 import tarfile
 import tempfile
 
-from prepare_rdp import acquire, publish_tree, copy_file
+from dependency_files import copy_file, publish_tree
+from prepare_rdp import acquire
 
 PIN = ('parallel-rsp', 'libretro/parallel-rsp',
        '9ab776a2ce28899769c4f911403234cac62fc799',
@@ -142,6 +143,7 @@ def prepare(manifest_path, output):
         publish_tree(notices, output / 'notices')
     evidence = {'schema_version': 1, 'manifest_sha256': digest(manifest_bytes),
                 'generator_sha256': digest(Path(__file__).read_bytes()),
+                'materializer_sha256': digest(Path(__file__).with_name('dependency_files.py').read_bytes()),
                 'helper_sha256': digest(Path(__file__).with_name('prepare_rdp.py').read_bytes()),
                 'dependencies': records, 'adaptations': adaptations,
                 'scope': manifest['scope'],

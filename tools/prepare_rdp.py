@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 import urllib.request
 
+from dependency_files import copy_file, publish_tree
+
 
 # This isolated project builds the real pinned Granite slangmosh, including its
 # shaderc/glslang/SPIRV-Tools compiler. No PATH-provided shader binary is used.
@@ -125,35 +127,6 @@ def unpack(data, destination):
                 raise ValueError('unsupported archive link/special member: ' + member.name)
         if len(roots) != 1:
             raise ValueError('archive must have exactly one source root')
-
-
-def copy_file(source, target):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-
-def publish_tree(source, target, generated=()):
-    # Revalidate every input on configure without forcing an unchanged compiler
-    # closure to rebuild. Only declared build outputs may survive outside input.
-    target.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink():
-        raise ValueError('private materialization root must not be a symlink')
-    expected = {path.relative_to(source) for path in source.rglob('*')}
-    for path in sorted(target.rglob('*'), key=lambda item: len(item.parts), reverse=True):
-        if path.is_symlink():
-            raise ValueError('unexpected symlink in private materialization: ' + str(path))
-        relative = path.relative_to(target)
-        if relative not in expected and relative.as_posix() not in generated:
-            if path.is_dir():
-                path.rmdir()
-            else:
-                path.unlink()
-    for path in source.rglob('*'):
-        destination = target / path.relative_to(source)
-        if path.is_dir():
-            destination.mkdir(parents=True, exist_ok=True)
-        elif not destination.is_file() or destination.read_bytes() != path.read_bytes():
-            copy_file(path, destination)
-
 
 
 def adapt_compiler(compiler):
@@ -898,6 +871,7 @@ def prepare(manifest_path, output):
             publish_tree(source, output / name, generated)
     evidence = {'schema_version': 1, 'manifest_sha256': digest(manifest_data),
                 'generator_sha256': digest(Path(__file__).read_bytes()),
+                'materializer_sha256': digest(Path(__file__).with_name('dependency_files.py').read_bytes()),
                 'dependencies': records, 'adaptations': adaptations,
                 'shader_command': 'slangmosh --strip -O --namespace RDP parallel-rdp/shaders/slangmosh.json --output parallel-rdp/shaders/slangmosh.hpp',
                 'scope': manifest['scope'], 'runtime_system_inputs': 'Vulkan loader and ICD/driver are external, reported at execution; no validation/performance claim from preparation'}

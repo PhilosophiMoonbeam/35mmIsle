@@ -45,7 +45,7 @@ def identity(root, configuration):
               'cmake': subprocess.check_output(['cmake', '--version'], text=True).splitlines()[0],
               'absolute_dependency_root': str(Path(root).resolve()),
               'recipes': {name: digest(source / name) for name in (
-                  'cmake/llvm-dependencies.json', 'tools/prepare_llvm.py', 'tools/prepare_rdp.py')}}
+                  'cmake/llvm-dependencies.json', 'tools/prepare_llvm.py', 'tools/dependency_files.py')}}
     encoded = json.dumps(values, sort_keys=True, separators=(',', ':')).encode('utf-8')
     return 'llvm-native-v1-' + system + '-' + configuration + '-' + hashlib.sha256(encoded).hexdigest()
 

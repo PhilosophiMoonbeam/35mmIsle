@@ -87,7 +87,7 @@ jobs:
         run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -B build/${{ matrix.preset }}/packages
 
   windows-debug:
-    # The Release host cannot seed the configuration-specific Debug LLVM cache.
+    # Debug has a separate LLVM cache and need not wait for the Release seed.
     name: Windows MSVC x64 / ${{ matrix.preset }}
     # This is a toolchain CI runner, not a Windows 11 game qualification claim.
     runs-on: windows-2022
@@ -112,7 +112,8 @@ jobs:
           $identity = python -B tools/llvm_cache_identity.py --root "$env:RUNNER_TEMP/llvm" --configuration ${{ matrix.configuration }}
           if ($LASTEXITCODE -ne 0) { throw "LLVM cache identity failed" }
           $identity | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - name: Restore exact source-backed native LLVM
+      - &windows_llvm_restore
+        name: Restore exact source-backed native LLVM
         id: llvm-cache
         # actions/cache v5.0.3, verified against upstream immutable tag.
         uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
@@ -132,12 +133,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "LLVM native build failed" }
           python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --seal-build
           if ($LASTEXITCODE -ne 0) { throw "LLVM binary inventory sealing failed" }
-      - name: Verify source, compiler, cache and sealed LLVM archive bytes
+      - &windows_llvm_verify
+        name: Verify source, compiler, cache and sealed LLVM archive bytes
         shell: pwsh
-        run: |
+        run: &windows_llvm_verify_script |
           python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --verify-sealed
           if ($LASTEXITCODE -ne 0) { throw "Restored/built LLVM identity verification failed" }
-      - name: Save verified native LLVM dependency only
+      - &windows_llvm_save
+        name: Save verified native LLVM dependency only
         if: steps.llvm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
         with:
@@ -183,9 +186,57 @@ jobs:
       - name: Package tooling locally without uploading
         run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -C ${{ matrix.configuration }} -B build/${{ matrix.preset }}/packages
 
+  windows-llvm-seed:
+    name: Windows MSVC x64 / seed Release LLVM cache
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - &windows_release_checkout
+        name: Check out native sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - &windows_release_llvm_key
+        name: Identify exact native LLVM cache
+        id: llvm-key
+        shell: pwsh
+        run: |
+          $identity = python -B tools/llvm_cache_identity.py --root "$env:RUNNER_TEMP/llvm" --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw "LLVM cache identity failed" }
+          $identity | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Look up exact source-backed native LLVM without downloading
+        id: llvm-cache
+        # actions/cache v5.0.3, verified against upstream immutable tag.
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: ${{ steps.llvm-key.outputs.key }}
+          enableCrossOsArchive: false
+          lookup-only: true
+      - &windows_release_llvm_build
+        name: Build missing pinned native LLVM (two compiler jobs)
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --prepare
+          if ($LASTEXITCODE -ne 0) { throw "LLVM source preparation failed" }
+          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --configure --generator 'Visual Studio 17 2022' --architecture x64 --build-type Release
+          if ($LASTEXITCODE -ne 0) { throw "LLVM native configure failed" }
+          cmake --build "$env:RUNNER_TEMP/llvm/build" --config Release --parallel 2 --target LLVMOrcJIT LLVMX86CodeGen LLVMX86AsmParser LLVMX86Desc LLVMX86Info LLVMCore LLVMExecutionEngine LLVMRuntimeDyld LLVMPasses
+          if ($LASTEXITCODE -ne 0) { throw "LLVM native build failed" }
+          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --seal-build
+          if ($LASTEXITCODE -ne 0) { throw "LLVM binary inventory sealing failed" }
+      - name: Verify source, compiler, cache and sealed LLVM archive bytes
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: *windows_llvm_verify_script
+      - *windows_llvm_save
+
   windows:
-    # The host and this job share the Release cache. Still run on host failure.
-    needs: windows-host
+    # Each Release consumer checks its own cache identity and can build LLVM on a miss.
+    needs: windows-llvm-seed
     if: always() && !cancelled()
     name: Windows MSVC x64 / ${{ matrix.preset }}
     runs-on: windows-2022
@@ -198,6 +249,8 @@ jobs:
     steps: *windows_core_checks
 
   windows-host:
+    needs: windows-llvm-seed
+    if: always() && !cancelled()
     name: Windows MSVC x64 / static-runtime LUS + audio + RSP + RDP + native engine
     # Hosted compiler/CPU/CLI proof, not a Windows 11, graphics or audio-device claim.
     runs-on: windows-2022
@@ -227,53 +280,14 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]; then
             echo 'authorized=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Check out native sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-          submodules: false
-          lfs: false
+      - *windows_release_checkout
       - name: Provision frozen vcpkg source and SHA256-verified tool
         run: ./tools/prepare_windows_host.ps1 -Root "$env:RUNNER_TEMP/35mmisle-windows-host-vcpkg"
-      - name: Identify exact native LLVM cache
-        id: llvm-key
-        shell: pwsh
-        run: |
-          $identity = python -B tools/llvm_cache_identity.py --root "$env:RUNNER_TEMP/llvm" --configuration Release
-          if ($LASTEXITCODE -ne 0) { throw "LLVM cache identity failed" }
-          $identity | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - name: Restore exact source-backed native LLVM
-        id: llvm-cache
-        # actions/cache v5.0.3, verified against upstream immutable tag.
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
-        with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm-key.outputs.key }}
-          enableCrossOsArchive: false
-      - name: Build missing pinned native LLVM (two compiler jobs)
-        if: steps.llvm-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --prepare
-          if ($LASTEXITCODE -ne 0) { throw "LLVM source preparation failed" }
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --configure --generator 'Visual Studio 17 2022' --architecture x64 --build-type Release
-          if ($LASTEXITCODE -ne 0) { throw "LLVM native configure failed" }
-          cmake --build "$env:RUNNER_TEMP/llvm/build" --config Release --parallel 2 --target LLVMOrcJIT LLVMX86CodeGen LLVMX86AsmParser LLVMX86Desc LLVMX86Info LLVMCore LLVMExecutionEngine LLVMRuntimeDyld LLVMPasses
-          if ($LASTEXITCODE -ne 0) { throw "LLVM native build failed" }
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --seal-build
-          if ($LASTEXITCODE -ne 0) { throw "LLVM binary inventory sealing failed" }
-      - name: Verify source, compiler, cache and sealed LLVM archive bytes
-        shell: pwsh
-        run: |
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --verify-sealed
-          if ($LASTEXITCODE -ne 0) { throw "Restored/built LLVM identity verification failed" }
-      - name: Save verified native LLVM dependency only
-        if: steps.llvm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
-        with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm-key.outputs.key }}
-          enableCrossOsArchive: false
+      - *windows_release_llvm_key
+      - *windows_llvm_restore
+      - *windows_release_llvm_build
+      - *windows_llvm_verify
+      - *windows_llvm_save
       - name: Configure actual static-runtime host and audio before project discovery
         run: cmake --preset windows-host-release -DISLE_LLVM_ROOT="$env:RUNNER_TEMP/llvm"
       - name: Build actual product, full LUS, audio, RSP, canonical RDP, native engine and CPU tests with MSVC
@@ -760,8 +774,7 @@ jobs:
         run: build/linux-rdp/35mmisle-rsp-probe --help
 
   windows-rdp:
-    # Wait for the existing host job to seed LLVM; still run checks if that host job fails.
-    needs: windows-host
+    needs: windows-llvm-seed
     if: always() && !cancelled()
     name: Windows MSVC x64 / canonical RDP build
     # Compiler/CLI proof only; no Windows Vulkan ICD or Windows 11 run claimed.
@@ -770,44 +783,11 @@ jobs:
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - name: Check out native sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-          submodules: false
-          lfs: false
-      - name: Identify exact native LLVM cache
-        id: llvm-key
-        shell: pwsh
-        run: |
-          $identity = python -B tools/llvm_cache_identity.py --root "$env:RUNNER_TEMP/llvm" --configuration Release
-          if ($LASTEXITCODE -ne 0) { throw "LLVM cache identity failed" }
-          $identity | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - name: Restore exact source-backed native LLVM
-        id: llvm-cache
-        # actions/cache v5.0.3, verified against upstream immutable tag.
-        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306
-        with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm-key.outputs.key }}
-          enableCrossOsArchive: false
-      - name: Build missing pinned native LLVM (two compiler jobs)
-        if: steps.llvm-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --prepare
-          if ($LASTEXITCODE -ne 0) { throw "LLVM source preparation failed" }
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --configure --generator 'Visual Studio 17 2022' --architecture x64 --build-type Release
-          if ($LASTEXITCODE -ne 0) { throw "LLVM native configure failed" }
-          cmake --build "$env:RUNNER_TEMP/llvm/build" --config Release --parallel 2 --target LLVMOrcJIT LLVMX86CodeGen LLVMX86AsmParser LLVMX86Desc LLVMX86Info LLVMCore LLVMExecutionEngine LLVMRuntimeDyld LLVMPasses
-          if ($LASTEXITCODE -ne 0) { throw "LLVM native build failed" }
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --seal-build
-          if ($LASTEXITCODE -ne 0) { throw "LLVM binary inventory sealing failed" }
-      - name: Verify source, compiler, cache and sealed LLVM archive bytes
-        shell: pwsh
-        run: |
-          python -B tools/prepare_llvm.py --root "$env:RUNNER_TEMP/llvm" --verify-sealed
-          if ($LASTEXITCODE -ne 0) { throw "Restored/built LLVM identity verification failed" }
+      - *windows_release_checkout
+      - *windows_release_llvm_key
+      - *windows_llvm_restore
+      - *windows_release_llvm_build
+      - *windows_llvm_verify
       - name: Configure exact renderer and shader compiler closure
         run: |
           cmake -S . -B build/windows-rdp -G "Visual Studio 17 2022" -A x64 `

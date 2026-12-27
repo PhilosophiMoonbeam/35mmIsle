@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-from prepare_rdp import copy_file, publish_tree
+from dependency_files import copy_file, publish_tree
 
 VERSION = '21.1.8'
 COMMIT = '2078da43e25a4623cab2d0d60decddf709aaea28'
@@ -152,7 +152,7 @@ def prepare(root):
         staging = Path(temporary)
         source = staging / 'source'
         source.mkdir()
-        # Reuse prepare_rdp's regular-file materialization policy. The official
+        # Apply the shared regular-file materialization policy. The official
         # release also has three MLGO script links, admitted as byte-for-byte
         # copies of their regular-file archive targets, never filesystem links.
         with tarfile.open(archive, 'r:xz') as package:

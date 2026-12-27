@@ -29,6 +29,7 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/llvm-dependencies.json"
     "${CMAKE_CURRENT_LIST_DIR}/../tools/prepare_llvm.py"
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/dependency_files.py"
     "${ISLE_LLVM_PROVENANCE}" "${ISLE_LLVM_BUILD_ROOT}/CMakeCache.txt")
 execute_process(COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_LIST_DIR}/../tools/prepare_llvm.py"

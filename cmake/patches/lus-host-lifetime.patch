@@ -106,7 +106,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
      wnd->SetLastScancode(scancode);
      return isProcessed;
  }
-@@ -415,8 +422,11 @@
+@@ -415,8 +422,16 @@
          return;
      }
  
@@ -116,11 +116,16 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
 +    if (auto deck = wnd->GetControlDeck()) {
 +        deck->ProcessKeyboardEvent(Ship::KbEventType::LUS_KB_EVENT_ALL_KEYS_UP,
 +                                   Ship::KbScancode::LUS_KB_UNKNOWN);
++        // Focus loss ends mouse capture. A release elsewhere may never be
++        // delivered as a button-up event for this window.
++        for (int button = 0; button < Ship::LUS_MOUSE_BTN_COUNT; ++button) {
++            deck->ProcessMouseButtonEvent(false, static_cast<Ship::MouseBtn>(button));
++        }
 +    }
  }
  
  bool Fast3dWindow::MouseButtonUp(int button) {
-@@ -425,7 +435,8 @@
+@@ -425,7 +440,8 @@
          return false;
      }
  
@@ -130,7 +135,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
  }
  
  bool Fast3dWindow::MouseButtonDown(int button) {
-@@ -434,7 +445,8 @@
+@@ -434,7 +450,8 @@
          return false;
      }
  
@@ -140,7 +145,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
  }
  
  void Fast3dWindow::OnFullscreenChanged(bool isNowFullscreen) {
-@@ -506,9 +518,6 @@
+@@ -506,9 +523,6 @@
              mControlDeck = context->GetChildren().GetFirst<Ship::ControlDeck>();
          }
      }

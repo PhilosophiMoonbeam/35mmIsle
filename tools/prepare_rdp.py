@@ -200,7 +200,7 @@ def renderer_work_completion_changes():
     return (
         ('vulkan/device.hpp',
          '7fe4c41e59ed06f905d9d3c2613c92966159f9d7cf1c6f7f687625ddd41b9521',
-         '820c3defd90f5720160ad2055b5db55ed9370bb9811329ec8972ebea30f17d28', (
+         'a4313cb9a2f2d923228415fcdb6d01d30932cf0ee60bf86794c999d108922e4e', (
              ('const VolkDeviceTable &get_device_table() const;',
               '''const VolkDeviceTable &get_device_table() const;
 	struct WorkError
@@ -211,8 +211,8 @@ def renderer_work_completion_changes():
 	WorkError get_work_error() const
 	{
 		const auto code = work_error.load(std::memory_order_acquire);
-		const auto op = code & 3;
-		return { VkResult((code - op) / 4), work_operation_name(WorkOperation(op)) };
+		const auto op = code & 7;
+		return { VkResult((code - op) / 8), work_operation_name(WorkOperation(op)) };
 	}
 	void record_fence_wait_error(VkResult result)
 	{
@@ -225,7 +225,8 @@ def renderer_work_completion_changes():
 	std::atomic<int64_t> work_error{0};
 	bool queue_work_stopped = false; // Submission and frame retirement are serialized by the device lock.
 	friend class QueryPool;
-	enum class WorkOperation : int64_t { FenceWait, QueueSubmit, FenceAllocation };
+	friend class DeviceAllocator;
+	enum class WorkOperation : int64_t { FenceWait, QueueSubmit, FenceAllocation, MemoryInvalidate, MemoryFlush };
 	static const char *work_operation_name(WorkOperation op)
 	{
 		switch (op)
@@ -233,18 +234,22 @@ def renderer_work_completion_changes():
 		case WorkOperation::FenceWait: return "fence wait";
 		case WorkOperation::QueueSubmit: return "queue submit";
 		case WorkOperation::FenceAllocation: return "fence allocation";
+		case WorkOperation::MemoryInvalidate: return "memory invalidate";
+		case WorkOperation::MemoryFlush: return "memory flush";
 		}
 		return nullptr;
 	}
 	void record_work_error(VkResult result, WorkOperation op)
 	{
 		int64_t expected = 0;
-		work_error.compare_exchange_strong(expected, int64_t(result) * 4 + int64_t(op),
+		work_error.compare_exchange_strong(expected, int64_t(result) * 8 + int64_t(op),
 		                                    std::memory_order_release, std::memory_order_relaxed);
 	}
 	QueueInfo queue_info;'''),
              ('\tVkResult submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence,',
               '''	void stop_gpu_work(VkResult result, WorkOperation op);
+	void drain_failed_gpu_work();
+	bool can_submit_gpu_work();
 	bool allocate_queue_fence(VkFence &fence);
 	void discard_pending_semaphore_waits();
 	void discard_queue_signals(InternalFence *fence, unsigned semaphore_count,
@@ -253,7 +258,7 @@ def renderer_work_completion_changes():
          )),
         ('vulkan/device.cpp',
          '80a14d1c63882cb8d1e1d71ed21b6644cdb840123056f37d6b671d0c2087e795',
-         '496618547005d25322f13044b2cd0b93d24bfac161781305ab20aff841dab437', (
+         '930fe649d8cbad60c94db47466635a09b6edfe943bd2835ca9fd4d356e74b121', (
              ('#include "device.hpp"',
               '''#include "device.hpp"
 #include <exception>'''),
@@ -350,9 +355,24 @@ void Device::discard_pending_semaphore_waits()
 
 void Device::stop_gpu_work(VkResult result, WorkOperation op)
 {
-	queue_work_stopped = true;
 	record_work_error(result, op);
 	LOGE("Vulkan %s failed (VkResult %d).\\n", work_operation_name(op), int(result));
+	drain_failed_gpu_work();
+}
+
+bool Device::can_submit_gpu_work()
+{
+	if (queue_work_stopped)
+		return false;
+	if (work_error.load(std::memory_order_acquire) == 0)
+		return true;
+	drain_failed_gpu_work();
+	return false;
+}
+
+void Device::drain_failed_gpu_work()
+{
+	queue_work_stopped = true;
 	// An earlier submission, including a legacy batch prefix, may be live.
 	// Retire accepted work before permitting storage reuse or teardown.
 	if (queue_lock_callback)
@@ -382,7 +402,10 @@ void Device::discard_queue_signals(InternalFence *fence, unsigned semaphore_coun
 }
 
 VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence, int profiling_iteration)
-{'''),
+{
+	// The coherency worker can fail while we compose batches for this device.
+	if (!can_submit_gpu_work())
+		return get_work_error().result;'''),
              ('''	if (ImplementationQuirks::get().queue_wait_on_submission)
 		table->vkQueueWaitIdle(queue);
 	if (queue_unlock_callback)
@@ -398,7 +421,7 @@ VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, 
 	if (submissions.empty())''',
               '''	auto &submissions = frame().submissions[physical_type];
 
-	if (queue_work_stopped)
+	if (!can_submit_gpu_work())
 	{
 		submissions.clear();
 		discard_pending_semaphore_waits();
@@ -547,6 +570,14 @@ void Device::flush_frame'''),
 	}
 	return Fence(handle_pool.fences.allocate(this, fence));
 }'''),
+             ('''	auto *words = static_cast<const DebugChannelInterface::Word *>(map_host_buffer(*channel.buffer, MEMORY_ACCESS_READ_BIT));
+
+	size_t size''',
+              '''	auto *words = static_cast<const DebugChannelInterface::Word *>(map_host_buffer(*channel.buffer, MEMORY_ACCESS_READ_BIT));
+	if (!words)
+		return;
+
+	size_t size'''),
          )),
         ('vulkan/fence.cpp',
          '7c37b58f453201b0e6c9e7977e1e3c6ddee582e50166fe4c9718244f7bd7ed39',
@@ -629,6 +660,21 @@ void Device::flush_frame'''),
 	return table->vkCreateFence(device->get_device(), &info, nullptr, &fence);
 }'''),
          )),
+        ('vulkan/memory_allocator.cpp',
+         'c1cb062d5a812e02ef2f6186a01a46236ececedfb7d439cf0375524d8869ddd5',
+         'da62adfe6efb75b850d1651f51436bf5d6c388f9e9c9d781bbe07656daef7faa', (
+             ('\t\ttable->vkInvalidateMappedMemoryRanges(device->get_device(), 1, &range);',
+              '''		const auto result = table->vkInvalidateMappedMemoryRanges(device->get_device(), 1, &range);
+		if (result != VK_SUCCESS)
+		{
+			device->record_work_error(result, Device::WorkOperation::MemoryInvalidate);
+			return nullptr;
+		}'''),
+             ('\t\ttable->vkFlushMappedMemoryRanges(device->get_device(), 1, &range);',
+              '''		const auto result = table->vkFlushMappedMemoryRanges(device->get_device(), 1, &range);
+		if (result != VK_SUCCESS)
+			device->record_work_error(result, Device::WorkOperation::MemoryFlush);'''),
+         )),
         ('vulkan/query_pool.cpp',
          '10154ade5082079b37956dc643ebd5c83f99e5d958c20129ffa479847eaa4082',
          '963f6183667fb7151845263541ae9a00a880d7639b8ce30dfbf6ded99e0024b1', (
@@ -642,9 +688,16 @@ void Device::flush_frame'''),
 		return;
 	for'''),
          )),
+        ('parallel-rdp/rdp_device.hpp',
+         '6476fab556ca84c6f02a0edb73b18e74b9eca232e9364de4b6c277452ff1250e',
+         'bc147244aa705d7c441b8c43b70349f68eb6b9a9f13e4c805c200317e5479cc1', (
+             ('\tvoid enqueue_command_inner(unsigned num_words, const uint32_t *words);',
+              '''	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+	bool dump_readback();'''),
+         )),
         ('parallel-rdp/rdp_device.cpp',
          '6e30c62c5f992d7e1efa5c47cc024251caec7de0ed042caa63f311514f3165c0',
-         '1da024ca4672094451ba0644bc27b9875b61a76ababe02bb6da3bd04529926c1', (
+         '716ad1ec18f2c785c1696e1e562f8052ee1be60d67fafe86d41be8c597f06396', (
              ('''	if (work.src)
 	{
 		for (auto &copy : work.copies)
@@ -655,14 +708,17 @@ void Device::flush_frame'''),
               '''	if (work.src)
 	{
 		// Retire pending copies, but never read their GPU storage after a failed GPU operation.
-		const bool copy_ready = device->get_work_error().result == VK_SUCCESS;
+		bool copy_ready = device->get_work_error().result == VK_SUCCESS;
 		for (auto &copy : work.copies)
 		{
 			if (copy_ready)
 			{
 				auto *mapped_data = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.src_offset, copy.size));
-				auto *mapped_mask = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.mask_offset, copy.size));
-				masked_memcpy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);
+				const auto *mapped_mask = mapped_data ? static_cast<uint8_t *>(device->map_host_buffer(
+				    *work.src, MEMORY_ACCESS_READ_BIT, copy.mask_offset, copy.size)) : nullptr;
+				copy_ready = mapped_mask && device->get_work_error().result == VK_SUCCESS;
+				if (copy_ready)
+					masked_memcpy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);
 			}'''),
              ('''	if (dump_writer && !dump_in_command_list)
 	{
@@ -674,14 +730,10 @@ void Device::flush_frame'''),
               '''	if (dump_writer && !dump_in_command_list)
 	{
 		wait_for_timeline(signal_timeline());
-		if (device.get_work_error().result != VK_SUCCESS)
-			dump_writer.reset();
-		else
-		{
-			dump_writer->flush_dram(begin_read_rdram(), rdram_size);
-			dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
+		if (dump_readback())
 			dump_in_command_list = true;
-		}
+		else
+			dump_writer.reset();
 	}'''),
              ('''	if (dump_writer)
 	{
@@ -694,13 +746,11 @@ void Device::flush_frame'''),
 		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
 		dump_writer->end_frame();''',
               '''		wait_for_timeline(signal_timeline());
-		if (device.get_work_error().result != VK_SUCCESS)
+		if (!dump_readback())
 		{
 			dump_writer.reset();
 			return {};
 		}
-		dump_writer->flush_dram(begin_read_rdram(), rdram_size);
-		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
 		dump_writer->end_frame();'''),
              ('''	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
 	return scanout;''',
@@ -712,9 +762,12 @@ void Device::flush_frame'''),
 	colors.resize(width * height);
 
 	scanout.fence->wait();
-	memcpy''',
+	memcpy(colors.data(), device.map_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT),
+	       width * height * sizeof(uint32_t));''',
               '''	scanout.fence->wait();
-	if (device.get_work_error().result != VK_SUCCESS)
+	const auto *source = device.get_work_error().result == VK_SUCCESS ?
+	                     device.map_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT) : nullptr;
+	if (!source)
 	{
 		width = 0;
 		height = 0;
@@ -725,7 +778,25 @@ void Device::flush_frame'''),
 	width = scanout.width;
 	height = scanout.height;
 	colors.resize(width * height);
-	memcpy'''),
+	memcpy(colors.data(), source, width * height * sizeof(uint32_t));'''),
+             ('''void CommandProcessor::enqueue_command(unsigned num_words, const uint32_t *words)
+{''',
+              '''bool CommandProcessor::dump_readback()
+{
+	if (device.get_work_error().result != VK_SUCCESS)
+		return false;
+	const auto *data = begin_read_rdram();
+	const auto *hidden = data ? begin_read_hidden_rdram() : nullptr;
+	if (!hidden || device.get_work_error().result != VK_SUCCESS)
+		return false;
+
+	dump_writer->flush_dram(data, rdram_size);
+	dump_writer->flush_hidden_dram(hidden, hidden_rdram->get_create_info().size);
+	return true;
+}
+
+void CommandProcessor::enqueue_command(unsigned num_words, const uint32_t *words)
+{'''),
          )),
     )
 

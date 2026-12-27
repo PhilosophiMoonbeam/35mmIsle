@@ -202,12 +202,15 @@ int run(int argc, Argument **argv)
     report_device(context, receipt);
     Vulkan::Device device;
     device.set_context(context);
-    const auto wait_device = [&] {
-        const auto result = context.get_device_table().vkDeviceWaitIdle(context.get_device());
+    const auto check_work_error = [&] {
         const auto error = device.get_work_error();
         if (error.result != VK_SUCCESS)
             throw std::runtime_error(std::string("actual Vulkan ") + error.operation +
                                      " failed (VkResult " + std::to_string(error.result) + ")");
+    };
+    const auto wait_device = [&] {
+        const auto result = context.get_device_table().vkDeviceWaitIdle(context.get_device());
+        check_work_error();
         if (result != VK_SUCCESS)
             throw std::runtime_error("actual Vulkan device completion failed");
     };
@@ -226,13 +229,17 @@ int run(int argc, Argument **argv)
         write_raw_metadata(raw_directory, fixture);
     }
     auto *rdram = static_cast<std::byte *>(processor.begin_read_rdram());
+    check_work_error();
     auto *hidden = static_cast<std::byte *>(processor.begin_read_hidden_rdram());
+    check_work_error();
     if (!rdram || !hidden)
         throw std::runtime_error("backend failed to map owned RDRAM/hidden memory");
     std::memset(rdram, 0xa5, probe::rdram_size);
     processor.end_write_rdram();
+    check_work_error();
     std::memset(hidden, 0, probe::hidden_size);
     processor.end_write_hidden_rdram();
+    check_work_error();
     std::cout << "fixture renderer_commit=" << renderer_pin << " width=" << probe::width
               << " height=" << probe::height << " stages=" << fixture.stages.size()
               << " packets=" << fixture.packets.size() << " words=" << fixture.words.size()
@@ -264,7 +271,9 @@ int run(int argc, Argument **argv)
             processor.idle();
             wait_device();
             const auto *rdram_bytes = static_cast<const std::byte *>(processor.begin_read_rdram());
+            check_work_error();
             const auto *hidden_bytes = static_cast<const std::byte *>(processor.begin_read_hidden_rdram());
+            check_work_error();
             if (!rdram_bytes || !hidden_bytes)
                 throw std::runtime_error("completed backend memory mapping failed");
             const auto memory = std::span(rdram_bytes, probe::rdram_size);

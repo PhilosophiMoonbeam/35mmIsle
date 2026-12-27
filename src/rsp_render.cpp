@@ -133,6 +133,7 @@ struct CanonicalExecutor::Impl : VulkanResources {
             }
             wait_device("canonical cold device completion failed");
             auto* memory = static_cast<std::uint32_t*>(processor->begin_read_rdram());
+            check_work_error();
             require(memory != nullptr, "canonical processor-owned RDRAM mapping failed");
             require(reinterpret_cast<std::uintptr_t>(memory) % alignof(std::uint32_t) == 0,
                     "canonical RDRAM mapping is not word aligned");
@@ -195,11 +196,16 @@ struct CanonicalExecutor::Impl : VulkanResources {
                 // Device wait and mapping use only the committed device table.
                 wait_device("canonical Vulkan device completion failed");
                 errors.require_clean();
-                completed_rdram = static_cast<const std::byte*>(processor->begin_read_rdram());
-                completed_hidden = static_cast<const std::byte*>(processor->begin_read_hidden_rdram());
-                require(completed_rdram == reinterpret_cast<const std::byte*>(words.data()) &&
-                        completed_hidden, "canonical completed memory mapping failed or changed address");
+                constexpr auto mapping_failure = "canonical completed memory mapping failed or changed address";
+                auto* rdram = static_cast<const std::byte*>(processor->begin_read_rdram());
+                check_work_error();
+                require(rdram == reinterpret_cast<const std::byte*>(words.data()), mapping_failure);
+                auto* hidden = static_cast<const std::byte*>(processor->begin_read_hidden_rdram());
+                check_work_error();
+                require(hidden != nullptr, mapping_failure);
                 errors.require_clean();
+                completed_rdram = rdram;
+                completed_hidden = hidden;
             } catch (...) {
                 gpu_failure = std::current_exception();
                 if (ring_dispatch) {
@@ -415,6 +421,7 @@ void CanonicalExecutor::MemoryLease::finish_postprocess() {
         // The actual GPU/readback already completed. Do not remap/invalidate
         // these CPU writes; write them back before presentation or RAM reuse.
         owner_->processor->end_write_rdram();
+        owner_->check_work_error();
         owner_->errors.require_clean();
         postprocessing_ = false;
     } catch (...) {
@@ -479,6 +486,7 @@ CanonicalExecutor::PreparationLease CanonicalExecutor::begin_preparation() {
         // Frame advancement can submit pending work and wait on a reused frame.
         state.check_work_error();
         auto* mapped = static_cast<std::uint32_t*>(processor.begin_read_rdram());
+        state.check_work_error();
         require(mapped == state.words.data(), "canonical RDRAM mapping changed its persistent address");
         state.errors.require_clean();
         return PreparationLease(state);
@@ -517,6 +525,7 @@ CanonicalExecutor::Token CanonicalExecutor::begin(
         // Flush BOTH native and RSP writes before any GPU command consumes RAM.
         // No intervening read-map invalidation may discard noncoherent writes.
         processor.end_write_rdram();
+        state.check_work_error();
         state.errors.require_clean();
         require(state.next_token != UINT64_MAX, "canonical execution token exhausted");
         state.active_token = ++state.next_token;
@@ -595,6 +604,7 @@ void CanonicalExecutor::release_preparation(PreparationLease&& preparation) {
     try {
         state.errors.require_clean();
         state.processor->end_write_rdram();
+        state.check_work_error();
         state.errors.require_clean();
     } catch (...) {
         state.poison();
@@ -622,6 +632,7 @@ CanonicalExecutor::MemoryLease CanonicalExecutor::finish_preparation(
         // may only have CPU writes since then: flush, never invalidate/remap or
         // submit synthetic work. Hidden and the real task evidence are unchanged.
         state.processor->end_write_rdram();
+        state.check_work_error();
         state.errors.require_clean();
         state.leased = true;
         return MemoryLease(state, {state.completed_rdram, rdram_bytes},

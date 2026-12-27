@@ -1,0 +1,15 @@
+diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -2388,6 +2388,11 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
+         SDL_AudioSpec spec;
+         bool needs_migration = false;
+         SDL_zero(spec);
++        if (!recording) {
++            // Do not lower an unopened playback endpoint below its preferred rate.
++            // The loop still raises this request for higher-rate bound streams.
++            spec.freq = new_default_device->default_spec.freq;
++        }
+ 
+         for (SDL_LogicalAudioDevice *logdev = current_default_device->logical_devices; logdev; logdev = logdev->next) {
+             if (logdev->opened_as_default) {

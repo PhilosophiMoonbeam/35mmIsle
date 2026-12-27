@@ -431,6 +431,7 @@ void priming_migration() {
     const auto after = input_frames(live, live_period, live.freq);
     require(after > before && after <= bound, "destination period must require more source frames");
     std::cout << "STARTUP_PERIODS\t" << opening_period << '/' << before << '\t' << live_period << '/' << after << std::endl;
+    require(command() == "DRAIN", "wait for the real migrated Pulse stream rate before releasing input");
     const std::array<std::int16_t, 2> frame{4096, -4096};
     require(output.try_submit(frame) == Output::Submit::accepted, "accept the frame after default migration");
     require(output.query().paused && SDL_AudioDevicePaused(logical),

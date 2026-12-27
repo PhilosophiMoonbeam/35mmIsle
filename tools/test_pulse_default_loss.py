@@ -42,9 +42,9 @@ def run(executable, root, case):
         return subprocess.run(['pactl', f'--server={server}', *args], env=env, check=check,
                               timeout=3, text=True, capture_output=True)
 
-    def load_sink(name, description):
+    def load_sink(name, description, *options):
         module = ctl('load-module', 'module-null-sink', f'sink_name={name}',
-                     f'sink_properties=device.description={description}').stdout.strip()
+                     f'sink_properties=device.description={description}', *options).stdout.strip()
         ctl('set-default-sink', name)
         return module
 
@@ -82,14 +82,19 @@ def run(executable, root, case):
                 if case == 'daemon-loss':
                     load_source('isle_input', 'IsleInput')
                     ctl('set-default-source', 'isle_input')
-            test = subprocess.Popen([executable, f'--pulse-{case}'], env=env, stdin=subprocess.PIPE,
+            elif case == 'startup-migration':
+                load_sink('isle_test', 'IsleFirst', 'rate=44100')
+                load_sink('isle_fallback', 'IsleFallback', 'rate=48000')
+                ctl('set-default-sink', 'isle_test')
+            option = '--startup-migration' if case == 'startup-migration' else f'--pulse-{case}'
+            test = subprocess.Popen([executable, option], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True)
             with test.stdin as commands, test.stdout as receipts:
-                def expect(marker):
+                def expect(marker, *, prefix=False):
                     if not select.select([receipts], [], [], 9)[0]:
                         raise RuntimeError(f'timed out waiting for transport phase {marker}')
                     actual = receipts.readline().strip()
-                    if actual != marker:
+                    if not (actual.startswith(marker) if prefix else actual == marker):
                         status = test.wait(timeout=3) if not actual else test.poll()
                         raise RuntimeError(f'expected transport phase {marker}; got {actual!r}, exit={status}')
 
@@ -156,6 +161,25 @@ def run(executable, root, case):
                         raise RuntimeError('the private PulseAudio daemon did not exit normally')
                     send('DAEMON_EXITED')
                     terminal = 'PULSE_DAEMON_LOSS_PASS'
+                elif case == 'startup-migration':
+                    def require_rate(sink, rate):
+                        sinks = [line.split() for line in ctl('list', 'short', 'sinks').stdout.splitlines()]
+                        inputs = [line.split() for line in ctl('list', 'short', 'sink-inputs').stdout.splitlines()]
+                        endpoint = next(row for row in sinks if row[1] == sink)
+                        if (endpoint[-2] != rate or len(inputs) != 1 or
+                                inputs[0][1] != endpoint[0] or inputs[0][-1] != rate):
+                            raise RuntimeError(f'expected one {rate} Pulse stream at {sink}; '
+                                               f'actual sinks {sinks}, inputs {inputs}')
+                    expect('STARTUP_DEFAULT\tIsleFirst')
+                    send('IsleFallback')
+                    expect('STARTUP_OPEN\t', prefix=True)
+                    require_rate('isle_test', '44100Hz')
+                    ctl('set-default-sink', 'isle_fallback')
+                    send('MIGRATE')
+                    expect('STARTUP_PERIODS\t', prefix=True)
+                    require_rate('isle_fallback', '48000Hz')
+                    send('DRAIN')
+                    terminal = 'STARTUP_MIGRATION_PASS'
                 else:
                     expect('EMPTY')
                     module = load_sink('isle_test', 'IsleFirst')
@@ -191,7 +215,7 @@ def main():
     parser.add_argument('audio_transport_test', type=Path)
     args = parser.parse_args()
     executable = args.audio_transport_test.resolve(strict=True)
-    for case in ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss'):
+    for case in ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss', 'startup-migration'):
         with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
             run(executable, Path(scratch), case)
 

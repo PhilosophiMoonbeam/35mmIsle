@@ -286,7 +286,10 @@
     "linux_ci_sdl": {
       "repository": "https://github.com/libsdl-org/SDL",
       "commit": "683181b47cfabd293e3ea409f838915b8297a4fd",
-      "patch": "cmake/patches/sdl-pulse-missing-default.patch"
+      "patches": [
+        "cmake/patches/sdl-pulse-missing-default.patch",
+        "cmake/patches/sdl-playback-migration-rate.patch"
+      ]
     },
     "shared": [
       {"name": "SDL3", "discovery": "find_package REQUIRED CONFIG COMPONENTS SDL3", "version_constraint": "At least 3.4.2 when checked audio is enabled"},

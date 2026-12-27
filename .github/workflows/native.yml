@@ -481,14 +481,16 @@ jobs:
             libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libudev-dev xvfb xauth
-      - name: Build and install pinned SDL3 with the PulseAudio fix
+      - name: Build and install pinned SDL3 with the PulseAudio fixes
         shell: bash
         run: |
           set -euo pipefail
           sdl_source=build-dependencies/SDL
           [[ "$(git -C "$sdl_source" rev-parse HEAD)" == 683181b47cfabd293e3ea409f838915b8297a4fd ]]
           [[ -z "$(git -C "$sdl_source" status --porcelain)" ]]
-          git -C "$sdl_source" apply --whitespace=error "$GITHUB_WORKSPACE/cmake/patches/sdl-pulse-missing-default.patch"
+          git -C "$sdl_source" apply --whitespace=error \
+            "$GITHUB_WORKSPACE/cmake/patches/sdl-pulse-missing-default.patch" \
+            "$GITHUB_WORKSPACE/cmake/patches/sdl-playback-migration-rate.patch"
           cmake -S "$sdl_source" -B "$RUNNER_TEMP/sdl-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/host-prefix" \
             -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF \
@@ -571,7 +573,7 @@ jobs:
         run: build/linux-host/35mmisle --help
       - name: Run all Release-active synthetic tests
         run: ctest --test-dir build/linux-host --output-on-failure --no-tests=error
-      - name: Exercise real PulseAudio removals and default recovery
+      - name: Exercise real PulseAudio routing, playback rate and recovery
         run: >-
           python3 -B tools/verification_workspace.py --
           python3 -B "$GITHUB_WORKSPACE/tools/test_pulse_default_loss.py"

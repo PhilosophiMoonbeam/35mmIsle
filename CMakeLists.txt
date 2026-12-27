@@ -1999,6 +1999,24 @@ foreach(_isle_player_consumer IN ITEMS
     endif()
 endforeach()
 
+if(TARGET 35mmisle)
+    # Compile the ROM-dependent consumers as one build-tool invocation, without
+    # adding them to the default product build or running them here.
+    add_custom_target(host-native-consumers)
+    add_dependencies(host-native-consumers
+        actor-collision-rom-smoke actor-command26-rom-smoke actor-interaction-rom-smoke
+        actor-owner-rom-smoke actor-producer-rsp-smoke beach-behavior-resources-rom-smoke
+        beach-initial-species-rom-smoke beach-magikarp-scene-rom-smoke
+        course-collision-rsp-smoke course-magikarp-rsp-smoke course-scene-rsp-smoke
+        environment-sound-rsp-smoke item-flute-rom-smoke item-owner-rom-smoke
+        item-producer-rsp-smoke item-resources-rom-smoke magikarp-owner-rom-smoke
+        photo-replay-rsp-smoke player-bump-rom-smoke player-camera-animation-rom-smoke
+        player-cart-owner-rsp-smoke player-cart-resources-rom-smoke player-commands-rom-smoke
+        player-photo-rsp-smoke player-root-rsp-smoke player-source-renderer-rsp-smoke
+        player-ui-screen-rsp-smoke post-course-replay-rom-smoke post-course-window-rom-smoke
+        scene-layout-rom-smoke world-producer-rsp-smoke)
+endif()
+
 install(TARGETS 35mmisle-rom RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime)
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/35mmisle-rom-tool" COMPONENT Runtime)
 

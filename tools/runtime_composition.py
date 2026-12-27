@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tarfile
 
+from prepare_rdp import renderer_fence_wait_changes
+
 
 class CompositionError(Exception):
     pass
@@ -192,16 +194,26 @@ def prepared_identity(inputs, kind):
                              'repository': repository('https://github.com/' + item['repository']),
                              'commit': commit(item['commit']),
                              'archive_sha256': sha(item['archive_sha256'])})
-    adaptation_root = root / ('source' if kind == 'rsp' else 'compiler')
+    trees = ('source',) if kind == 'rsp' else ('renderer', 'compiler')
     adaptations = []
+    seen = set()
     for item in receipt.get('adaptations', []):
         name = relative(item['path'])
-        require(digest(adaptation_root / name) == item['adapted_sha256'],
+        tree = item.get('tree', 'source' if kind == 'rsp' else 'compiler')
+        require(tree in trees, 'Unknown prepared adaptation tree')
+        require((tree, name) not in seen, 'Duplicate prepared adaptation')
+        seen.add((tree, name))
+        require(digest(root / tree / name) == item['adapted_sha256'],
                 'Actual prepared source differs from its adaptation receipt')
-        adaptations.append({'path': name, 'original_sha256': sha(item['original_sha256']),
+        adaptations.append({'tree': tree, 'path': name, 'original_sha256': sha(item['original_sha256']),
                             'adapted_sha256': sha(item['adapted_sha256'])})
     require(adaptations, 'Required source adaptations have no actual receipt')
-    trees = ('source',) if kind == 'rsp' else ('renderer', 'compiler')
+    if kind == 'rdp':
+        renderer_pins = {(path, original, adapted)
+                         for path, original, adapted, _ in renderer_fence_wait_changes()}
+        actual_renderer = {(item['path'], item['original_sha256'], item['adapted_sha256'])
+                           for item in adaptations if item['tree'] == 'renderer'}
+        require(actual_renderer == renderer_pins, 'Prepared renderer adaptation pins are incomplete or changed')
     result = {'manifest_sha256': digest(manifest), 'recipe_sha256': digest(generator),
               'receipt_sha256': digest(root / 'provenance.json'), 'dependencies': dependencies,
               'adaptations': adaptations,

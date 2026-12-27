@@ -200,12 +200,17 @@ int run(int argc, Argument **argv)
     context.set_notification_callback([&errors](const char *message) { errors.record("vulkan", message); });
     const auto receipt = gpu::initialize_vulkan(context, gpu::request_for(false));
     report_device(context, receipt);
-    const auto wait_device = [&] {
-        if (context.get_device_table().vkDeviceWaitIdle(context.get_device()) != VK_SUCCESS)
-            throw std::runtime_error("actual Vulkan device completion failed");
-    };
     Vulkan::Device device;
     device.set_context(context);
+    const auto wait_device = [&] {
+        const auto result = context.get_device_table().vkDeviceWaitIdle(context.get_device());
+        const auto fence = device.get_fence_wait_error();
+        if (fence != VK_SUCCESS)
+            throw std::runtime_error("actual Vulkan fence wait failed (VkResult " +
+                                     std::to_string(fence) + ")");
+        if (result != VK_SUCCESS)
+            throw std::runtime_error("actual Vulkan device completion failed");
+    };
     RDP::CommandProcessor processor(device, nullptr, 0, probe::rdram_size, probe::hidden_size,
         RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT);
     processor.set_validation_interface(&errors);

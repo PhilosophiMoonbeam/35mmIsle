@@ -63,8 +63,19 @@ struct VulkanResources {
         context.reset();
     }
 
-    bool wait_device() const {
-        return context->get_device_table().vkDeviceWaitIdle(context->get_device()) == VK_SUCCESS;
+    void check_fence_wait() const {
+        const auto result = device->get_fence_wait_error();
+        if (result != VK_SUCCESS)
+            throw std::runtime_error("canonical Vulkan fence wait failed (VkResult " +
+                                     std::to_string(result) + ")");
+    }
+
+    void wait_device(const char* failure) const {
+        const auto result = context->get_device_table().vkDeviceWaitIdle(context->get_device());
+        // Device idle is also a cleanup fence. Even a subsequent success does
+        // not make the earlier failed fence safe for CPU publication.
+        check_fence_wait();
+        require(result == VK_SUCCESS, failure);
     }
 };
 
@@ -120,7 +131,7 @@ struct CanonicalExecutor::Impl : VulkanResources {
                 processor.reset();
                 throw;
             }
-            require(wait_device(), "canonical cold device completion failed");
+            wait_device("canonical cold device completion failed");
             auto* memory = static_cast<std::uint32_t*>(processor->begin_read_rdram());
             require(memory != nullptr, "canonical processor-owned RDRAM mapping failed");
             require(reinterpret_cast<std::uintptr_t>(memory) % alignof(std::uint32_t) == 0,
@@ -182,7 +193,7 @@ struct CanonicalExecutor::Impl : VulkanResources {
                 processor->idle();
                 ring_dispatch.reset();
                 // Device wait and mapping use only the committed device table.
-                require(wait_device(), "canonical Vulkan device completion failed");
+                wait_device("canonical Vulkan device completion failed");
                 errors.require_clean();
                 completed_rdram = static_cast<const std::byte*>(processor->begin_read_rdram());
                 completed_hidden = static_cast<const std::byte*>(processor->begin_read_hidden_rdram());
@@ -463,6 +474,7 @@ CanonicalExecutor::PreparationLease CanonicalExecutor::begin_preparation() {
         // Prior real execution is complete and its result lease retired before
         // any command-pool reuse or CPU mapping. This is the ONLY invalidation
         // before the owner and RSP write; execute never remaps those writes.
+        state.check_fence_wait();
         processor.begin_frame_context();
         auto* mapped = static_cast<std::uint32_t*>(processor.begin_read_rdram());
         require(mapped == state.words.data(), "canonical RDRAM mapping changed its persistent address");

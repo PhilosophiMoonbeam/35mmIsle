@@ -194,6 +194,99 @@ def adapt_granite_hash(compiler):
             'change': 'Declare size_t and integer types through their required headers; no algorithm change'}
 
 
+def renderer_fence_wait_changes():
+    # Keep the first blocking fence failure on the owning device. The renderer
+    # drains its work and counters, but failed storage cannot reach CPU copies.
+    return (
+        ('vulkan/device.hpp',
+         '7fe4c41e59ed06f905d9d3c2613c92966159f9d7cf1c6f7f687625ddd41b9521',
+         '5b6f96e76b974d4cb6421d4c426864a1e72be0154e53ffb158b8a21829c986d1', (
+             ('const VolkDeviceTable &get_device_table() const;',
+              '''const VolkDeviceTable &get_device_table() const;
+	VkResult get_fence_wait_error() const
+	{
+		return fence_wait_error.load(std::memory_order_acquire);
+	}
+	void record_fence_wait_error(VkResult result)
+	{
+		VkResult expected = VK_SUCCESS;
+		fence_wait_error.compare_exchange_strong(expected, result, std::memory_order_release,
+		                                         std::memory_order_relaxed);
+	}'''),
+             ('const Context *ctx = nullptr;\n\tQueueInfo queue_info;',
+              'const Context *ctx = nullptr;\n\tstd::atomic<VkResult> fence_wait_error{VK_SUCCESS};\n\tQueueInfo queue_info;'),
+         )),
+        ('vulkan/fence.cpp',
+         '7c37b58f453201b0e6c9e7977e1e3c6ddee582e50166fe4c9718244f7bd7ed39',
+         '8fc41281cb213bdf4e0b76f81c7ec0f460006affdb737a7ee9b2ebe473263cd0', (
+             ('\tif (observed_wait)\n\t\treturn;\n\n\tif (timeline_value != 0)',
+              '\tif (observed_wait)\n\t\treturn;\n\n\tVkResult result;\n\tif (timeline_value != 0)'),
+             ('''\t\tif (table.vkWaitSemaphores(device->get_device(), &info, UINT64_MAX) != VK_SUCCESS)
+			LOGE("Failed to wait for timeline semaphore!\\n");
+		else
+			observed_wait = true;''',
+              '\t\tresult = table.vkWaitSemaphores(device->get_device(), &info, UINT64_MAX);'),
+             ('''\t\tif (table.vkWaitForFences(device->get_device(), 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+			LOGE("Failed to wait for fence!\\n");
+		else
+			observed_wait = true;
+	}
+}''',
+              '''\t\tresult = table.vkWaitForFences(device->get_device(), 1, &fence, VK_TRUE, UINT64_MAX);
+	}
+	if (result == VK_SUCCESS)
+		observed_wait = true;
+	else
+	{
+		device->record_fence_wait_error(result);
+		LOGE("Failed to wait for GPU fence (VkResult %d).\\n", int(result));
+	}
+}'''),
+         )),
+        ('parallel-rdp/rdp_device.cpp',
+         '6e30c62c5f992d7e1efa5c47cc024251caec7de0ed042caa63f311514f3165c0',
+         '8ef3d57b7580d4ac858170de00e2d6336de649a5e01888ac71210b4e2f40fc4b', (
+             ('''\tif (work.src)
+	{
+		for (auto &copy : work.copies)
+		{
+			auto *mapped_data = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.src_offset, copy.size));
+			auto *mapped_mask = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.mask_offset, copy.size));
+			masked_memcpy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);''',
+              '''\tif (work.src)
+	{
+		// Retire pending copies, but never read their GPU storage after a failed wait.
+		const bool copy_ready = device->get_fence_wait_error() == VK_SUCCESS;
+		for (auto &copy : work.copies)
+		{
+			if (copy_ready)
+			{
+				auto *mapped_data = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.src_offset, copy.size));
+				auto *mapped_mask = static_cast<uint8_t *>(device->map_host_buffer(*work.src, MEMORY_ACCESS_READ_BIT, copy.mask_offset, copy.size));
+				masked_memcpy(work.dst + copy.dst_offset, mapped_data, mapped_mask, copy.size);
+			}'''),
+         )),
+    )
+
+def adapt_renderer_fence_wait(renderer):
+    for relative, original_hash, adapted_hash, replacements in renderer_fence_wait_changes():
+        path = renderer / relative
+        source = path.read_bytes()
+        if digest(source) != original_hash:
+            raise ValueError('unexpected fence failure adaptation input: ' + relative)
+        for old, new in replacements:
+            old = old.encode('utf-8')
+            if source.count(old) != 1:
+                raise ValueError('unexpected fence failure adaptation extent: ' + relative)
+            source = source.replace(old, new.encode('utf-8'))
+        if digest(source) != adapted_hash:
+            raise ValueError('unexpected fence failure adaptation output: ' + relative)
+        path.write_bytes(source)
+        yield {'tree': 'renderer', 'path': relative, 'original_sha256': original_hash,
+               'adapted_sha256': adapted_hash,
+               'change': 'Keep failed GPU fence waits visible to the caller and suppress invalid CPU copies'}
+
+
 def prepare(manifest_path, output):
     manifest_data = manifest_path.read_bytes()
     manifest = json.loads(manifest_data)
@@ -257,7 +350,8 @@ def prepare(manifest_path, output):
             shutil.copytree(sources[name], compiler / 'third_party' / name)
         (compiler / 'CMakeLists.txt').write_text(TOOL_CMAKE, encoding='utf-8')
         copy_file(granite / 'third_party' / 'rapidjson_wrapper.hpp', compiler / 'third_party' / 'rapidjson_wrapper.hpp')
-        adaptations = [adapt_compiler(compiler), adapt_granite_hash(compiler)]
+        adaptations = [adapt_compiler(compiler), adapt_granite_hash(compiler),
+                       *adapt_renderer_fence_wait(renderer)]
         notices = staging / 'notices-output'
         for name, root in sources.items():
             for source in root.rglob('*'):

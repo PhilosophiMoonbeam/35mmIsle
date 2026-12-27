@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import ctypes
 import errno
+from enum import IntEnum
 import math
 import os
 from pathlib import Path
@@ -23,6 +24,21 @@ from typing import cast
 
 class WatchdogError(RuntimeError):
     """Supervision failed; this is not evidence of key neutrality."""
+
+
+class GuardPhase(IntEnum):
+    OBSERVER = 0
+    PUBLISHER_ADMISSION = 1
+    PUBLISHER_REQUEST = 2
+    CAPTURE = 3
+    IDLE_CHECK = 4
+    KEY_LEASE = 5
+    SHUTTER_LEASE = 6
+    PUBLISHER_CLOSE = 7
+
+
+def _guard_failure(message: str, phase: GuardPhase) -> WatchdogError:
+    return WatchdogError(f"replay-stop guarded call {message} (scope={phase.name.lower()})")
 
 
 _CONTROL_FD = "REPLAY_STOP_WATCHDOG_FD"
@@ -51,7 +67,7 @@ def _send(kind, *fields):
 @contextmanager
 def guarded_call(
     cleanup: bool = False, *, deadline: float | None = None, fail_closed: bool = False,
-    nested: bool = False,
+    nested: bool = False, phase: GuardPhase = GuardPhase.OBSERVER,
 ):
     """Bound one synchronous worker operation.
 
@@ -59,7 +75,8 @@ def guarded_call(
     outer scope, fail_closed=True and a strictly earlier absolute deadline.
     Scope exit is not success: a fail-closed exceptional exit requests immediate
     retirement. Use one calling thread for seat operations; overlapping scopes
-    from different threads are invalid.
+    from different threads are invalid. The phase is diagnostic only and
+    never extends or replaces the owning scope's deadline.
     """
     outer = getattr(_active, "scope", None)
     if outer is not None and not nested:
@@ -78,7 +95,7 @@ def guarded_call(
         end = min(end, requested)
     if end <= start:
         raise TimeoutError("replay-stop guarded call deadline already expired")
-    _send(_NESTED if nested else _CLEANUP if cleanup else _CALL, start, end)
+    _send(_NESTED if nested else _CLEANUP if cleanup else _CALL, start, end, phase)
     _active.scope = start, end, nested
     try:
         yield
@@ -89,7 +106,7 @@ def guarded_call(
         finished = time.monotonic_ns()
         _send(_DONE, finished, start)
         if finished >= end:
-            raise WatchdogError("replay-stop guarded call timeout")
+            raise _guard_failure("timeout", phase)
     finally:
         _active.scope = outer
 
@@ -364,24 +381,31 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                             if os.write(reader, b"\x01") != 1:
                                 raise WatchdogError("could not acknowledge replay-stop endpoint pin")
                         else:
-                            if any(rest[1:]) or not 0 < first <= time.monotonic_ns() or first < last_timed:
+                            value, phase_id, reserved_a, reserved_b = rest
+                            if (reserved_a or reserved_b or not 0 < first <= time.monotonic_ns()
+                                    or first < last_timed):
                                 raise WatchdogError("invalid replay-stop control record")
                             last_timed = first
-                            value = rest[0]
-                            if kind in (_CALL, _CLEANUP) and not scopes:
-                                if not first < value <= first + (8 if kind == _CLEANUP else 3) * _SECOND:
-                                    raise WatchdogError("invalid replay-stop guarded call deadline")
-                                scopes.append((first, value))
-                            elif kind == _NESTED and len(scopes) == 1:
-                                outer_start, outer_end = scopes[0]
-                                if not (outer_start < first < value < outer_end and value - first <= 3 * _SECOND):
-                                    raise WatchdogError("invalid nested replay-stop guarded call deadline")
-                                scopes.append((first, value))
-                            elif kind in (_DONE, _FAULT) and scopes and value == scopes[-1][0]:
+                            if kind in (_CALL, _CLEANUP, _NESTED):
+                                try:
+                                    phase = GuardPhase(phase_id)
+                                except ValueError:
+                                    raise WatchdogError("invalid replay-stop guarded call scope") from None
+                                if kind == _NESTED and len(scopes) == 1:
+                                    outer_start, outer_end, _ = scopes[0]
+                                    if not (outer_start < first < value < outer_end and value - first <= 3 * _SECOND):
+                                        raise WatchdogError("invalid nested replay-stop guarded call deadline")
+                                elif kind in (_CALL, _CLEANUP) and not scopes:
+                                    if not first < value <= first + (8 if kind == _CLEANUP else 3) * _SECOND:
+                                        raise WatchdogError("invalid replay-stop guarded call deadline")
+                                else:
+                                    raise WatchdogError("invalid replay-stop control sequence")
+                                scopes.append((first, value, phase))
+                            elif kind in (_DONE, _FAULT) and not phase_id and scopes and value == scopes[-1][0]:
                                 if first >= scopes[-1][1]:
-                                    raise WatchdogError("replay-stop guarded call timeout")
+                                    raise _guard_failure("timeout", scopes[-1][2])
                                 if kind == _FAULT:
-                                    raise WatchdogError("replay-stop guarded call failed closed")
+                                    raise _guard_failure("failed closed", scopes[-1][2])
                                 scopes.pop()
                             else:
                                 raise WatchdogError("invalid replay-stop control sequence")
@@ -403,7 +427,7 @@ def run_guarded(argv, timeout: float = 30.0, *, environment=None) -> int:
                     # read. Drain queued records without waiting after expiry.
                     if reader in ready and not eof:
                         continue
-                    raise WatchdogError("replay-stop guarded call timeout")
+                    raise _guard_failure("timeout", scopes[-1][2])
         finally:
             registration_reserve.close()
             retirement_reserve.close()

@@ -572,7 +572,7 @@ class ReplayStopSeatTests(unittest.TestCase):
             limits = resource.getrlimit(resource.RLIMIT_NOFILE)
             try:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (fd_limit, limits[1]))
-                with self.assertRaisesRegex(WatchdogError, "guarded call timeout"):
+                with self.assertRaisesRegex(WatchdogError, r"guarded call timeout \(scope=observer\)"):
                     run_guarded([sys.executable, "-B", __file__, "--xvfb", str(XVFB),
                                  "--xvfb-sha256", XVFB_SHA, "--stalled-server", str(stamp)], timeout=16)
             finally:

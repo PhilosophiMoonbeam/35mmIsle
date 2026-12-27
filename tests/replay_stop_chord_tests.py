@@ -342,7 +342,7 @@ class ReplayStopChordTests(unittest.TestCase):
     def test_stalled_live_shutter_retires_before_the_zoom_deadline(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="chord-stall-") as path:
             receipt = Path(path) / "actual-shutter"
-            with self.assertRaisesRegex(WatchdogError, "guarded call timeout"):
+            with self.assertRaisesRegex(WatchdogError, r"guarded call timeout \(scope=shutter_lease\)"):
                 run_guarded([sys.executable, "-B", SCRIPT, "--stalled-shutter-worker",
                              str(XVFB), XVFB_SHA, str(receipt)], timeout=5)
             result = json.loads(receipt.read_text(encoding="ascii"))

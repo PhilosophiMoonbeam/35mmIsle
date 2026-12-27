@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from replay_stop_operator import Operator
 from replay_stop_seat import ProcessIdentity, SeatError
-from replay_stop_watchdog import guarded_call
+from replay_stop_watchdog import GuardPhase, guarded_call
 
 
 DOMAIN = b'35mmisle.replay-stop.author.v1\0'
@@ -108,14 +108,14 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
         shutter_inflight = False
 
         def close():
-            with guarded_call(cleanup=True):
+            with guarded_call(cleanup=True, phase=GuardPhase.PUBLISHER_CLOSE):
                 operator.__exit__(None, None, None)
             # Neither a failed close nor an unresolved shutter child may
             # complete the armed zoom lease successfully.
             if not shutter_inflight:
                 lease_watch.close()
 
-        with guarded_call(deadline=deadline):
+        with guarded_call(deadline=deadline, phase=GuardPhase.PUBLISHER_ADMISSION):
             public_key = _authenticate(sock, binding)
             operator.__enter__()
             owner.callback(close)
@@ -143,7 +143,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
             if held is not None and time.monotonic() >= held.release_at:
                 release(held.index)
             if time.monotonic() >= idle_at:
-                with guarded_call():
+                with guarded_call(phase=GuardPhase.IDLE_CHECK):
                     idle = operator.poll_idle()
                 if idle:
                     latest = None
@@ -208,7 +208,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
             poll.modify(sock, select.POLLRDHUP)
             # No service() or request reads while X is owned: only this
             # child releases X; the outer lease remains responsible for Z.
-            with guarded_call(deadline=lease, fail_closed=True, nested=True):
+            with guarded_call(deadline=lease, fail_closed=True, nested=True, phase=GuardPhase.SHUTTER_LEASE):
                 if poll.poll(0):
                     failure = 'author disconnected during shutter pulse'
                 elif time.monotonic() >= release_at:
@@ -241,7 +241,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
         for seq in range(1, _MAX_REQUESTS + 1):
             receive()
             service()
-            with guarded_call(deadline=deadline):
+            with guarded_call(deadline=deadline, phase=GuardPhase.PUBLISHER_REQUEST):
                 try:
                     public_key.verify(bytes(signature), DOMAIN + bytes(body))
                 except InvalidSignature:
@@ -269,7 +269,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                     held = None
                 else:
                     limit = deadline if held is None else held.release_at
-                    with guarded_call(deadline=limit):
+                    with guarded_call(deadline=limit, phase=GuardPhase.CAPTURE):
                         operator.arm()
                         # Arming and journaling are part of the absolute lease.
                         capture_timeout = min(2.5, limit - time.monotonic() - 0.05)
@@ -310,7 +310,7 @@ def serve(sock: socket.socket, binding: AuthorBinding, operator: Operator,
                     # Reserve part of the lease for a durable, physically observed
                     # keyup. An unresponsive seat is retired at the hard limit.
                     release_at = lease - min(0.25, (lease - start) / 4)
-                    lease_watch.enter_context(guarded_call(deadline=lease, fail_closed=True))
+                    lease_watch.enter_context(guarded_call(deadline=lease, fail_closed=True, phase=GuardPhase.KEY_LEASE))
                     operator.keydown(command, capture, keys[index], deadline=release_at)
                     held = _Held(index, release_at, op == HOLD and index == zoom)
                     idle_at = time.monotonic() + _IDLE_SECONDS

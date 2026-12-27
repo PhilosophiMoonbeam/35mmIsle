@@ -394,7 +394,7 @@ class ReplayStopPublisherTests(unittest.TestCase):
     def test_stalled_release_retires_the_actual_seat(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="stall-receipt-") as path:
             receipt = Path(path) / "held"
-            with self.assertRaisesRegex(WatchdogError, "guarded call timeout"):
+            with self.assertRaisesRegex(WatchdogError, r"guarded call timeout \(scope=key_lease\)"):
                 run_guarded([sys.executable, "-B", SCRIPT, "--stalled-release-worker",
                              str(XVFB), XVFB_SHA, str(receipt)], timeout=5.0)
             result = json.loads(receipt.read_text(encoding="ascii"))

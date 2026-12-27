@@ -57,7 +57,8 @@ public:
     // crossing a non-mix control. The staged inbox is not published by this.
     Error publish_volume(std::uint16_t) noexcept;
     Error publish_channel_extra_volume(std::uint8_t channel, std::int8_t) noexcept;
-    // Applies at future starts/channel-FX edits; does not retarget existing notes.
+    // Player extra FX applies at future starts/channel-FX edits, not to existing sends.
+    Error publish_player_extra_fx(std::int8_t) noexcept;
     Error stage_player_extra_fx(std::int8_t) noexcept;
     Error stage() noexcept;
     Error status(Status&) const noexcept;

@@ -46,10 +46,11 @@ Error publish_mix(Context* c, PlayerId id, CspControl control) noexcept {
     auto& commands = p->published;
     for (auto i = p->published_count; i != 0; --i) {
         const auto& previous = commands[i - 1];
-        if (previous.kind != CspControlKind::volume && previous.kind != CspControlKind::extra_volume) break;
+        if (previous.kind != CspControlKind::volume && previous.kind != CspControlKind::extra_volume &&
+            previous.kind != CspControlKind::extra_fx) break;
         if (previous.kind != control.kind || previous.channel != control.channel) continue;
-        // Both targets retarget at the same client time. Remove the old
-        // value, but keep the latest write's order relative to master gain.
+        // Gain targets share a client time. Extra FX only sets a value, which
+        // discrete controls such as channel FX may read. Preserve their order.
         std::move(commands.begin() + i, commands.begin() + p->published_count, commands.begin() + i - 1);
         commands[p->published_count - 1] = control;
         return Error::none;
@@ -699,6 +700,9 @@ Error SequencePlayer::publish_volume(std::uint16_t value) noexcept {
 Error SequencePlayer::publish_channel_extra_volume(std::uint8_t ch, std::int8_t value) noexcept {
     if (ch >= 16) return Error::invalid_parameter;
     return publish_mix(context_, id_, {CspControlKind::extra_volume, ch, std::bit_cast<std::uint8_t>(value)});
+}
+Error SequencePlayer::publish_player_extra_fx(std::int8_t value) noexcept {
+    return publish_mix(context_, id_, {CspControlKind::extra_fx, 0, std::bit_cast<std::uint8_t>(value)});
 }
 Error SequencePlayer::stage_player_extra_fx(std::int8_t value) noexcept {
     return post(context_, id_, {CspControlKind::extra_fx, 0, std::bit_cast<std::uint8_t>(value)});

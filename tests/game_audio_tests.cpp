@@ -736,6 +736,56 @@ void rainbow_mix_survives_output_backpressure(bool flute) {
           "resumed BGM closes the normal checked output without abandoning PCM");
 }
 
+void scene_bgm_resets_survive_output_backpressure() {
+    Consumer sink;
+    sink.limit = 1024;
+    auto made = make_flute(sink);
+    if (!made) { check(false, "scene music fixture initializes"); return; }
+    auto& session = *made.session;
+    check(session.play_song(0, 0) == a::Error::none, "course music is requested before the stall");
+    std::uint64_t tick = 0;
+    const auto step = [&] { ++tick; return cpu_tick(session, tick, tick * 16666667); };
+    if (!step()) return;
+    sink.limit = 0;
+    if (!step()) return;
+    const auto held_epoch = session.source_frame_epoch();
+    const auto accepted = session.accepted_frames();
+    check(session.service().has_lease(), "scene transitions begin with completed PCM still owned");
+    for (std::uint32_t scene = 0; scene < 24; ++scene) {
+        auto error = session.bgm_extra_reverb(0, static_cast<std::int8_t>(-static_cast<int>(scene)));
+        if (error == a::Error::none) error = session.bgm_volume(0, 0x7f00);
+        for (std::uint8_t channel = 0; error == a::Error::none && channel < 16; ++channel)
+            error = session.bgm_channel_volume(0, channel, -1);
+        if (error != a::Error::none) {
+            std::cerr << "Scene BGM reset " << scene + 1 << " failed: event_capacity="
+                      << (error == a::Error::event_capacity) << '\n';
+            check(false, "scene resets must not fail a recoverable audio stall");
+            session.abandon_pcm();
+            return;
+        }
+        error = session.play_song(0, scene % static_cast<std::uint32_t>(flute_tempos.size()));
+        check(error == a::Error::none, "an ordinary scene can request its music while output is blocked");
+        if (error != a::Error::none || !step()) return;
+        check(session.source_frame_epoch() == held_epoch && session.accepted_frames() == accepted,
+              "scene BGM requests leave retained PCM and its cursor untouched");
+    }
+    sink.limit = 1024;
+    check(session.submit() == a::Error::none && !session.service().has_lease() &&
+          session.accepted_frames() > accepted &&
+          session.accepted_frames() == accepted + sink.offered_frames,
+          "the original PCM transfers once when output resumes");
+    const auto resumed = session.accepted_frames();
+    check(session.submit() == a::Error::none && session.accepted_frames() == resumed,
+          "the resumed scene cannot accept the retained block twice");
+    std::uint32_t tempo = 0;
+    for (unsigned i = 0; i < 16 && tempo != flute_tempos.back(); ++i) {
+        if (!step()) return;
+        check(session.get_bgm_tempo(0, tempo) == a::Error::none, "read the resumed sequence tempo");
+    }
+    check(tempo == flute_tempos.back() && session.state() == g::Session::State::ready &&
+          session.source_frame_epoch() > held_epoch, "the last scene's requested song actually plays after the stall");
+}
+
 void paired_sound_ramps_survive_output_backpressure() {
     Consumer sink;
     sink.limit = 1024;
@@ -1252,6 +1302,7 @@ void live_priority_steal_retirement() {
 int main() {
     readiness_and_failure(); stalled_retraces_preserve_task_and_pcm_ownership(); stop_restart_and_drain();
     rainbow_mix_survives_output_backpressure(false); rainbow_mix_survives_output_backpressure(true);
+    scene_bgm_resets_survive_output_backpressure();
     paired_sound_ramps_survive_output_backpressure();
     global_sound_fade_survives_output_backpressure(false); global_sound_fade_survives_output_backpressure(true);
     repeated_sfx_cancellation_preserves_owned_pcm();

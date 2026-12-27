@@ -259,7 +259,8 @@ a::Error Session::bgm_priority(unsigned p, std::uint8_t value) noexcept {
 }
 a::Error Session::bgm_extra_reverb(unsigned p, std::int8_t value) noexcept {
     if (p >= songs_.size() || control() != a::Error::none) return a::Error::invalid_parameter;
-    return publish(p, service_->sequence_player(csp_[p]).stage_player_extra_fx(value));
+    const auto error = service_->sequence_player(csp_[p]).publish_player_extra_fx(value);
+    return error == a::Error::none ? error : fail(error);
 }
 a::Error Session::bgm_channel_volume(unsigned p, std::uint8_t channel, std::int8_t value) noexcept {
     if (p >= songs_.size() || control() != a::Error::none) return a::Error::invalid_parameter;

@@ -847,6 +847,15 @@ void held_note_picks_up_master_mute_after_attack() {
               "the same held note acquires both zero DSP targets after a master mute, without an unneeded unchanged retarget");
     }
 }
+bool task_has_aux_mix(const a::AudioService& audio, const a::TaskView& task, std::uint8_t mix) {
+    const auto words = audio.rdram_words();
+    const auto table = f::coefficients().pan;
+    bool found = false;
+    for (auto at = task.command_address; at < task.command_address + task.command_bytes; at += 8)
+        if ((words[at / 4] & 0xffff0000u) == 0x09080000u)
+            found = (words[at / 4] & 65535u) == table[mix] && words[at / 4 + 1] == table[127u - mix];
+    return found;
+}
 void staged_game_controls_and_wire_fx_override() {
     f::Fixture fixture;
     (*fixture.bank)[32] = std::byte{127};
@@ -870,17 +879,8 @@ void staged_game_controls_and_wire_fx_override() {
           player.stage_player_extra_fx(-128) == a::Error::none &&
           player.stage_play() == a::Error::none && player.stage() == a::Error::none,
           "all authoritative game control forms publish through one typed inbox");
-    const auto aux = [&](const a::TaskView& task, std::uint8_t mix) {
-        const auto words = audio.rdram_words();
-        const auto table = f::coefficients().pan;
-        bool found = false;
-        for (auto at = task.command_address; at < task.command_address + task.command_bytes; at += 8)
-            if ((words[at / 4] & 0xffff0000u) == 0x09080000u)
-                found = (words[at / 4] & 65535u) == table[mix] && words[at / 4 + 1] == table[127u - mix];
-        return found;
-    };
     a::TaskView task{};
-    check(audio.build({1, 0, 16}, task) == a::Error::none && aux(task, 127),
+    check(audio.build({1, 0, 16}, task) == a::Error::none && task_has_aux_mix(audio, task, 127),
           "signed extra-FX wraps before clamp and reaches real configured-start AUX coefficients");
     csp::ChannelStatus channel{};
     check(player.channel_status(0, channel) == a::Error::none && channel.pan == 0 && channel.volume == 127 &&
@@ -896,7 +896,7 @@ void staged_game_controls_and_wire_fx_override() {
         if ((words[at / 4] & 0xffff0000u) == 0x09080000u) retargeted = true;
     check(!retargeted, "player-extra FX does not rewrite an existing note's send or envelope progress");
     release(audio, task);
-    check(audio.build({3, 0, 1024}, task) == a::Error::none && aux(task, 0) &&
+    check(audio.build({3, 0, 1024}, task) == a::Error::none && task_has_aux_mix(audio, task, 0) &&
           player.channel_status(0, channel) == a::Error::none && channel.fx_mix == 1,
           "authored CC91 overrides API channel FX while retaining signed player-extra composition");
     release(audio, task);
@@ -927,14 +927,16 @@ void latest_published_mix_targets_reach_the_next_callback() {
     bool accepted = true;
     for (unsigned step = 0; step < updates; ++step) {
         if (step == updates / 2) {
+            accepted &= player.stage_channel_fx(0, 64) == a::Error::none;
             accepted &= player.stage_tempo(96000) == a::Error::none;
             accepted &= player.stage() == a::Error::none;
         }
+        accepted &= player.publish_player_extra_fx(static_cast<std::int8_t>(step)) == a::Error::none;
         accepted &= player.publish_volume(static_cast<std::uint16_t>(8192 + step * 512)) == a::Error::none;
         for (std::uint8_t channel = 0; channel < 16; ++channel)
             accepted &= player.publish_channel_extra_volume(channel, volume(step, channel)) == a::Error::none;
     }
-    check(accepted, "pending fades remain bounded on both sides of a discrete tempo command");
+    check(accepted, "pending mix values remain bounded on both sides of discrete channel FX and tempo commands");
     csp::ChannelStatus channel{};
     check(player.channel_status(0, channel) == a::Error::none && channel.extra_volume == -1,
           "continuous targets do not mutate the in-flight PCM checkpoint");
@@ -949,6 +951,12 @@ void latest_published_mix_targets_reach_the_next_callback() {
     std::uint32_t tempo = 0;
     check(player.tempo(tempo) == a::Error::none && tempo == 96000,
           "continuous mix traffic does not swallow the intervening discrete command");
+    check(task_has_aux_mix(audio, task, 79), "channel FX uses the player extra FX published before it (64 + 15)");
+    release(audio, task);
+    check(player.stage_channel_fx(0, 64) == a::Error::none && player.stage() == a::Error::none,
+          "a subsequent channel FX edit is accepted");
+    check(audio.build({3, 0, 1024}, task) == a::Error::none && task_has_aux_mix(audio, task, 95),
+          "the following channel FX edit uses the newest extra FX (64 + 31)");
     release(audio, task);
 }
 

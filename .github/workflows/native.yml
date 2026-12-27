@@ -504,7 +504,8 @@ jobs:
           [[ -z "$(git -C "$sdl_source" status --porcelain)" ]]
           git -C "$sdl_source" apply --whitespace=error \
             "$GITHUB_WORKSPACE/cmake/patches/sdl-pulse-missing-default.patch" \
-            "$GITHUB_WORKSPACE/cmake/patches/sdl-playback-migration-rate.patch"
+            "$GITHUB_WORKSPACE/cmake/patches/sdl-playback-migration-rate.patch" \
+            "$GITHUB_WORKSPACE/cmake/patches/sdl-playback-migration-loss.patch"
           cmake -S "$sdl_source" -B "$RUNNER_TEMP/sdl-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/host-prefix" \
             -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF \

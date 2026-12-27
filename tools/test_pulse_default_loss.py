@@ -6,8 +6,75 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+
+
+FAILED_DEFAULT_MIGRATION = 'failed-default-migration'
+CASES = ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss', 'startup-migration',
+         FAILED_DEFAULT_MIGRATION)
+RESCUE_REFUSAL = 'ACTUAL_PULSE_ADMISSION_REFUSED destination=isle_rescue'
+
+
+def build_rescue_refusal(root):
+    if sys.platform != 'linux':
+        raise RuntimeError('failed default migration requires Linux glibc and dynamically loaded libpulse')
+    library = root / 'pulse-refuse-rescue.so'
+    # SDL obtains the real libpulse function via dlsym on its dlopen handle.
+    # Return a delegate solely for that entry point. The original connection
+    # and every other backend operation still run against the private daemon.
+    source = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pulse/pulseaudio.h>
+#include <string.h>
+#include <unistd.h>
+
+static __typeof__(&pa_stream_connect_playback) real_playback;
+
+static int connect_playback(pa_stream *stream, const char *sink, const pa_buffer_attr *buffer,
+                            pa_stream_flags_t flags, const pa_cvolume *volume, pa_stream *sync)
+{
+    if (sink && strcmp(sink, "isle_rescue") == 0) {
+        static const char refusal[] = "ACTUAL_PULSE_ADMISSION_REFUSED destination=isle_rescue\n";
+        if (write(STDERR_FILENO, refusal, sizeof refusal - 1) != (ssize_t)(sizeof refusal - 1))
+            _exit(125);
+        return -1;
+    }
+    return real_playback(stream, sink, buffer, flags, volume, sync);
+}
+
+void *dlsym(void *handle, const char *name)
+{
+    void *(*lookup)(void *, const char *) = dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+    if (!lookup) {
+        static const char error[] = "Pulse refusal fixture requires glibc dlsym@GLIBC_2.34\n";
+        (void)write(STDERR_FILENO, error, sizeof error - 1);
+        _exit(125);
+    }
+    void *symbol = lookup(handle, name);
+    if (symbol && strcmp(name, "pa_stream_connect_playback") == 0) {
+        Dl_info info;
+        if (dladdr(symbol, &info)) {
+            const char *file = strrchr(info.dli_fname, '/');
+            file = file ? file + 1 : info.dli_fname;
+            if (strncmp(file, "libpulse.so.", sizeof "libpulse.so." - 1) == 0) {
+                real_playback = symbol;
+                return connect_playback;
+            }
+        }
+    }
+    return symbol;
+}
+'''
+    try:
+        subprocess.run(['cc', '-std=c17', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                        '-x', 'c', '-', '-o', library, '-ldl'],
+                       input=source, text=True, check=True, timeout=10)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        raise RuntimeError('failed default migration requires a C compiler and libpulse development headers') from error
+    return library
 
 
 def wait_for(query, reason):
@@ -68,6 +135,7 @@ def run(executable, root, case):
         try:
             wait_for(lambda: socket.exists() and ctl('info', check=False).returncode == 0,
                      'private PulseAudio server did not start')
+            test_env = env
             if case == 'direction-removal':
                 source = load_source('isle_input', 'IsleInput')
                 original = load_sink('isle_test', 'IsleFirst')
@@ -86,8 +154,14 @@ def run(executable, root, case):
                 load_sink('isle_test', 'IsleFirst', 'rate=44100')
                 load_sink('isle_fallback', 'IsleFallback', 'rate=48000')
                 ctl('set-default-sink', 'isle_test')
+            elif case == FAILED_DEFAULT_MIGRATION:
+                original = load_sink('isle_test', 'IsleFirst')
+                load_sink('isle_rescue', 'IsleRescue')
+                ctl('set-default-sink', 'isle_test')
+                test_env = dict(env, LD_PRELOAD=str(build_rescue_refusal(root)))
+                test_env.pop('PULSE_SINK', None)
             option = '--startup-migration' if case == 'startup-migration' else f'--pulse-{case}'
-            test = subprocess.Popen([executable, option], env=env, stdin=subprocess.PIPE,
+            test = subprocess.Popen([executable, option], env=test_env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=errors, text=True)
             with test.stdin as commands, test.stdout as receipts:
                 def expect(marker, *, prefix=False):
@@ -148,6 +222,39 @@ def run(executable, root, case):
                              'SDL never routed actual output to the new same-name sink')
                     send('DRAIN')
                     terminal = 'PULSE_REPLACE_DEFAULT_PASS'
+                elif case == FAILED_DEFAULT_MIGRATION:
+                    expect('REMOVE_MIGRATION_DEFAULT')
+                    sinks = endpoints('sinks')
+
+                    def sink_inputs():
+                        return [line.split()[:2] for line in ctl('list', 'short', 'sink-inputs').stdout.splitlines()]
+
+                    inputs = sink_inputs()
+                    if len(inputs) != 1 or inputs[0][1] != sinks['isle_test']:
+                        raise RuntimeError('SDL must route exactly one real stream to the original Pulse sink')
+                    original_input = inputs[0][0]
+                    ctl('unload-module', original)
+                    send('REMOVED')
+                    expect('OLD_PHYSICAL_REMOVED')
+                    if endpoints('sinks') != {'isle_rescue': sinks['isle_rescue']}:
+                        raise RuntimeError('private Pulse server must retain only the rescue sink')
+                    # Pulse may auto-select the rescue on unload, so the test
+                    # child must already be intercepting this one destination.
+                    ctl('set-default-sink', 'isle_rescue')
+
+                    def rescue_refused():
+                        if test.poll() is not None:
+                            raise RuntimeError('SDL transport exited before the Pulse refusal was witnessed')
+                        return RESCUE_REFUSAL in test_log.read_text(errors='replace').splitlines()
+
+                    wait_for(rescue_refused, 'SDL did not reach the real libpulse rescue playback connection')
+                    # Pulse itself can move the already-open stream on removal.
+                    # That stream is not evidence of a successful SDL migration.
+                    if any(index != original_input for index, _ in sink_inputs()):
+                        raise RuntimeError('Pulse admitted a new playback stream despite the rescue refusal')
+                    print(RESCUE_REFUSAL)
+                    send('RESCUE_REFUSED')
+                    terminal = 'PULSE_FAILED_DEFAULT_MIGRATION_PASS'
                 elif case == 'daemon-loss':
                     expect('STOP_DAEMON')
                     sinks = endpoints('sinks')
@@ -213,9 +320,10 @@ def run(executable, root, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('audio_transport_test', type=Path)
+    parser.add_argument('--case', choices=CASES, help='run only the selected private Pulse scenario')
     args = parser.parse_args()
     executable = args.audio_transport_test.resolve(strict=True)
-    for case in ('default-loss', 'direction-removal', 'replace-default', 'daemon-loss', 'startup-migration'):
+    for case in (args.case,) if args.case else CASES:
         with tempfile.TemporaryDirectory(prefix='pulse-', dir=os.environ.get('ISLE_VERIFICATION_WORKSPACE')) as scratch:
             run(executable, Path(scratch), case)
 

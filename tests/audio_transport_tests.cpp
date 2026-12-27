@@ -606,6 +606,53 @@ void pulse_daemon_loss() {
     std::cout << "PULSE_DAEMON_LOSS_PASS" << std::endl;
 }
 
+void pulse_failed_default_migration() {
+    require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
+            "failed default migration requires the isolated PulseAudio backend");
+    const auto original = physical_named("IsleFirst", false);
+    const auto rescue = physical_named("IsleRescue", false);
+    require(original && rescue && original != rescue, "failure fixture needs two real playback endpoints");
+
+    Output output;
+    opened(output);
+    const auto logical = output.info().logical_device;
+    require(named(logical, "IsleFirst"), "logical output must open on the original default");
+    std::cout << "REMOVE_MIGRATION_DEFAULT" << std::endl;
+    require(command() == "REMOVED", "expected real removal of the original default");
+    wait_for_removal(original, false);
+    require(!physical_named("IsleFirst", false) && physical_named("IsleRescue", false) == rescue &&
+            named(logical, "IsleFirst"),
+            "physical loss must leave the original logical identity and a real rescue endpoint");
+    std::cout << "OLD_PHYSICAL_REMOVED" << std::endl;
+    require(command() == "RESCUE_REFUSED", "fixture must witness real Pulse playback admission being refused");
+    until([&] { return named(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "IsleRescue"); },
+          "SDL never selected the real rescue endpoint as its new default");
+
+    // Let SDL publish the checked logical loss on the event thread. If it
+    // never arrives, still probe submission and drain to expose false credit.
+    const auto deadline = SDL_GetTicks() + 2500;
+    until([&] { return output.state() == Output::State::failed || SDL_GetTicks() >= deadline; },
+          "could not check logical removal after refused migration");
+    std::array<std::int16_t, 384> pcm{};
+    for (std::size_t i = 0; i < pcm.size(); ++i) {
+        pcm[i] = static_cast<std::int16_t>(static_cast<int>((i * 6193u + 4057u) & 8191u) - 4096);
+    }
+    const auto submit = output.try_submit(pcm);
+    if (submit == Output::Submit::accepted) {
+        finish(output, pcm.size() / 2);
+        throw std::runtime_error("refused Pulse rescue accepted 192 PCM frames and falsely reported successful drain");
+    }
+    require(submit == Output::Submit::error && output.state() == Output::State::failed &&
+            output.error().kind == Output::ErrorKind::disconnected &&
+            std::string_view(output.error().operation.data()) == "SDL_EVENT_AUDIO_DEVICE_REMOVED" &&
+            !output.query() && !output.finish_input() && output.poll_drain() == Output::Drain::error,
+            "refused Pulse rescue must disconnect and reject both new PCM and drain credit");
+    const auto closed = output.close();
+    require(closed.failed && closed.disposition == Output::CloseDisposition::aborted,
+            "refused Pulse rescue must close as failed and aborted");
+    std::cout << "PULSE_FAILED_DEFAULT_MIGRATION_PASS" << std::endl;
+}
+
 void pulse_replace_default() {
     require(std::string_view(SDL_GetCurrentAudioDriver()) == "pulseaudio",
             "default replacement requires the isolated PulseAudio backend");
@@ -737,10 +784,12 @@ int main(int argc, char** argv) {
         const bool pulse_directions = option == "--pulse-direction-removal";
         const bool pulse_replace = option == "--pulse-replace-default";
         const bool pulse_daemon = option == "--pulse-daemon-loss";
+        const bool pulse_failed_migration = option == "--pulse-failed-default-migration";
         const bool use_dummy = argc == 1;
-        require(use_dummy || route || migrate || pulse_loss || pulse_directions || pulse_replace || pulse_daemon,
-                "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
-                "--pulse-direction-removal|--pulse-replace-default|--pulse-daemon-loss|--default-loss (Linux)]");
+        require(use_dummy || route || migrate || pulse_loss || pulse_directions || pulse_replace || pulse_daemon ||
+                pulse_failed_migration, "usage: audio-transport-tests [--routing|--startup-migration|--pulse-default-loss|"
+                "--pulse-direction-removal|--pulse-replace-default|--pulse-daemon-loss|"
+                "--pulse-failed-default-migration|--default-loss (Linux)]");
         if (use_dummy) {
             install_dummy_allocator();
             require(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE), "select isolated dummy backend");
@@ -753,6 +802,7 @@ int main(int argc, char** argv) {
         else if (pulse_directions) pulse_direction_removal();
         else if (pulse_replace) pulse_replace_default();
         else if (pulse_daemon) pulse_daemon_loss();
+        else if (pulse_failed_migration) pulse_failed_default_migration();
         else dummy();
         std::cout << "audio transport tests passed (software endpoints; no physical Windows qualification)\n";
         return 0;

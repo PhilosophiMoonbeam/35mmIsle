@@ -288,7 +288,8 @@
       "commit": "683181b47cfabd293e3ea409f838915b8297a4fd",
       "patches": [
         "cmake/patches/sdl-pulse-missing-default.patch",
-        "cmake/patches/sdl-playback-migration-rate.patch"
+        "cmake/patches/sdl-playback-migration-rate.patch",
+        "cmake/patches/sdl-playback-migration-loss.patch"
       ]
     },
     "shared": [

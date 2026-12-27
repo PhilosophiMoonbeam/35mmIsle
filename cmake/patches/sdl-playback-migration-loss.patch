@@ -1,0 +1,29 @@
+diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -2425,7 +2425,24 @@
+         if (needs_migration) {
+             // New default physical device not been opened yet? Open at the OS level...
+             if (!OpenPhysicalAudioDevice(new_default_device, &spec)) {
+-                needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
++                needs_migration = false;
++                // The previous physical loss spared its default logical playback
++                // devices pending migration. This replacement failed and that old
++                // endpoint now discards audio; report the logical loss as well.
++                if (!recording && SDL_GetAtomicInt(&current_default_device->zombie)) {
++                    for (SDL_LogicalAudioDevice *logdev = current_default_device->logical_devices; logdev; logdev = logdev->next) {
++                        if (logdev->opened_as_default) {
++                            SDL_PendingAudioDeviceEvent *p = (SDL_PendingAudioDeviceEvent *)SDL_malloc(sizeof (SDL_PendingAudioDeviceEvent));
++                            if (p) {
++                                p->type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
++                                p->devid = logdev->instance_id;
++                                p->next = NULL;
++                                pending_tail->next = p;
++                                pending_tail = p;
++                            }
++                        }
++                    }
++                }
+             }
+         }
+ 

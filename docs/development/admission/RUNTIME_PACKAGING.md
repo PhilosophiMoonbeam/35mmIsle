@@ -76,7 +76,8 @@ The hosted workflow retains full-host Windows ZIP and Linux TGZ candidates for
 **14 days** only with explicit authorization: a repository Actions variable
 `PREVIEW8_CANDIDATE_SHA` matching the exact first push to the canonical default
 branch, or `workflow_dispatch` with `retain_preview8_candidate=true` (default
-**false**). Ordinary pushes and PR runs do not upload. A downloadable artifact
+**false**). Ordinary branch pushes and PR runs do not upload. Publishing a
+release tag does not start another Native or Editor run. A downloadable artifact
 is not accepted until the exact run's full matrix passes. Neither path creates
 a release; workflow permissions remain `contents: read`.
 

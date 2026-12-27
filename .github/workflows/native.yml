@@ -2,6 +2,7 @@ name: Native services, LUS host and canonical RDP/RSP
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
     inputs:

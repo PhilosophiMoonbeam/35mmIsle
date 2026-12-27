@@ -2,6 +2,7 @@ name: Editor tooling
 
 on:
   push:
+    branches: ['**']
     paths: &editor_paths
       - '.github/workflows/editor-tooling.yml'
       - '.omp/**'

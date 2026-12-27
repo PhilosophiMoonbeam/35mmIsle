@@ -200,7 +200,7 @@ def renderer_work_completion_changes():
     return (
         ('vulkan/device.hpp',
          '7fe4c41e59ed06f905d9d3c2613c92966159f9d7cf1c6f7f687625ddd41b9521',
-         'df449a0a9b349a601be0c24d789bd5cb1bd97186b94411da792b0e9669f53581', (
+         '820c3defd90f5720160ad2055b5db55ed9370bb9811329ec8972ebea30f17d28', (
              ('const VolkDeviceTable &get_device_table() const;',
               '''const VolkDeviceTable &get_device_table() const;
 	struct WorkError
@@ -211,12 +211,12 @@ def renderer_work_completion_changes():
 	WorkError get_work_error() const
 	{
 		const auto code = work_error.load(std::memory_order_acquire);
-		const auto submit = code & 1;
-		return { VkResult((code - submit) / 2), submit ? "queue submit" : "fence wait" };
+		const auto op = code & 3;
+		return { VkResult((code - op) / 4), work_operation_name(WorkOperation(op)) };
 	}
 	void record_fence_wait_error(VkResult result)
 	{
-		record_work_error(result, false);
+		record_work_error(result, WorkOperation::FenceWait);
 	}'''),
              ('''const Context *ctx = nullptr;
 	QueueInfo queue_info;''',
@@ -225,22 +225,35 @@ def renderer_work_completion_changes():
 	std::atomic<int64_t> work_error{0};
 	bool queue_work_stopped = false; // Submission and frame retirement are serialized by the device lock.
 	friend class QueryPool;
-	void record_work_error(VkResult result, bool submit)
+	enum class WorkOperation : int64_t { FenceWait, QueueSubmit, FenceAllocation };
+	static const char *work_operation_name(WorkOperation op)
+	{
+		switch (op)
+		{
+		case WorkOperation::FenceWait: return "fence wait";
+		case WorkOperation::QueueSubmit: return "queue submit";
+		case WorkOperation::FenceAllocation: return "fence allocation";
+		}
+		return nullptr;
+	}
+	void record_work_error(VkResult result, WorkOperation op)
 	{
 		int64_t expected = 0;
-		work_error.compare_exchange_strong(expected, int64_t(result) * 2 + submit,
+		work_error.compare_exchange_strong(expected, int64_t(result) * 4 + int64_t(op),
 		                                    std::memory_order_release, std::memory_order_relaxed);
 	}
 	QueueInfo queue_info;'''),
              ('\tVkResult submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence,',
-              '''	void stop_gpu_work(VkResult result, bool submit);
+              '''	void stop_gpu_work(VkResult result, WorkOperation op);
+	bool allocate_queue_fence(VkFence &fence);
+	void discard_pending_semaphore_waits();
 	void discard_queue_signals(InternalFence *fence, unsigned semaphore_count,
 	                           Semaphore *semaphores, VkFence cleared_fence);
 	VkResult submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence,'''),
          )),
         ('vulkan/device.cpp',
          '80a14d1c63882cb8d1e1d71ed21b6644cdb840123056f37d6b671d0c2087e795',
-         'e6c2cebf5817f701f6a76aae411d07603e2e76e64126d3d788525d6a52ba4603', (
+         '496618547005d25322f13044b2cd0b93d24bfac161781305ab20aff841dab437', (
              ('#include "device.hpp"',
               '''#include "device.hpp"
 #include <exception>'''),
@@ -275,7 +288,13 @@ def renderer_work_completion_changes():
 	frame().timeline_fences[physical_type] = data.current_timeline;
 
 	// Add external wait semaphores.''',
-              '''	const uint64_t timeline_value = data.current_timeline + 1;
+              '''	VkFence cleared_fence = VK_NULL_HANDLE;
+	if (fence && !ext.vk12_features.timelineSemaphore && !allocate_queue_fence(cleared_fence))
+	{
+		discard_pending_semaphore_waits();
+		return;
+	}
+	const uint64_t timeline_value = data.current_timeline + 1;
 	VkQueue queue = queue_info.queues[physical_type];
 
 	// Add external wait semaphores.'''),
@@ -312,11 +331,28 @@ Fence Device::request_legacy_fence()'''),
               '\t\tcomposer.add_signal_semaphore(external_semaphore->get_semaphore(),'),
              ('''VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, VkFence fence, int profiling_iteration)
 {''',
-              '''void Device::stop_gpu_work(VkResult result, bool submit)
+              '''bool Device::allocate_queue_fence(VkFence &fence)
+{
+	const auto result = managers.fence.request_cleared_fence(fence);
+	if (result == VK_SUCCESS)
+		return true;
+	stop_gpu_work(result, WorkOperation::FenceAllocation);
+	return false;
+}
+
+void Device::discard_pending_semaphore_waits()
+{
+	auto &current = frame();
+	current.destroyed_semaphores.insert(current.destroyed_semaphores.end(),
+	                                    current.consumed_semaphores.begin(), current.consumed_semaphores.end());
+	current.consumed_semaphores.clear();
+}
+
+void Device::stop_gpu_work(VkResult result, WorkOperation op)
 {
 	queue_work_stopped = true;
-	record_work_error(result, submit);
-	LOGE("Vulkan %s failed (VkResult %d).\\n", submit ? "queue submit" : "frame fence wait", int(result));
+	record_work_error(result, op);
+	LOGE("Vulkan %s failed (VkResult %d).\\n", work_operation_name(op), int(result));
 	// An earlier submission, including a legacy batch prefix, may be live.
 	// Retire accepted work before permitting storage reuse or teardown.
 	if (queue_lock_callback)
@@ -356,7 +392,7 @@ VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, 
 	if (queue_unlock_callback)
 		queue_unlock_callback();
 	if (result != VK_SUCCESS)
-		stop_gpu_work(result, true);'''),
+		stop_gpu_work(result, WorkOperation::QueueSubmit);'''),
              ('''	auto &submissions = frame().submissions[physical_type];
 
 	if (submissions.empty())''',
@@ -365,10 +401,7 @@ VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, 
 	if (queue_work_stopped)
 	{
 		submissions.clear();
-		auto &current = frame();
-		current.destroyed_semaphores.insert(current.destroyed_semaphores.end(),
-		                                    current.consumed_semaphores.begin(), current.consumed_semaphores.end());
-		current.consumed_semaphores.clear();
+		discard_pending_semaphore_waits();
 		return;
 	}
 
@@ -377,7 +410,14 @@ VkResult Device::submit_batches(Helper::BatchComposer &composer, VkQueue queue, 
 
 	VkQueue queue = queue_info.queues[physical_type];
 	frame().timeline_fences[physical_type] = data.current_timeline;''',
-              '''	const uint64_t timeline_value = data.current_timeline + 1;
+              '''	VkFence cleared_fence = VK_NULL_HANDLE;
+	if (fence && !ext.vk12_features.timelineSemaphore && !allocate_queue_fence(cleared_fence))
+	{
+		submissions.clear();
+		discard_pending_semaphore_waits();
+		return;
+	}
+	const uint64_t timeline_value = data.current_timeline + 1;
 
 	VkQueue queue = queue_info.queues[physical_type];
 	const bool wsi_was_consumed = wsi.consumed;'''),
@@ -433,7 +473,7 @@ void Device::flush_frame'''),
 		{
 			const auto result = table.vkWaitForFences(vkdevice, wait_and_recycle_fences.size(), wait_and_recycle_fences.data(), VK_TRUE, UINT64_MAX);
 			if (result != VK_SUCCESS)
-				device.stop_gpu_work(result, false);
+				device.stop_gpu_work(result, WorkOperation::FenceWait);
 		}
 		if (device.queue_work_stopped)
 		{
@@ -465,11 +505,48 @@ void Device::flush_frame'''),
 	// If we're using timeline semaphores''',
               '''			const auto result = table.vkWaitSemaphores(vkdevice, &info, UINT64_MAX);
 			if (result != VK_SUCCESS)
-				device.stop_gpu_work(result, false);
+				device.stop_gpu_work(result, WorkOperation::FenceWait);
 		}
 	}
 
 	// If we're using timeline semaphores'''),
+             ('''	VkFence cleared_fence = fence && !ext.vk12_features.timelineSemaphore ?
+	                        managers.fence.request_cleared_fence() :
+	                        VK_NULL_HANDLE;
+	if (fence)
+		fence->fence = cleared_fence;
+
+	auto start_ts = write_calibrated_timestamp_nolock();''',
+              '''	if (fence)
+		fence->fence = cleared_fence;
+
+	auto start_ts = write_calibrated_timestamp_nolock();'''),
+             ('''	VkFence cleared_fence = fence && !ext.vk12_features.timelineSemaphore ?
+	                        managers.fence.request_cleared_fence() :
+	                        VK_NULL_HANDLE;
+
+	if (fence)
+		fence->fence = cleared_fence;''',
+              '''	if (fence)
+		fence->fence = cleared_fence;'''),
+             ('''Fence Device::request_legacy_fence()
+{
+	VkFence fence = managers.fence.request_cleared_fence();
+	return Fence(handle_pool.fences.allocate(this, fence));
+}''',
+              '''Fence Device::request_legacy_fence()
+{
+	VkFence fence = VK_NULL_HANDLE;
+	const auto result = managers.fence.request_cleared_fence(fence);
+	if (result != VK_SUCCESS)
+	{
+		// Granite's optional WSI caller requires a usable fence unconditionally.
+		// That stack is not linked in the headless renderer.
+		LOGE("Could not allocate Granite WSI fence (VkResult %d).\\n", int(result));
+		std::terminate();
+	}
+	return Fence(handle_pool.fences.allocate(this, fence));
+}'''),
          )),
         ('vulkan/fence.cpp',
          '7c37b58f453201b0e6c9e7977e1e3c6ddee582e50166fe4c9718244f7bd7ed39',
@@ -514,6 +591,43 @@ void Device::flush_frame'''),
 		return false;
 
 	if (timeline_value != 0)'''),
+         )),
+        ('vulkan/fence_manager.hpp',
+         '6128491215d7e9ada28d10a5f8ac1c7c638b9198f315676ca9db51d3ca2c4635',
+         '90b34c8e6e16bb48f15a4bca30a1ebec5d92e881597a81a20eeb71c444f948a6', (
+             ('\tVkFence request_cleared_fence();',
+              '\tVkResult request_cleared_fence(VkFence &fence);'),
+         )),
+        ('vulkan/fence_manager.cpp',
+         '3fd737ddbbabcabd03ffaba19faaf197a4087e7f73fe0781c922b242e853ff38',
+         'b8c139ff5c6599b2f02ef2e9918ab385be48b2657e607cdea1635e6eeac49210', (
+             ('''VkFence FenceManager::request_cleared_fence()
+{
+	if (!fences.empty())
+	{
+		auto ret = fences.back();
+		fences.pop_back();
+		return ret;
+	}
+	else
+	{
+		VkFence fence;
+		VkFenceCreateInfo info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		table->vkCreateFence(device->get_device(), &info, nullptr, &fence);
+		return fence;
+	}
+}''',
+              '''VkResult FenceManager::request_cleared_fence(VkFence &fence)
+{
+	if (!fences.empty())
+	{
+		fence = fences.back();
+		fences.pop_back();
+		return VK_SUCCESS;
+	}
+	VkFenceCreateInfo info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	return table->vkCreateFence(device->get_device(), &info, nullptr, &fence);
+}'''),
          )),
         ('vulkan/query_pool.cpp',
          '10154ade5082079b37956dc643ebd5c83f99e5d958c20129ffa479847eaa4082',

@@ -727,7 +727,18 @@ diff --git a/src/fast/backends/gfx_sdl.cpp b/src/fast/backends/gfx_sdl.cpp
  }
  
  bool GfxWindowBackendSDL::IsFrameReady() {
-@@ -814,7 +857,7 @@
+@@ -763,7 +815,9 @@
+     }
+ 
+     SyncFramerateWithTime();
+-    SDL_GL_SwapWindow(mWnd);
++    if (mCtx && !SDL_GL_SwapWindow(mWnd)) {
++        throw std::runtime_error(std::string("SDL OpenGL buffer swap failed: ") + SDL_GetError());
++    }
+ }
+ 
+ void GfxWindowBackendSDL::SwapBuffersEnd() {
+@@ -814,7 +859,7 @@
  }
  
  bool GfxWindowBackendSDL::IsFullscreen() {

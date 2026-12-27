@@ -516,10 +516,9 @@ class ProbeHost final {
 
   private:
     static void ReportFirstPresentation(const char* scope) {
-        // LUS reaches SDL's swap call but does not expose its result. Count only
-        // that presentation path after glFinish, not pixel visibility or scanout.
+        // Checked SDL swap and GL completion do not prove pixel visibility or scanout.
         std::cout << "FIRST_SUCCESSFUL_RENDERER_FRAME: scope=" << scope
-                  << "; host_presents=1; gl_complete=true; swap_or_pixel_proof=false.\n" << std::flush;
+                  << "; host_presents=1; gl_complete=true; sdl_swap=true; pixel_proof=false.\n" << std::flush;
     }
 #ifdef ISLE_HAS_CANONICAL_RDP
     void ReportCanonicalCompletion(const char* scope, const isle::gpu::VulkanReceipt& gpu,
